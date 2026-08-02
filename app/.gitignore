@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+models/
+macapp/.build/
+macapp/ClaudeVoice.app/
+.DS_Store
