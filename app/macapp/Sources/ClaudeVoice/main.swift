@@ -1,19 +1,31 @@
 // ClaudeVoice — menu-bar push-to-talk for Claude Code.
 //
-// Hold Right ⌥ (Option) anywhere → speak → release → local whisper.cpp
-// transcribes → `claude -p` (headless, conversation continues) → reply is
-// spoken with native macOS speech synthesis. Free: no API audio costs.
+// Hold the push-to-talk key (default Right ⌥) anywhere → speak → release →
+// local whisper.cpp transcribes → `claude -p` streams its reply →
+// sentences are spoken as they arrive (native TTS, audio-reactive HUD).
+// Tap the key while Claude is working to cancel the turn.
 
 import AppKit
 import AVFoundation
+import ServiceManagement
 
 // MARK: - Config
 
 enum Config {
+    static let pttOptions: [(name: String, keyCode: UInt16, flag: NSEvent.ModifierFlags)] = [
+        ("Right ⌥ Option", 61, .option),
+        ("Right ⌘ Command", 54, .command),
+    ]
+    static var pttIndex: Int {
+        get { min(max(UserDefaults.standard.integer(forKey: "pttIndex"), 0), pttOptions.count - 1) }
+        set { UserDefaults.standard.set(newValue, forKey: "pttIndex") }
+    }
+    static var pttKey: (name: String, keyCode: UInt16, flag: NSEvent.ModifierFlags) {
+        pttOptions[pttIndex]
+    }
     static var projectDir: String {
         get {
-            UserDefaults.standard.string(forKey: "projectDir")
-                ?? NSHomeDirectory()
+            UserDefaults.standard.string(forKey: "projectDir") ?? NSHomeDirectory()
         }
         set { UserDefaults.standard.set(newValue, forKey: "projectDir") }
     }
@@ -27,9 +39,16 @@ enum Config {
         }
         set { UserDefaults.standard.set(newValue, forKey: "whisperModel") }
     }
+    static var voiceId: String {
+        get { UserDefaults.standard.string(forKey: "voiceId") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "voiceId") }
+    }
+    static var claudeArgsString: String {
+        get { UserDefaults.standard.string(forKey: "claudeArgs") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "claudeArgs") }
+    }
     static var claudeArgs: [String] {
-        (UserDefaults.standard.string(forKey: "claudeArgs") ?? "")
-            .split(separator: " ").map(String.init)
+        claudeArgsString.split(separator: " ").map(String.init)
     }
 }
 
@@ -41,7 +60,7 @@ spoken prose — no markdown, no headers, no code blocks unless explicitly asked
 If the task will take a while, still do it fully, then summarize what happened.
 """
 
-let MAX_TTS_CHARS = 1_500
+let MAX_SPOKEN_CHARS = 2_500 // speak at most this much; the rest stays in the menu
 
 // MARK: - Process helpers
 
@@ -83,14 +102,13 @@ struct ProcResult {
 }
 
 func runProcess(_ path: String, _ args: [String], cwd: String? = nil,
-                timeout: TimeInterval = 1800) -> ProcResult {
+                timeout: TimeInterval = 120) -> ProcResult {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: path)
     p.arguments = args
     if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
     var env = ProcessInfo.processInfo.environment
-    let home = NSHomeDirectory()
-    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(home)/.local/bin:"
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:"
         + (env["PATH"] ?? "/usr/bin:/bin")
     p.environment = env
 
@@ -179,7 +197,7 @@ final class Recorder {
     }
 }
 
-// MARK: - Push-to-talk monitor (hold Right ⌥)
+// MARK: - Push-to-talk monitor (configurable modifier key)
 
 final class PTTMonitor {
     var onDown: () -> Void = {}
@@ -187,12 +205,12 @@ final class PTTMonitor {
     private var pressed = false
     private var monitors: [Any] = []
 
-    private static let rightOptionKeyCode: UInt16 = 61
-
     func start() {
         let handle: (NSEvent) -> Void = { [weak self] event in
-            guard let self, event.keyCode == Self.rightOptionKeyCode else { return }
-            let down = event.modifierFlags.contains(.option)
+            guard let self else { return }
+            let key = Config.pttKey
+            guard event.keyCode == key.keyCode else { return }
+            let down = event.modifierFlags.contains(key.flag)
             if down && !self.pressed {
                 self.pressed = true
                 DispatchQueue.main.async { self.onDown() }
@@ -212,7 +230,7 @@ final class PTTMonitor {
     }
 }
 
-// MARK: - App
+// MARK: - App state
 
 enum AppState {
     case idle, recording, transcribing, thinking, speaking
@@ -231,30 +249,36 @@ enum AppState {
 
     var label: String {
         switch self {
-        case .idle: return "Idle — hold Right ⌥ to talk"
+        case .idle: return "Idle — hold \(Config.pttKey.name) to talk"
         case .recording: return "Recording… (release to send)"
         case .transcribing: return "Transcribing…"
-        case .thinking: return "Claude Code is working…"
-        case .speaking: return "Speaking…"
+        case .thinking: return "Claude Code is working… (tap \(Config.pttKey.name) to cancel)"
+        case .speaking: return "Speaking… (hold \(Config.pttKey.name) to interrupt)"
         case .blocked(let why): return why
         }
     }
 }
+
+// MARK: - App delegate
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private let recorder = Recorder()
     private let ptt = PTTMonitor()
     private let speaker = Speaker()
-    private let workQueue = DispatchQueue(label: "claudevoice.pipeline")
+    private let runner = ClaudeRunner()
     private let hud = JarvisHUD()
+    private let prefs = PreferencesController()
+    private let workQueue = DispatchQueue(label: "claudevoice.pipeline")
     private var meterTimer: Timer?
 
     private var state: AppState = .idle {
         didSet { DispatchQueue.main.async { self.render() } }
     }
     private var firstTurn = true
-    private var busy = false
+    private var runnerActive = false
+    private var sentenceBuffer = ""
+    private var spokenChars = 0
     private var lastHeard = ""
     private var lastReply = ""
 
@@ -269,13 +293,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         speaker.onLevel = { [weak self] level in self?.hud.setLevel(level) }
-        speaker.onFinish = { [weak self] in
-            guard let self else { return }
-            if case .speaking = self.state { self.state = .idle }
-        }
+        speaker.onIdle = { [weak self] in self?.checkTurnComplete() }
+
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         buildMenu()
         render()
+
+        try? FileManager.default.createDirectory(
+            atPath: Config.modelsDir, withIntermediateDirectories: true)
+        registerLoginItemOnce()
 
         // Resolve external binaries off the main thread (login shell fallback is slow).
         workQueue.async { [self] in
@@ -285,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if claudePath == nil { missing.append("claude CLI") }
             if whisperPath == nil { missing.append("whisper-cli (brew install whisper-cpp)") }
             if !FileManager.default.fileExists(atPath: Config.whisperModel) {
-                missing.append("whisper model (run claude-voice/setup.sh)")
+                missing.append("whisper model (Preferences → download)")
             }
             if !missing.isEmpty {
                 state = .blocked("Missing: " + missing.joined(separator: ", "))
@@ -299,34 +325,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ptt.start()
     }
 
+    private func registerLoginItemOnce() {
+        // Auto-enable once when running from /Applications; Preferences can turn it off.
+        guard Bundle.main.bundlePath.hasPrefix("/Applications/"),
+              !UserDefaults.standard.bool(forKey: "didAutoLoginItem")
+        else { return }
+        try? SMAppService.mainApp.register()
+        UserDefaults.standard.set(true, forKey: "didAutoLoginItem")
+    }
+
     private func requestPermissions() {
         AVCaptureDevice.requestAccess(for: .audio) { _ in }
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         if !AXIsProcessTrustedWithOptions(opts) {
-            // The system shows its own prompt; the app must be relaunched after granting.
             DispatchQueue.main.async {
                 self.stateItem.title = "Grant Accessibility access, then relaunch"
             }
         }
     }
 
-    // MARK: Push-to-talk
+    // MARK: Push-to-talk state machine
 
     private func pttDown() {
-        if case .blocked = state { return }
-        if busy { return }
-        if speaker.isSpeaking {
-            speaker.stop() // barge-in
-        }
-        do {
-            try recorder.start()
-            state = .recording
-            meterTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-                guard let self else { return }
-                self.hud.setLevel(self.recorder.meterLevel())
-            }
-        } catch {
-            state = .blocked("Mic error: \(error.localizedDescription)")
+        switch state {
+        case .blocked, .transcribing, .recording:
+            return
+        case .thinking:
+            runner.cancel() // tap while working = cancel the turn
+        case .speaking:
+            if runnerActive { runner.cancel() }
+            speaker.stop()
+            startRecording() // barge-in: interrupt and talk over it
+        case .idle:
+            startRecording()
         }
     }
 
@@ -338,12 +369,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             state = .idle
             return
         }
-        busy = true
         state = .transcribing
         workQueue.async { [self] in
-            defer { busy = false }
             guard let text = transcribe(wav), !text.isEmpty else {
-                state = .idle
+                if case .transcribing = state { state = .idle }
                 return
             }
             DispatchQueue.main.async {
@@ -351,25 +380,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.render()
             }
             state = .thinking
-            let reply = askClaude(text)
-            DispatchQueue.main.async {
-                self.lastReply = reply
-                self.render()
-            }
-            speak(reply)
+            runTurn(text)
         }
     }
 
-    // MARK: Pipeline stages
+    private func startRecording() {
+        do {
+            try recorder.start()
+            state = .recording
+            let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+                guard let self else { return }
+                self.hud.setLevel(self.recorder.meterLevel())
+            }
+            meterTimer = t
+        } catch {
+            state = .blocked("Mic error: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: Pipeline
 
     private func transcribe(_ wav: URL) -> String? {
         defer { try? FileManager.default.removeItem(at: wav) }
         guard let whisperPath else { return nil }
-        let result = runProcess(
-            whisperPath,
-            ["-m", Config.whisperModel, "-f", wav.path, "--no-timestamps", "--no-prints"],
-            timeout: 120
-        )
+        var args = ["-m", Config.whisperModel, "-f", wav.path,
+                    "--no-timestamps", "--no-prints"]
+        if !Config.whisperModel.hasSuffix(".en.bin") {
+            args += ["-l", "auto"] // multilingual model: detect the language
+        }
+        let result = runProcess(whisperPath, args, timeout: 120)
         guard result.code == 0 else {
             state = .blocked("Transcription failed")
             return nil
@@ -380,27 +419,97 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .joined(separator: " ")
     }
 
-    private func askClaude(_ text: String) -> String {
-        guard let claudePath else { return "The claude CLI was not found." }
-        var args = ["-p", text, "--append-system-prompt", VOICE_PROMPT]
-        if !firstTurn { args.insert("--continue", at: 0) }
-        args.append(contentsOf: Config.claudeArgs)
-        let result = runProcess(claudePath, args, cwd: Config.projectDir)
-        firstTurn = false
-        if result.code != 0 {
-            let err = result.err.isEmpty ? result.out : result.err
-            return err.isEmpty
-                ? "Claude Code returned an unknown error."
-                : "Claude Code error: " + String(err.prefix(300))
+    /// Runs on workQueue. Streams Claude's reply; sentences are spoken as
+    /// they complete while the CLI keeps working.
+    private func runTurn(_ text: String) {
+        guard let claudePath else {
+            state = .blocked("Missing: claude CLI")
+            return
         }
-        let reply = result.out.trimmingCharacters(in: .whitespacesAndNewlines)
-        return reply.isEmpty ? "Claude Code finished but returned no text." : reply
+        DispatchQueue.main.async {
+            self.runnerActive = true
+            self.sentenceBuffer = ""
+            self.spokenChars = 0
+        }
+        let wasFirstTurn = firstTurn
+        firstTurn = false
+        let outcome = runner.run(
+            prompt: text, firstTurn: wasFirstTurn, claudePath: claudePath,
+            cwd: Config.projectDir, extraArgs: Config.claudeArgs,
+            systemPrompt: VOICE_PROMPT
+        ) { delta in
+            DispatchQueue.main.async { self.ingest(delta) }
+        }
+        DispatchQueue.main.async {
+            self.runnerActive = false
+            if outcome.cancelled {
+                self.speaker.stop()
+                self.sentenceBuffer = ""
+                self.lastReply = "(cancelled)"
+                self.state = .idle
+                return
+            }
+            self.flushSentences(force: true)
+            let display = outcome.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.lastReply = display.isEmpty && outcome.failed ? "(error)" : display
+            self.render()
+            if outcome.failed && self.spokenChars == 0 {
+                self.state = .speaking
+                self.speaker.enqueue("Claude Code returned an error.")
+            }
+            self.checkTurnComplete()
+        }
     }
 
-    private func speak(_ text: String) {
-        state = .speaking
-        let clipped = String(text.prefix(MAX_TTS_CHARS))
-        DispatchQueue.main.async { self.speaker.speak(clipped) }
+    /// Main thread. Accumulates streamed text; enqueues completed sentences.
+    private func ingest(_ delta: String) {
+        guard runnerActive else { return } // late deltas after cancel
+        sentenceBuffer += delta
+        flushSentences(force: false)
+    }
+
+    private func flushSentences(force: Bool) {
+        var chunk: String?
+        if force {
+            chunk = sentenceBuffer
+            sentenceBuffer = ""
+        } else {
+            // Cut at the LAST sentence end (. ! ? … or newline) followed by
+            // whitespace — trailing "." might be "3.14" still streaming.
+            var cut: String.Index?
+            var i = sentenceBuffer.startIndex
+            while i < sentenceBuffer.endIndex {
+                let ch = sentenceBuffer[i]
+                let next = sentenceBuffer.index(after: i)
+                if ch == "\n" {
+                    cut = next
+                } else if ".!?…".contains(ch), next < sentenceBuffer.endIndex,
+                          sentenceBuffer[next].isWhitespace {
+                    cut = next
+                }
+                i = next
+            }
+            if let c = cut {
+                chunk = String(sentenceBuffer[..<c])
+                sentenceBuffer = String(sentenceBuffer[c...])
+            }
+        }
+        guard let chunk else { return }
+        let clean = chunk.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, spokenChars < MAX_SPOKEN_CHARS else { return }
+        spokenChars += clean.count
+        if case .thinking = state { state = .speaking }
+        speaker.enqueue(clean)
+    }
+
+    private func checkTurnComplete() {
+        DispatchQueue.main.async {
+            guard !self.runnerActive, !self.speaker.isActive else { return }
+            switch self.state {
+            case .thinking, .speaking: self.state = .idle
+            default: break
+            }
+        }
     }
 
     // MARK: UI
@@ -420,6 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "New Conversation", action: #selector(newConversation), keyEquivalent: "n")
         projectItem.target = self
         menu.addItem(projectItem)
+        menu.addItem(withTitle: "Preferences…", action: #selector(showPreferences), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit ClaudeVoice", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) {
@@ -439,7 +549,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stateItem.title = state.label
         heardItem.title = lastHeard.isEmpty ? "You: —" : "You: " + truncate(lastHeard)
         replyItem.title = lastReply.isEmpty ? "Claude: —" : "Claude: " + truncate(lastReply)
-        projectItem.title = "Project: " + (NSString(string: Config.projectDir).abbreviatingWithTildeInPath) + "…"
+        projectItem.title = "Project: "
+            + (NSString(string: Config.projectDir).abbreviatingWithTildeInPath) + "…"
         if let button = statusItem.button {
             button.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.label)
             button.image?.isTemplate = true
@@ -459,6 +570,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func stopSpeaking() {
         speaker.stop()
+        checkTurnComplete()
     }
 
     @objc private func newConversation() {
@@ -466,6 +578,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastHeard = ""
         lastReply = ""
         render()
+    }
+
+    @objc private func showPreferences() {
+        prefs.show()
     }
 
     @objc private func chooseProject() {

@@ -161,11 +161,11 @@ def write_wav(audio: np.ndarray) -> str:
 def transcribe_local(audio: np.ndarray) -> str:
     wav_path = write_wav(audio)
     try:
-        out = subprocess.run(
-            [local_whisper_bin(), "-m", str(WHISPER_MODEL), "-f", wav_path,
-             "--no-timestamps", "--no-prints"],
-            capture_output=True, text=True, timeout=120,
-        )
+        cmd = [local_whisper_bin(), "-m", str(WHISPER_MODEL), "-f", wav_path,
+               "--no-timestamps", "--no-prints"]
+        if not WHISPER_MODEL.name.endswith(".en.bin"):
+            cmd += ["-l", "auto"]  # multilingual model: detect the language
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
     finally:
         os.unlink(wav_path)
     if out.returncode != 0:

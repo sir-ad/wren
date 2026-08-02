@@ -1,0 +1,125 @@
+// ClaudeRunner — cancellable, streaming `claude -p` invocation.
+//
+// Uses --output-format stream-json --include-partial-messages so assistant
+// text arrives as deltas while Claude works; the app speaks sentences as
+// they complete instead of waiting for the full reply. cancel() terminates
+// the CLI process mid-turn (tap the hotkey while it's thinking).
+
+import Foundation
+
+final class ClaudeRunner {
+    struct Outcome {
+        let text: String
+        let cancelled: Bool
+        let failed: Bool
+    }
+
+    private var process: Process?
+    private var cancelledFlag = false
+    private let lock = NSLock()
+
+    var isRunning: Bool { process?.isRunning == true }
+
+    func cancel() {
+        lock.lock()
+        defer { lock.unlock() }
+        cancelledFlag = true
+        process?.terminate()
+    }
+
+    /// Blocking — call on a background queue. `onDelta` fires on that queue
+    /// with raw streamed text chunks of the assistant's reply.
+    func run(prompt: String, firstTurn: Bool, claudePath: String, cwd: String,
+             extraArgs: [String], systemPrompt: String,
+             onDelta: @escaping (String) -> Void) -> Outcome {
+        lock.lock()
+        cancelledFlag = false
+        lock.unlock()
+
+        var args = ["-p", prompt,
+                    "--append-system-prompt", systemPrompt,
+                    "--output-format", "stream-json",
+                    "--include-partial-messages", "--verbose"]
+        if !firstTurn { args.insert("--continue", at: 0) }
+        args.append(contentsOf: extraArgs)
+
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: claudePath)
+        p.arguments = args
+        p.currentDirectoryURL = URL(fileURLWithPath: cwd)
+        var env = ProcessInfo.processInfo.environment
+        env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:"
+            + (env["PATH"] ?? "/usr/bin:/bin")
+        p.environment = env
+
+        let outPipe = Pipe(), errPipe = Pipe()
+        p.standardOutput = outPipe
+        p.standardError = errPipe
+
+        var lineBuffer = Data()
+        var streamed = ""
+        var resultText: String?
+        let dataLock = NSLock()
+
+        outPipe.fileHandleForReading.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            guard !chunk.isEmpty else { return }
+            dataLock.lock()
+            lineBuffer.append(chunk)
+            while let nl = lineBuffer.firstIndex(of: 0x0A) {
+                let line = lineBuffer.prefix(upTo: nl)
+                lineBuffer.removeSubrange(...nl)
+                guard !line.isEmpty,
+                      let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
+                else { continue }
+                switch obj["type"] as? String {
+                case "stream_event":
+                    if let event = obj["event"] as? [String: Any],
+                       event["type"] as? String == "content_block_delta",
+                       let delta = event["delta"] as? [String: Any],
+                       delta["type"] as? String == "text_delta",
+                       let text = delta["text"] as? String {
+                        streamed += text
+                        onDelta(text)
+                    }
+                case "result":
+                    resultText = obj["result"] as? String
+                default:
+                    break
+                }
+            }
+            dataLock.unlock()
+        }
+        errPipe.fileHandleForReading.readabilityHandler = { _ = $0.availableData }
+
+        do { try p.run() } catch {
+            return Outcome(text: "Could not start the claude CLI: \(error.localizedDescription)",
+                           cancelled: false, failed: true)
+        }
+        lock.lock()
+        process = p
+        lock.unlock()
+
+        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1800, execute: killer)
+        p.waitUntilExit()
+        killer.cancel()
+        outPipe.fileHandleForReading.readabilityHandler = nil
+        errPipe.fileHandleForReading.readabilityHandler = nil
+
+        lock.lock()
+        process = nil
+        let wasCancelled = cancelledFlag
+        lock.unlock()
+
+        dataLock.lock()
+        let text = resultText ?? streamed
+        dataLock.unlock()
+
+        return Outcome(
+            text: text,
+            cancelled: wasCancelled,
+            failed: !wasCancelled && p.terminationStatus != 0 && text.isEmpty
+        )
+    }
+}

@@ -1,87 +1,111 @@
-// Speaker — text-to-speech with real audio levels.
+// Speaker — queued text-to-speech with real audio levels.
 //
-// AVSpeechSynthesizer.speak() exposes no amplitude, so the HUD couldn't truly
-// react to the voice. Instead we render the utterance offline to a file
-// (write(_:toBufferCallback:) — much faster than realtime), then play it with
-// AVAudioPlayer metering enabled and stream normalized levels to `onLevel`
-// at 30fps. Falls back to plain speak() if rendering fails.
+// Sentences are enqueued as they stream in from Claude; each is rendered
+// offline (AVSpeechSynthesizer.write — no amplitude when speaking live),
+// then played with AVAudioPlayer metering so the HUD rides the actual
+// waveform. The next sentence renders while the current one plays, so
+// speech is continuous. All methods are main-thread.
 
 import AVFoundation
 
-final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
+final class Speaker: NSObject, AVAudioPlayerDelegate {
     var onLevel: ((CGFloat) -> Void)?
-    var onFinish: (() -> Void)?
+    var onIdle: (() -> Void)?   // queue fully drained
 
     private let synth = AVSpeechSynthesizer()
+    private var queue: [String] = []
+    private var rendering = false
+    private var readyURL: URL?
     private var player: AVAudioPlayer?
+    private var playingURL: URL?
     private var meterTimer: Timer?
-    private var fileURL: URL?
-    // The synth delegate also fires for write()-rendering; only the direct
-    // speak() fallback path may treat those callbacks as real speech events.
-    private var usingFallback = false
+    private var generation = 0
 
-    override init() {
-        super.init()
-        synth.delegate = self
+    var isActive: Bool {
+        player != nil || rendering || readyURL != nil || !queue.isEmpty
     }
 
-    var isSpeaking: Bool {
-        player?.isPlaying == true || synth.isSpeaking
+    func enqueue(_ text: String) {
+        queue.append(text)
+        pump()
     }
 
-    func speak(_ text: String) {
-        stop(notify: false)
+    func stop() {
+        generation += 1
+        queue.removeAll()
+        rendering = false
+        synth.stopSpeaking(at: .immediate)
+        meterTimer?.invalidate()
+        meterTimer = nil
+        player?.stop()
+        player = nil
+        if let u = playingURL { try? FileManager.default.removeItem(at: u) }
+        playingURL = nil
+        if let u = readyURL { try? FileManager.default.removeItem(at: u) }
+        readyURL = nil
+    }
+
+    // MARK: Pipeline
+
+    private func pump() {
+        if player == nil, let url = readyURL {
+            readyURL = nil
+            play(url)
+        }
+        guard !rendering, readyURL == nil, !queue.isEmpty else { return }
+        rendering = true
+        let text = queue.removeFirst()
+        let gen = generation
+        render(text) { [weak self] url in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard gen == self.generation else {
+                    if let url { try? FileManager.default.removeItem(at: url) }
+                    return
+                }
+                self.rendering = false
+                if let url { self.readyURL = url } // render failed ⇒ skip sentence
+                self.pump()
+                if !self.isActive { self.onIdle?() }
+            }
+        }
+    }
+
+    private func render(_ text: String, completion: @escaping (URL?) -> Void) {
         let utterance = AVSpeechUtterance(string: text)
+        if !Config.voiceId.isEmpty,
+           let voice = AVSpeechSynthesisVoice(identifier: Config.voiceId) {
+            utterance.voice = voice
+        }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("claudevoice-tts-\(UUID().uuidString).caf")
         var file: AVAudioFile?
-        synth.write(utterance) { [weak self] buffer in
-            guard let self else { return }
+        var wrote = false
+        synth.write(utterance) { buffer in
             guard let pcm = buffer as? AVAudioPCMBuffer else { return }
             if pcm.frameLength > 0 {
                 if file == nil {
                     file = try? AVAudioFile(forWriting: url, settings: pcm.format.settings)
                 }
-                try? file?.write(from: pcm)
-                return
-            }
-            // Zero-length buffer = rendering finished.
-            let rendered = file != nil
-            file = nil
-            DispatchQueue.main.async {
-                if rendered {
-                    self.play(url)
-                } else {
-                    // Rendering produced nothing — speak directly (no levels).
-                    self.usingFallback = true
-                    self.synth.speak(AVSpeechUtterance(string: text))
+                if file != nil {
+                    try? file?.write(from: pcm)
+                    wrote = true
                 }
+            } else {
+                file = nil // zero-length buffer = render finished
+                completion(wrote ? url : nil)
             }
-        }
-    }
-
-    func stop() { stop(notify: true) }
-
-    private func stop(notify: Bool) {
-        usingFallback = false // silence delegate callbacks from the cancel below
-        synth.stopSpeaking(at: .immediate)
-        meterTimer?.invalidate()
-        meterTimer = nil
-        if let p = player {
-            p.stop()
-            player = nil
-            cleanupFile()
-            if notify { onFinish?() }
         }
     }
 
     private func play(_ url: URL) {
-        fileURL = url
         guard let p = try? AVAudioPlayer(contentsOf: url) else {
-            cleanupFile()
-            onFinish?()
+            try? FileManager.default.removeItem(at: url)
+            pump()
+            if !isActive { onIdle?() }
             return
         }
+        playingURL = url
         p.isMeteringEnabled = true
         p.delegate = self
         player = p
@@ -96,41 +120,15 @@ final class Speaker: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegat
         meterTimer = t
     }
 
-    private func cleanupFile() {
-        if let u = fileURL {
-            try? FileManager.default.removeItem(at: u)
-            fileURL = nil
-        }
-    }
-
     // MARK: AVAudioPlayerDelegate
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         meterTimer?.invalidate()
         meterTimer = nil
         self.player = nil
-        cleanupFile()
-        onFinish?()
-    }
-
-    // MARK: AVSpeechSynthesizerDelegate (fallback path only)
-
-    func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        guard usingFallback else { return } // write()-render completion, not speech
-        usingFallback = false
-        onFinish?()
-    }
-
-    func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        guard usingFallback else { return }
-        usingFallback = false
-        onFinish?()
-    }
-
-    func speechSynthesizer(_ s: AVSpeechSynthesizer,
-                           willSpeakRangeOfSpeechString characterRange: NSRange,
-                           utterance: AVSpeechUtterance) {
-        guard usingFallback else { return }
-        onLevel?(0.8) // crude per-word bump when metering isn't available
+        if let u = playingURL { try? FileManager.default.removeItem(at: u) }
+        playingURL = nil
+        pump()
+        if !isActive { onIdle?() }
     }
 }
