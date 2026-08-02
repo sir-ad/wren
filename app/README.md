@@ -59,11 +59,10 @@ work.
 ## Menu-bar app
 
 ```bash
-cd macapp
-./build.sh
-cp -r ClaudeVoice.app /Applications/
-open /Applications/ClaudeVoice.app
+make install   # builds ClaudeVoice.app and installs it to /Applications
 ```
+
+(Requires the Xcode toolchain: `xcode-select --install`.)
 
 First run: grant **Microphone** + **Accessibility** access (System Settings →
 Privacy & Security), then relaunch — the global hotkey needs Accessibility to
