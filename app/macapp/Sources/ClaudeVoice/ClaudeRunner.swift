@@ -31,6 +31,7 @@ final class ClaudeRunner {
     /// with raw streamed text chunks of the assistant's reply.
     func run(prompt: String, firstTurn: Bool, claudePath: String, cwd: String,
              extraArgs: [String], systemPrompt: String,
+             onTool: @escaping (String) -> Void = { _ in },
              onDelta: @escaping (String) -> Void) -> Outcome {
         lock.lock()
         cancelledFlag = false
@@ -81,6 +82,12 @@ final class ClaudeRunner {
                        let text = delta["text"] as? String {
                         streamed += text
                         onDelta(text)
+                    } else if let event = obj["event"] as? [String: Any],
+                              event["type"] as? String == "content_block_start",
+                              let block = event["content_block"] as? [String: Any],
+                              block["type"] as? String == "tool_use",
+                              let name = block["name"] as? String {
+                        onTool(name)
                     }
                 case "result":
                     resultText = obj["result"] as? String

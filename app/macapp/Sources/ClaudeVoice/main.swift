@@ -272,6 +272,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let workQueue = DispatchQueue(label: "claudevoice.pipeline")
     private var meterTimer: Timer?
 
+    // Dictation (Fn) + context + screen-share guard
+    private let fn = FnMonitor()
+    private let dictRecorder = Recorder()
+    private let shareGuard = ScreenShareGuard()
+    private let dictQueue = DispatchQueue(label: "claudevoice.dictation")
+    private var dictTimer: Timer?
+    private var dictStarted: Date?
+    private var dictTarget: NSRunningApplication?
+    private var lastDictation = ""
+    private var turnContext = WorkContext()
+    private var polishDictation: Bool {
+        get { UserDefaults.standard.bool(forKey: "polishDictation") }
+        set { UserDefaults.standard.set(newValue, forKey: "polishDictation"); hud.model.polish = newValue }
+    }
+    private let polishItem = NSMenuItem(title: "Polish dictation with Claude (slower)", action: #selector(togglePolish), keyEquivalent: "")
+    private let hideItem = NSMenuItem(title: "Hide notch (presenting)", action: #selector(toggleHide), keyEquivalent: "h")
+
     private var state: AppState = .idle {
         didSet { DispatchQueue.main.async { self.render() } }
     }
@@ -292,7 +309,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let projectItem = NSMenuItem(title: "", action: #selector(chooseProject), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--share-check") {
+            print(shareGuard.diagnose())
+            print("matched:", shareGuard.matches().joined(separator: " | "))
+            exit(0)
+        }
         speaker.onLevel = { [weak self] level in self?.hud.setLevel(level) }
+        hud.setPTTName(Config.pttKey.name.replacingOccurrences(of: " Option", with: "")
+            .replacingOccurrences(of: " Command", with: ""))
         speaker.onIdle = { [weak self] in self?.checkTurnComplete() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -323,6 +347,139 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ptt.onDown = { [weak self] in self?.pttDown() }
         ptt.onUp = { [weak self] in self?.pttUp() }
         ptt.start()
+
+        fn.onStart = { [weak self] in self?.dictStart() }
+        fn.onStop = { [weak self] in self?.dictStop() }
+        fn.onCancel = { [weak self] in self?.dictCancel() }
+        fn.start()
+
+        hud.model.polish = polishDictation
+        shareGuard.onChange = { [weak self] on in self?.hud.setSharing(on) }
+        shareGuard.start()
+        Vocabulary.ensureFile()
+
+        if CommandLine.arguments.contains("--notch-demo") { runNotchDemo() }
+    }
+
+    // MARK: Dictation (hold fn anywhere → text typed where the cursor is)
+
+    private func dictStart() {
+        guard case .idle = state, whisperPath != nil else { return }
+        dictTarget = NSWorkspace.shared.frontmostApplication
+        do { try dictRecorder.start() } catch {
+            hud.dictation(.failed("Mic unavailable")); return
+        }
+        dictStarted = Date()
+        hud.dictation(.listening(app: dictTarget?.localizedName, locked: false))
+        var wasLocked = false
+        dictTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.hud.setLevel(self.dictRecorder.meterLevel())
+            if self.fn.isLocked != wasLocked {
+                wasLocked = self.fn.isLocked
+                self.hud.dictation(.listening(app: self.dictTarget?.localizedName, locked: wasLocked))
+            }
+        }
+    }
+
+    private func dictCancel() {
+        dictTimer?.invalidate(); dictTimer = nil
+        if let wav = dictRecorder.stop() { try? FileManager.default.removeItem(at: wav) }
+        hud.dictationCancelled()
+    }
+
+    private func dictStop() {
+        dictTimer?.invalidate(); dictTimer = nil
+        guard let wav = dictRecorder.stop() else { hud.dictationCancelled(); return }
+        if Date().timeIntervalSince(dictStarted ?? Date()) < 0.35 {
+            try? FileManager.default.removeItem(at: wav); hud.dictationCancelled(); return
+        }
+        hud.dictation(.processing)
+        let target = dictTarget
+        let polish = polishDictation
+        dictQueue.async { [self] in
+            guard let raw = transcribe(wav, blockOnFail: false), !raw.isEmpty else {
+                hud.dictation(.failed("Didn't catch that")); return
+            }
+            var text = DictationCleanup.local(raw)
+            if polish, let claudePath, !text.isEmpty {
+                let dir = NSString(string: "~/.jarvis/work").expandingTildeInPath
+                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                let r = runProcess(claudePath, ["-p", DictationCleanup.polishPrompt(text, app: target?.localizedName),
+                                                "--model", "haiku", "--max-turns", "1", "--output-format", "text"],
+                                   cwd: dir, timeout: 15)
+                let out = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
+                if r.code == 0, !out.isEmpty, out.count < text.count * 2 + 40 { text = out }
+            }
+            guard !text.isEmpty else { hud.dictation(.failed("Didn't catch that")); return }
+            DispatchQueue.main.async {
+                // Only type into the app you were in when you started speaking.
+                if let target, NSWorkspace.shared.frontmostApplication?.processIdentifier != target.processIdentifier {
+                    target.activate()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    TextInserter.insert(text)
+                    self.lastDictation = text
+                    let words = text.split { $0 == " " || $0 == "\n" }.count
+                    self.hud.dictation(.done("\(words) word\(words == 1 ? "" : "s") typed"))
+                }
+            }
+        }
+    }
+
+    /// Plays every notch state with sample data (no mic, no Claude). Each step
+    /// lasts `step` seconds; set NOTCH_DEMO_STEP to slow it down for screenshots.
+    private func runNotchDemo() {
+        let step = Double(ProcessInfo.processInfo.environment["NOTCH_DEMO_STEP"] ?? "") ?? 3.5
+        let reply = "In this morning's payroll sync you settled on a 30-day encashment cap. "
+            + "Tax treatment is still open, and Ryan owes the API estimate by Thursday."
+        var t = 1.0
+        func at(_ f: @escaping () -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + t, execute: f); t += step
+        }
+        var levelTimer: Timer?
+        func wiggle(_ on: Bool) {
+            levelTimer?.invalidate()
+            guard on else { hud.setLevel(0); return }
+            levelTimer = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { _ in
+                self.hud.setLevel(CGFloat.random(in: 0.25...0.9))
+            }
+        }
+        at { self.hud.dictation(.listening(app: "Microsoft Teams", locked: false)); wiggle(true) }
+        at { self.hud.dictation(.listening(app: "Microsoft Teams", locked: true)) }
+        at { wiggle(false); self.hud.dictation(.processing) }
+        at { self.hud.dictation(.done("18 words typed")) }
+        at { self.hud.setContextApp("Google Chrome"); self.hud.show(.recording); wiggle(true) }
+        at { wiggle(false); self.hud.show(.transcribing) }
+        at {
+            self.hud.setHeard("What did we decide in the payroll sync this morning?")
+            self.hud.show(.thinking)
+            self.hud.setActivity(describeTool("mcp__screenpipe__list-meetings"))
+        }
+        at { self.hud.setActivity(describeTool("mcp__atlassian__searchJiraIssuesUsingJql")) }
+        at {
+            self.hud.show(.speaking); wiggle(true)
+            for (i, w) in reply.split(separator: " ").enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.09) {
+                    self.hud.appendReply(String(w) + " ")
+                }
+            }
+        }
+        t += 1.5
+        at { wiggle(false); self.hud.setReply(reply); self.hud.hide() }
+        t += 6
+        at {
+            let card = NSString(string: "~/.local/bin/jarvis-card").expandingTildeInPath
+            _ = runProcess(card, ["add", "Payroll sync in 5 min", "--kind", "meeting", "--id", "demo-meet",
+                                  "--subtitle", "Nina, Ryan, Freya · Teams", "--ttl", "10m"])
+            _ = runProcess(card, ["add", "Leave Encashment PRD v3", "--kind", "artifact", "--id", "demo-prd",
+                                  "--subtitle", "3 open comments · edited Fri", "--ttl", "10m",
+                                  "--body", "Nina asked for cap options last week. Open question: tax treatment."])
+            _ = runProcess(card, ["add", "ABC-518 · Encashment cap config", "--kind", "jira", "--id", "demo-jira",
+                                  "--subtitle", "In progress · Ryan", "--ttl", "10m"])
+        }
+        t += 3
+        at { self.hud.attention("Demo finished. Clear the sample cards with: jarvis-card clear") }
     }
 
     private func registerLoginItemOnce() {
@@ -347,6 +504,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Push-to-talk state machine
 
     private func pttDown() {
+        if fn.active { return } // dictating
+        if case .idle = state {
+            turnContext = ContextReader.capture()   // app + selection, so "this" means something
+            hud.setContextApp(turnContext.app)
+        }
         switch state {
         case .blocked, .transcribing, .recording:
             return
@@ -379,6 +541,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.lastHeard = text
                 self.render()
             }
+            hud.setHeard(text)
             state = .thinking
             runTurn(text)
         }
@@ -400,7 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Pipeline
 
-    private func transcribe(_ wav: URL) -> String? {
+    private func transcribe(_ wav: URL, blockOnFail: Bool = true) -> String? {
         defer { try? FileManager.default.removeItem(at: wav) }
         guard let whisperPath else { return nil }
         var args = ["-m", Config.whisperModel, "-f", wav.path,
@@ -408,9 +571,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !Config.whisperModel.hasSuffix(".en.bin") {
             args += ["-l", "auto"] // multilingual model: detect the language
         }
+        let vocab = Vocabulary.whisperPrompt() // names + jargon → correct spellings
+        if !vocab.isEmpty { args += ["--prompt", vocab] }
         let result = runProcess(whisperPath, args, timeout: 120)
         guard result.code == 0 else {
-            state = .blocked("Transcription failed")
+            if blockOnFail { state = .blocked("Transcription failed") }
             return nil
         }
         return result.out
@@ -434,9 +599,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let wasFirstTurn = firstTurn
         firstTurn = false
         let outcome = runner.run(
-            prompt: text, firstTurn: wasFirstTurn, claudePath: claudePath,
+            prompt: (turnContext.promptPrefix ?? "") + text, firstTurn: wasFirstTurn, claudePath: claudePath,
             cwd: Config.projectDir, extraArgs: Config.claudeArgs,
-            systemPrompt: VOICE_PROMPT
+            systemPrompt: VOICE_PROMPT,
+            onTool: { [weak self] name in self?.hud.setActivity(describeTool(name)) }
         ) { delta in
             DispatchQueue.main.async { self.ingest(delta) }
         }
@@ -446,12 +612,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.speaker.stop()
                 self.sentenceBuffer = ""
                 self.lastReply = "(cancelled)"
+                self.hud.setReply("")
                 self.state = .idle
                 return
             }
             self.flushSentences(force: true)
             let display = outcome.text.trimmingCharacters(in: .whitespacesAndNewlines)
             self.lastReply = display.isEmpty && outcome.failed ? "(error)" : display
+            if !display.isEmpty { self.hud.setReply(display) }
+            if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
             self.render()
             if outcome.failed && self.spokenChars == 0 {
                 self.state = .speaking
@@ -464,6 +633,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Main thread. Accumulates streamed text; enqueues completed sentences.
     private func ingest(_ delta: String) {
         guard runnerActive else { return } // late deltas after cancel
+        hud.appendReply(delta)
         sentenceBuffer += delta
         flushSentences(force: false)
     }
@@ -529,6 +699,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "New Conversation", action: #selector(newConversation), keyEquivalent: "n")
         projectItem.target = self
         menu.addItem(projectItem)
+        menu.addItem(.separator())
+        let dictHeader = NSMenuItem(title: "Dictation: hold fn anywhere · double-tap fn for hands-free", action: nil, keyEquivalent: "")
+        dictHeader.isEnabled = false
+        menu.addItem(dictHeader)
+        polishItem.state = polishDictation ? .on : .off
+        menu.addItem(polishItem)
+        menu.addItem(withTitle: "Paste Last Dictation", action: #selector(pasteLastDictation), keyEquivalent: "v")
+        menu.addItem(withTitle: "Edit Vocabulary…", action: #selector(editVocabulary), keyEquivalent: "")
+        menu.addItem(.separator())
+        menu.addItem(hideItem)
+        menu.addItem(withTitle: "Check Screen-Share Detection…", action: #selector(checkShare), keyEquivalent: "")
+        menu.addItem(.separator())
         menu.addItem(withTitle: "Preferences…", action: #selector(showPreferences), keyEquivalent: ",")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit ClaudeVoice", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -544,7 +726,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .transcribing: hud.show(.transcribing)
         case .thinking: hud.show(.thinking)
         case .speaking: hud.show(.speaking)
-        case .idle, .blocked: hud.hide()
+        case .idle: hud.hide()
+        case .blocked(let why): hud.attention(why)
         }
         stateItem.title = state.label
         heardItem.title = lastHeard.isEmpty ? "You: —" : "You: " + truncate(lastHeard)
@@ -573,6 +756,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         checkTurnComplete()
     }
 
+    @objc private func togglePolish() {
+        polishDictation.toggle()
+        polishItem.state = polishDictation ? .on : .off
+    }
+
+    @objc private func pasteLastDictation() {
+        guard !lastDictation.isEmpty else { return }
+        TextInserter.insert(lastDictation)
+    }
+
+    @objc private func editVocabulary() {
+        Vocabulary.ensureFile()
+        NSWorkspace.shared.open(URL(fileURLWithPath: Vocabulary.file))
+    }
+
+    @objc private func toggleHide() {
+        shareGuard.manualHide.toggle()
+        hideItem.state = shareGuard.manualHide ? .on : .off
+    }
+
+    @objc private func checkShare() {
+        let path = NSString(string: "~/.jarvis/share-check.txt").expandingTildeInPath
+        try? shareGuard.diagnose().write(toFile: path, atomically: true, encoding: .utf8)
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
     @objc private func newConversation() {
         firstTurn = true
         lastHeard = ""
@@ -597,6 +806,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             render()
         }
     }
+}
+
+// MARK: - Tool activity → plain words for the notch
+
+func describeTool(_ raw: String) -> NotchActivity {
+    let n = raw.lowercased()
+    func has(_ s: String...) -> Bool { s.contains { n.contains($0) } }
+    if has("peekaboo") {
+        return NotchActivity(symbol: "eye", text: "Looking at your screen")
+    }
+    if has("screenpipe") {
+        if has("meeting") { return NotchActivity(symbol: "person.2.wave.2", text: "Recalling the meeting") }
+        return NotchActivity(symbol: "clock.arrow.circlepath", text: "Searching your screen history")
+    }
+    if has("jira", "issue", "jql") { return NotchActivity(symbol: "checklist", text: "Checking Jira") }
+    if has("confluence") { return NotchActivity(symbol: "doc.text", text: "Reading Confluence") }
+    if has("calendar", "meeting_availability", "available_time") {
+        return NotchActivity(symbol: "calendar", text: "Checking your calendar")
+    }
+    if has("email", "outlook_email", "gmail") { return NotchActivity(symbol: "envelope", text: "Searching your mail") }
+    if has("teams", "chat_message") { return NotchActivity(symbol: "bubble.left.and.bubble.right", text: "Searching Teams") }
+    if has("sharepoint", "drive") { return NotchActivity(symbol: "folder", text: "Searching files") }
+    if has("figma") { return NotchActivity(symbol: "paintpalette", text: "Opening Figma") }
+    if has("artifact", "claude docs") { return NotchActivity(symbol: "doc.richtext", text: "Finding your artifacts") }
+    if has("toolsearch") { return NotchActivity(symbol: "magnifyingglass", text: "Picking the right tool") }
+    if n == "bash" { return NotchActivity(symbol: "terminal", text: "Running a quick check") }
+    if has("read", "grep", "glob") { return NotchActivity(symbol: "doc.text.magnifyingglass", text: "Reading files") }
+    if has("web") { return NotchActivity(symbol: "globe", text: "Searching the web") }
+    return NotchActivity(symbol: "sparkles", text: "Working")
 }
 
 // MARK: - Entry point
