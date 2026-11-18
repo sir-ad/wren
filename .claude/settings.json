@@ -15,9 +15,25 @@
       "mcp__peekaboo__see",
       "mcp__peekaboo__inspect_ui",
       "mcp__peekaboo__permissions",
-      "Bash(sqlite3 -readonly:*)",
+      "Bash(jarvis-meetily:*)",
       "Bash(jarvis-card add:*)",
-      "Bash(jarvis-card list)"
+      "Bash(jarvis-card list)",
+      "Bash(jarvis-debrief list)",
+      "Bash(jarvis-preflight status)",
+      "mcp__claude_ai_Microsoft_365__outlook_calendar_search",
+      "mcp__claude_ai_Microsoft_365__outlook_email_search",
+      "mcp__claude_ai_Microsoft_365__chat_message_search",
+      "mcp__claude_ai_Microsoft_365__search_people",
+      "mcp__claude_ai_Microsoft_365__sharepoint_search",
+      "mcp__claude_ai_Microsoft_365__teams_list_chats",
+      "mcp__claude_ai_Atlassian_MCP__getAccessibleAtlassianResources",
+      "mcp__claude_ai_Atlassian_MCP__atlassianUserInfo",
+      "mcp__claude_ai_Atlassian_MCP__searchJiraIssuesUsingJql",
+      "mcp__claude_ai_Atlassian_MCP__getJiraIssue",
+      "mcp__claude_ai_Atlassian_MCP__searchConfluence",
+      "mcp__claude_ai_Atlassian_MCP__getConfluenceContent",
+      "mcp__claude_ai_Atlassian_MCP__search",
+      "mcp__claude_ai_Atlassian_MCP__getWorkActivity"
     ],
     "deny": [
       "mcp__screenpipe__create-pipe",
@@ -28,7 +44,8 @@
       "mcp__screenpipe__export-video",
       "mcp__screenpipe__team-search",
       "mcp__screenpipe__team-records",
-      "mcp__screenpipe__team-frame"
+      "mcp__screenpipe__team-frame",
+      "Bash(sqlite3:*)"
     ]
   }
 }

@@ -1,0 +1,11 @@
+#!/bin/zsh
+# jarvis-meetily "<SELECT ...>" — read-only query of Meetily's local database.
+# -safe blocks .shell/.system/.output and other side effects; immutable=1 opens
+# the file without locks or writes. Only one SQL statement argument is accepted.
+emulate -L zsh
+if (( $# != 1 )) || [[ "$1" == .* ]]; then
+  print -u2 'usage: jarvis-meetily "SELECT ..."'; exit 64
+fi
+db="$HOME/Library/Application Support/com.meetily.ai/meeting_minutes.sqlite"
+[[ -f "$db" ]] || { print "no Meetily recordings yet"; exit 0 }
+exec /usr/bin/sqlite3 -safe -readonly -bail "file:${db}?immutable=1" "$1"

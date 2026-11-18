@@ -23,6 +23,12 @@ MODEL = os.environ.get("JARVIS_DEBRIEF_MODEL", "sonnet")
 ACTION_LABEL = {"jira_new": "Create in Jira", "jira_comment": "Add comment", "email": "Open email", "note": "Save"}
 TYPE_KIND = {"jira_new": "jira", "jira_comment": "jira", "email": "person", "note": "note"}
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+ISSUE_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,15}-\d{1,7}$")
+PROJECT_RE = re.compile(r"^[A-Z][A-Z0-9_]{1,15}$")
+ISSUE_TYPES = {"Task", "Story", "Bug", "Sub-task", "Epic"}
+JIRA_HOSTS = ("atlassian.net",)
+BODY_MAX = 1800   # the card shows this much; the action sends exactly the same text
+WORKING_STALE = timedelta(minutes=10)
 
 
 def path_for(sid):
@@ -42,9 +48,16 @@ def find_draft(draft_id):
 
 
 def set_status(path, doc, draft, status, **extra):
-    draft["status"] = status
-    draft.update(extra)
-    J.write_json(path, doc)
+    """Re-read under the lock so concurrent approvals never overwrite each other."""
+    with J.file_lock("debrief"):
+        fresh = J.read_json(path, doc)
+        for dr in fresh.get("drafts", []):
+            if dr.get("id") == draft["id"]:
+                dr["status"] = status
+                dr["status_at"] = J.now_local().isoformat()
+                dr.update(extra)
+                draft.update(dr)
+        J.write_json(path, fresh)
 
 
 # ---------------------------------------------------------------- drafting
@@ -103,6 +116,9 @@ def publish(sid, meeting, res, ttl_min=240):
     for i, dr in enumerate((res.get("drafts") or [])[:5]):
         if dr.get("type") not in ACTION_LABEL:
             continue
+        dr = sanitize(dr)
+        if not dr:
+            continue
         dr["id"] = f"d-{sid}-{i}"
         dr["status"] = "pending"
         doc["drafts"].append(dr)
@@ -120,6 +136,25 @@ def publish(sid, meeting, res, ttl_min=240):
     J.log(f"debrief '{meeting['title']}': {len(doc['drafts'])} draft(s), {len(doc['decisions'])} decision(s)")
 
 
+def sanitize(dr):
+    """Drop drafts with unverifiable keys; cap text so what you read is exactly what runs."""
+    t = dr["type"]
+    for k in ("summary", "description", "comment", "body", "subject"):
+        if dr.get(k) is not None:
+            dr[k] = str(dr[k])[:BODY_MAX]
+    if t == "jira_new":
+        if not PROJECT_RE.match(str(dr.get("projectKey", ""))):
+            dr = {"type": "note", "title": dr.get("title") or "Follow-up",
+                  "body": f"{dr.get('summary', '')}\n\n{dr.get('description', '')}"[:BODY_MAX]}
+        elif dr.get("issueType") not in ISSUE_TYPES:
+            dr["issueType"] = "Task"
+    if t == "jira_comment" and not ISSUE_RE.match(str(dr.get("issueKey", ""))):
+        return None
+    if t == "email":
+        dr["to"] = [a for a in (dr.get("to") or []) if re.match(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[a-z]{2,}$", str(a), re.I)][:6]
+    return dr
+
+
 def describe(dr):
     t = dr["type"]
     if t == "jira_new":
@@ -135,12 +170,15 @@ def describe(dr):
 def push_draft_card(dr, ttl_min=240):
     sub, body = describe(dr)
     J.card("add", dr.get("title") or "Draft", "--kind", "draft", "--id", dr["id"], "--draft", dr["id"],
-           "--action", ACTION_LABEL[dr["type"]], "--subtitle", sub[:150], "--body", body[:1900], "--ttl", f"{ttl_min}m")
+           "--action", ACTION_LABEL[dr["type"]], "--subtitle", sub[:150], "--body", body[:2000],
+           "--ttl", f"{ttl_min}m", trusted=True)
 
 
 # ---------------------------------------------------------------- actions
 
 def jira_create(dr):
+    if not PROJECT_RE.match(str(dr.get("projectKey", ""))) or dr.get("issueType") not in ISSUE_TYPES:
+        raise RuntimeError("invalid project key or issue type")
     spec = {k: dr.get(k) for k in ["projectKey", "issueType", "summary", "description"]}
     if dr.get("suggested_owner"):
         spec["description"] = (spec.get("description") or "") + f"\n\nSuggested owner: {dr['suggested_owner']}"
@@ -149,17 +187,19 @@ Get the cloudId with getAccessibleAtlassianResources first. Do not change the wo
 {json.dumps(spec, ensure_ascii=False)}
 Reply with ONLY JSON: {{"key": "<issue key>", "url": "<browse url>"}}"""
     tools = [J.ATL + "getAccessibleAtlassianResources", J.ATL + "createJiraIssue"]
-    return J.extract_json(J.run_claude(prompt, "sonnet", tools, max_turns=6, timeout=240), "{")
+    return J.extract_json(J.run_claude(prompt, "sonnet", tools, max_turns=4, timeout=240), "{")
 
 
 def jira_comment(dr):
+    if not ISSUE_RE.match(str(dr.get("issueKey", ""))):
+        raise RuntimeError("invalid issue key")
     prompt = f"""Add exactly ONE comment (contentFormat markdown) to Jira issue {dr['issueKey']} with this text, unchanged.
 Get the cloudId with getAccessibleAtlassianResources first. Do not edit anything else.
 COMMENT:
 {dr.get('comment', '')}
 Reply with ONLY JSON: {{"key": "{dr['issueKey']}", "url": "<browse url of the issue>"}}"""
     tools = [J.ATL + "getAccessibleAtlassianResources", J.ATL + "addOrEditJiraIssueComment"]
-    return J.extract_json(J.run_claude(prompt, "sonnet", tools, max_turns=6, timeout=240), "{")
+    return J.extract_json(J.run_claude(prompt, "sonnet", tools, max_turns=4, timeout=240), "{")
 
 
 def open_email(dr):
@@ -178,11 +218,13 @@ def save_note(dr, meeting):
 
 def approve(draft_id):
     path, doc, dr = find_draft(draft_id)
-    if dr.get("status") not in ("pending", "failed"):
+    st = dr.get("status")
+    stale = st == "working" and (J.now_local() - (J.parse_dt(dr.get("status_at")) or J.now_local())) > WORKING_STALE
+    if st not in ("pending", "failed") and not stale:
         return
     set_status(path, doc, dr, "working")
     J.card("add", dr.get("title") or "Draft", "--kind", "draft", "--id", dr["id"], "--draft", dr["id"],
-           "--state", "working", "--subtitle", "Working…", "--ttl", "60m")
+           "--state", "working", "--subtitle", "Working…", "--ttl", "60m", trusted=True)
     try:
         t = dr["type"]
         if t == "jira_new":
@@ -200,22 +242,23 @@ def approve(draft_id):
         set_status(path, doc, dr, "done", result={"title": title, "url": url})
         J.audit("approve", draft=draft_id, type=t, result=title, url=url)
         args = ["add", "✓ " + title[:58], "--kind", TYPE_KIND[t], "--id", dr["id"], "--subtitle", sub[:150], "--ttl", "90m"]
-        if url and str(url).startswith("https://"):
+        if url and J.host_ok(url, JIRA_HOSTS):
             args += ["--url", url]
-        J.card(*args)
+        J.card(*args, trusted=True)
     except Exception as ex:  # noqa: BLE001
         set_status(path, doc, dr, "failed", error=str(ex)[:300])
         J.audit("approve_failed", draft=draft_id, error=str(ex)[:300])
         J.log(f"approve {draft_id} failed: {ex}")
         J.card("add", dr.get("title") or "Draft", "--kind", "draft", "--id", dr["id"], "--draft", dr["id"],
-               "--action", "Retry", "--state", "failed", "--subtitle", "Didn't work. Retry or skip", "--ttl", "120m")
+               "--action", "Retry", "--state", "failed", "--subtitle", "Didn't work. Retry or skip", "--ttl", "120m",
+               trusted=True)
 
 
 def skip(draft_id):
     path, doc, dr = find_draft(draft_id)
     set_status(path, doc, dr, "skipped")
     J.audit("skip", draft=draft_id, type=dr.get("type"))
-    subprocess.run([J.CARD, "rm", draft_id], capture_output=True)
+    J.card("rm", draft_id, trusted=True)
 
 
 # ---------------------------------------------------------------- CLI

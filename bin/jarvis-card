@@ -2,18 +2,54 @@
 """jarvis-card — push cards into the Jarvis notch (~/.jarvis/cards.json).
 
   jarvis-card add "Payroll sync in 5 min" --kind meeting --subtitle "Nina, Ryan · Teams" --ttl 15m
-  jarvis-card add "Encashment PRD v3" --kind artifact --url https://claude.ai/artifact/...
+  jarvis-card add "Encashment PRD v3" --kind artifact --url https://example.atlassian.net/...
   jarvis-card add "Details" --kind detail --body "Longer text shown when the card is opened"
   jarvis-card list | rm ID | clear
 
-Kinds: meeting, artifact, jira, person, alert, detail, note.
+Kinds: meeting, artifact, jira, person, alert, detail, note (draft: debrief only).
 A card with the same --id replaces the old one (handy for countdowns).
+Links are kept only for known work hosts; anything else is dropped.
 """
-import argparse, json, os, re, sys, tempfile, uuid
+import argparse, fcntl, json, os, re, sys, tempfile, uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
-PATH = os.path.expanduser("~/.jarvis/cards.json")
+os.umask(0o077)
+DIR = os.path.expanduser("~/.jarvis")
+PATH = os.path.join(DIR, "cards.json")
+LOCK = os.path.join(DIR, ".cards.lock")
 KINDS = ["meeting", "artifact", "jira", "person", "alert", "detail", "note", "draft"]
+ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+# Only links to places you work. Stops a crafted card from smuggling data out in a URL.
+ALLOWED_HOSTS = ("atlassian.net", "teams.microsoft.com", "teams.live.com", "sharepoint.com", "office.com",
+                 "outlook.office.com", "outlook.office365.com", "zoom.us", "meet.google.com", "claude.ai",
+                 "figma.com", "docs.google.com", "drive.google.com", "example.com", "github.com")
+# Draft cards carry Approve buttons; only jarvis-debrief may create or change them.
+TRUSTED = os.environ.get("JARVIS_CARD_TRUSTED") == "1"
+
+
+def safe_url(u):
+    try:
+        p = urlsplit(u)
+    except ValueError:
+        return None
+    host = (p.hostname or "").lower()
+    if p.scheme != "https" or not any(host == h or host.endswith("." + h) for h in ALLOWED_HOSTS):
+        return None
+    return u
+
+
+@contextmanager
+def locked():
+    os.makedirs(DIR, exist_ok=True)
+    os.chmod(DIR, 0o700)
+    with open(LOCK, "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
 
 
 def load():
@@ -26,8 +62,7 @@ def load():
 
 
 def save(cards):
-    os.makedirs(os.path.dirname(PATH), exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(PATH))
+    fd, tmp = tempfile.mkstemp(dir=DIR, prefix=".cards.")
     with os.fdopen(fd, "w") as f:
         json.dump(cards, f, indent=2)
     os.replace(tmp, PATH)
@@ -68,41 +103,48 @@ def main():
     a.add_argument("--url")
     a.add_argument("--id")
     a.add_argument("--ttl", default="4h", help="expiry, e.g. 15m (default 4h)")
-    a.add_argument("--draft", help="debrief draft id: the notch shows approve/skip buttons")
-    a.add_argument("--action", help="label for the approve button, e.g. 'Create in Jira'")
-    a.add_argument("--state", choices=["working", "failed"], help="draft progress shown on the card")
+    a.add_argument("--draft", help="debrief draft id (debrief only)")
+    a.add_argument("--action", help="approve button label (debrief only)")
+    a.add_argument("--state", choices=["working", "failed"], help="draft progress (debrief only)")
     r = sub.add_parser("rm")
     r.add_argument("id")
     sub.add_parser("clear")
     sub.add_parser("list")
     args = ap.parse_args()
 
-    cards = live(load())
-    if args.cmd == "add":
-        if args.url and not re.match(r"^https?://", args.url):
-            sys.exit("--url must start with http:// or https://")
-        cid = args.id or uuid.uuid4().hex[:8]
-        card = {"id": cid, "kind": args.kind, "title": args.title[:120]}
-        if args.subtitle: card["subtitle"] = args.subtitle[:160]
-        if args.body: card["body"] = args.body[:2000]
-        if args.url: card["url"] = args.url
-        if args.draft:
-            if not re.match(r"^[A-Za-z0-9_-]{1,64}$", args.draft):
-                sys.exit("--draft must be letters, digits, _ or -")
-            card["draft"] = args.draft
-        if args.action: card["action"] = args.action[:24]
-        if args.state: card["state"] = args.state
-        card["expires"] = (datetime.now(timezone.utc) + parse_ttl(args.ttl)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-        cards = [c for c in cards if c.get("id") != cid] + [card]
-        save(cards)
-        print(cid)
-    elif args.cmd == "rm":
-        save([c for c in cards if c.get("id") != args.id])
-    elif args.cmd == "clear":
-        save([])
-    elif args.cmd == "list":
-        for c in cards:
-            print(f'{c["id"]}  [{c.get("kind","note")}]  {c["title"]}  (until {c.get("expires","-")})')
+    with locked():
+        cards = live(load())
+        if args.cmd == "add":
+            cid = args.id or uuid.uuid4().hex[:8]
+            if not ID_RE.match(cid):
+                sys.exit("--id must be letters, digits, _ or -")
+            existing = next((c for c in cards if c.get("id") == cid), None)
+            if not TRUSTED and (args.kind == "draft" or args.draft or args.state or args.action
+                                or (existing and existing.get("draft"))):
+                sys.exit("draft cards can only be created by jarvis-debrief")
+            card = {"id": cid, "kind": args.kind, "title": args.title[:120]}
+            if args.subtitle: card["subtitle"] = args.subtitle[:160]
+            if args.body: card["body"] = args.body[:2000]
+            if args.url:
+                u = safe_url(args.url)
+                if u: card["url"] = u
+                else: print(f"note: link dropped (not an allowed https host): {args.url[:80]}", file=sys.stderr)
+            if args.draft:
+                if not ID_RE.match(args.draft):
+                    sys.exit("--draft must be letters, digits, _ or -")
+                card["draft"] = args.draft
+            if args.action: card["action"] = args.action[:24]
+            if args.state: card["state"] = args.state
+            card["expires"] = (datetime.now(timezone.utc) + parse_ttl(args.ttl)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            save([c for c in cards if c.get("id") != cid] + [card])
+            print(cid)
+        elif args.cmd == "rm":
+            save([c for c in cards if c.get("id") != args.id])
+        elif args.cmd == "clear":
+            save([])
+        elif args.cmd == "list":
+            for c in cards:
+                print(f'{c["id"]}  [{c.get("kind","note")}]  {c["title"]}  (until {c.get("expires","-")})')
 
 
 if __name__ == "__main__":

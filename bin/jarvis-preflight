@@ -13,6 +13,7 @@ search+read, and read-only sqlite on Meetily's database are allowed.
 import fcntl, json, os, re, subprocess, sys, time
 from datetime import datetime, timedelta, timezone
 
+os.umask(0o077)
 HOME = os.path.expanduser("~")
 DIR = os.path.join(HOME, ".jarvis", "preflight")
 AGENDA = os.path.join(DIR, "agenda.json")
@@ -97,9 +98,10 @@ def read_json(path, default):
 
 
 def write_json(path, data):
+    import tempfile
     os.makedirs(DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    fd, tmp = tempfile.mkstemp(dir=DIR, prefix=".tmp.")
+    with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2)
     os.replace(tmp, path)
 
@@ -180,7 +182,10 @@ Use only values from the tool results. If there are no meetings, reply []."""
     text = run_claude(prompt, AGENDA_MODEL, max_turns=6, timeout=240)
     meetings = extract_json(text, "[")
     clean = []
-    for m in meetings:
+    for m in meetings if isinstance(meetings, list) else []:
+        if not isinstance(m, dict):
+            continue
+        m["attendees"] = [str(x) for x in (m.get("attendees") or []) if isinstance(x, (str, int)) and str(x).strip()][:8]
         s, e = parse_dt(m.get("start")), parse_dt(m.get("end"))
         if not s or not m.get("title"):
             continue
@@ -203,7 +208,16 @@ def agenda(force=False):
         or (n - parse_dt(a["fetched_at"])) > timedelta(minutes=AGENDA_MAX_AGE)
     )
     if stale:
-        return fetch_agenda()
+        last_fail = parse_dt(a.get("last_failure"))
+        if not force and last_fail and (n - last_fail) < timedelta(minutes=15):
+            return a.get("meetings", []) if a.get("date") == n.date().isoformat() else []
+        try:
+            return fetch_agenda()
+        except Exception as ex:  # noqa: BLE001 — back off, keep using what we had
+            a["last_failure"] = n.isoformat()
+            write_json(AGENDA, a)
+            log(f"agenda fetch failed (retry in 15 min): {ex}")
+            return a.get("meetings", []) if a.get("date") == n.date().isoformat() else []
     return a.get("meetings", [])
 
 
@@ -218,9 +232,9 @@ def countdown(m):
     s, e = parse_dt(m["start"]), parse_dt(m["end"])
     mins = int((s - n).total_seconds() // 60)
     when = "Now" if mins <= 0 else f"In {mins} min"
-    who = ", ".join(a.split()[0] for a in (m.get("attendees") or [])[:4])
+    who = ", ".join(str(a).split()[0] for a in (m.get("attendees") or [])[:4] if str(a).strip())
     sub = " · ".join(x for x in [who, m.get("location") if not m.get("join_url") else "Teams"] if x)
-    ttl = max(1, int((e - n).total_seconds() // 60) + 5)
+    ttl = max(1, int((s - n).total_seconds() // 60) + 5)
     args = ["add", f"{when} · {m['title'][:40]}", "--kind", "meeting",
             "--id", f"meet-{short_id(m['id'])}", "--ttl", f"{ttl}m"]
     if sub:
@@ -279,6 +293,12 @@ At most 4 cards, most useful first. Use kind "artifact" for Confluence pages and
 # ---------------------------------------------------------------- commands
 
 DEBRIEFED = os.path.join(DIR, "debriefed.json")
+
+
+def spawn(argv):
+    """Fire-and-forget child so slow Claude work never stalls the minute tick."""
+    with open(LOG, "a") as out:
+        subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
 DEBRIEF = os.path.join(HOME, ".local", "bin", "jarvis-debrief")
 
 
@@ -295,18 +315,15 @@ def debrief_after_meetings(meetings, n):
         last = parse_dt(st.get("last_try"))
         if last and (n - last) < timedelta(minutes=5):
             continue
+        if os.path.exists(os.path.join(HOME, ".jarvis", "debrief", f"{short_id(m['id'])}.json")):
+            st["done"] = True
+            state[m["id"]] = st
+            changed = True
+            continue
         st["last_try"] = n.isoformat()
         state[m["id"]] = st
         write_json(DEBRIEFED, state)
-        try:
-            p = subprocess.run([DEBRIEF, "run", json.dumps(m)], stdin=subprocess.DEVNULL,
-                               capture_output=True, text=True, timeout=600)
-            if p.returncode == 0:
-                st["done"] = True
-            elif p.returncode != 2:
-                log(f"debrief failed for '{m['title']}': {(p.stderr or p.stdout)[-300:]}")
-        except subprocess.TimeoutExpired:
-            log(f"debrief timed out for '{m['title']}'")
+        spawn([DEBRIEF, "run", json.dumps(m)])   # runs on its own; never blocks countdowns
         changed = True
     if changed:
         today = n.date()
@@ -328,10 +345,7 @@ def tick():
         if -5 <= mins <= LEAD_MIN and m["id"] not in prepped:
             prepped[m["id"]] = n.isoformat()  # mark first so a failure doesn't retry every minute
             write_json(PREPPED, prepped)
-            try:
-                prep(m)
-            except Exception as ex:  # noqa: BLE001
-                log(f"prep failed for '{m['title']}': {ex}")
+            spawn(["/usr/bin/python3", "-I", os.path.abspath(__file__), "_prep", json.dumps(m)])
     debrief_after_meetings(meetings, n)
     # forget yesterday's prep marks
     if any(parse_dt(v).date() != n.date() for v in prepped.values()):
@@ -341,6 +355,13 @@ def tick():
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "tick"
     os.makedirs(DIR, exist_ok=True)
+    if cmd == "_prep":   # spawned by tick
+        m = json.loads(sys.argv[2])
+        try:
+            prep(m)
+        except Exception as ex:  # noqa: BLE001
+            log(f"prep failed for '{m.get('title')}': {ex}")
+        return
     lockf = open(LOCK, "w")
     try:
         fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -1,6 +1,9 @@
 """Shared helpers for jarvis-preflight and jarvis-debrief."""
-import json, os, re, subprocess, sys, time
+import fcntl, json, os, re, subprocess, sys, tempfile, time
+from contextlib import contextmanager
 from datetime import datetime
+
+os.umask(0o077)  # everything Jarvis writes is private to you
 
 HOME = os.path.expanduser("~")
 JARVIS = os.path.join(HOME, ".jarvis")
@@ -46,11 +49,34 @@ def read_json(path, default):
 
 
 def write_json(path, data):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
+    d = os.path.dirname(path)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp.")  # unique temp: concurrent writers can't collide
+    with os.fdopen(fd, "w") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
     os.replace(tmp, path)
+
+
+@contextmanager
+def file_lock(name):
+    """Exclusive lock shared by every Jarvis process (e.g. 'debrief', 'cards')."""
+    os.makedirs(JARVIS, exist_ok=True)
+    with open(os.path.join(JARVIS, f".{name}.lock"), "w") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def host_ok(url, suffixes):
+    from urllib.parse import urlsplit
+    try:
+        p = urlsplit(str(url))
+    except ValueError:
+        return False
+    h = (p.hostname or "").lower()
+    return p.scheme == "https" and any(h == s or h.endswith("." + s) for s in suffixes)
 
 
 def now_local():
@@ -111,8 +137,9 @@ def run_claude(prompt, model, tools, max_turns=12, timeout=420, cwd=None):
     return out.get("result", "")
 
 
-def card(*args):
-    subprocess.run([CARD, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+def card(*args, trusted=False):
+    env = dict(os.environ, JARVIS_CARD_TRUSTED="1") if trusted else None
+    subprocess.run([CARD, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=env)
 
 
 def meetily_rows(limit=80):

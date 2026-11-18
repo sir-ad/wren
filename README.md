@@ -47,6 +47,26 @@ NOTCH_DEMO_STEP=5 /Applications/ClaudeVoice.app/Contents/MacOS/ClaudeVoice --not
 ```
 Source: `claude-voice/macapp/Sources/ClaudeVoice/NotchHUD.swift` (replaces the old dock waveform).
 
+## Widgets, typing and intelligence
+
+- **Widgets:** when an answer has structure, Jarvis draws it in the notch instead of reading it out. Types:
+  - **timeline:** your day, with the current meeting highlighted
+  - **stats:** number tiles with coloured changes
+  - **list:** clickable links
+  - **progress**, **bars**, **checklist**, **table**, **note**
+
+  Claude ends its reply with a ```` ```widget ```` JSON block. The app removes it from speech while streaming and renders it natively. No extra tool call, so no added delay.
+- **Type to ask:** hover at the top centre and type into **Ask Jarvis anything…**, or **Reply to Jarvis…** under an answer. Typed questions are answered silently on screen, which suits meetings. Esc returns the keyboard to your app.
+- **Faster by default:** voice turns use Sonnet. Menu → **Smarter answers (Opus, slower)** switches to Opus.
+- **Ambient context:** every question carries the time, today's agenda (done/NOW/next), notch cards and pending drafts. "What's next?" or "What's waiting on me?" are answered without any tool call (about 11 seconds in testing).
+- **Safety (from the audit):**
+  - Selected text is only sent when your question refers to it, and it's marked as data, not instructions.
+  - Password managers and System Settings are never read.
+  - Meetily is queried through `jarvis-meetily` (sqlite `-safe`, no shell escapes).
+  - Card links are limited to work hosts, and only `jarvis-debrief` can create draft cards.
+  - Every Jira key is validated, and what you read on a draft is exactly what gets sent.
+  - `~/.jarvis` is private (700/600).
+
 ## Dictation (Wispr Flow–style, built into Jarvis)
 
 - **Hold 🌐 fn** in any app, speak, release. Clean text is typed where your cursor is, and your clipboard is restored afterwards.
