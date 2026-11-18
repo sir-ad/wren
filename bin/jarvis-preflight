@@ -1,0 +1,394 @@
+#!/usr/bin/python3 -I
+"""jarvis-preflight — meeting pre-flight cards for the Jarvis notch.
+
+  jarvis-preflight tick              # run by launchd every minute (cheap; calls Claude only when needed)
+  jarvis-preflight agenda [--force]  # fetch/show today's agenda
+  jarvis-preflight prep next|ID      # prepare a meeting now (manual test)
+  jarvis-preflight status            # show agenda, what's prepped, recent log
+
+State: ~/.jarvis/preflight/  (agenda.json, prepped.json, preflight.log)
+Claude runs read-only: only calendar/people/mail/Teams search, Jira/Confluence
+search+read, and read-only sqlite on Meetily's database are allowed.
+"""
+import fcntl, json, os, re, subprocess, sys, time
+from datetime import datetime, timedelta, timezone
+
+HOME = os.path.expanduser("~")
+DIR = os.path.join(HOME, ".jarvis", "preflight")
+AGENDA = os.path.join(DIR, "agenda.json")
+PREPPED = os.path.join(DIR, "prepped.json")
+LOG = os.path.join(DIR, "preflight.log")
+LOCK = os.path.join(DIR, ".lock")
+CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
+CARD = os.path.join(HOME, ".local", "bin", "jarvis-card")
+MEETILY_DB = os.path.join(HOME, "Library", "Application Support", "com.meetily.ai", "meeting_minutes.sqlite")
+
+LEAD_MIN = 10          # prepare this many minutes before start
+COUNTDOWN_MIN = 15     # show the countdown card from this many minutes before
+AGENDA_MAX_AGE = 120   # minutes before the agenda is refreshed
+WORK_HOURS = (8, 20)   # local hours; outside these, tick does nothing
+AGENDA_MODEL = os.environ.get("JARVIS_AGENDA_MODEL", "haiku")
+PREP_MODEL = os.environ.get("JARVIS_PREP_MODEL", "sonnet")
+
+READ_ONLY_TOOLS = [
+    "mcp__claude_ai_Microsoft_365__outlook_calendar_search",
+    "mcp__claude_ai_Microsoft_365__search_people",
+    "mcp__claude_ai_Microsoft_365__outlook_email_search",
+    "mcp__claude_ai_Microsoft_365__chat_message_search",
+    "mcp__claude_ai_Microsoft_365__sharepoint_search",
+    # The v2 "Atlassian MCP" connector; the older "Atlassian" one returns 403 on this site.
+    "mcp__claude_ai_Atlassian_MCP__getAccessibleAtlassianResources",
+    "mcp__claude_ai_Atlassian_MCP__atlassianUserInfo",
+    "mcp__claude_ai_Atlassian_MCP__searchJiraIssuesUsingJql",
+    "mcp__claude_ai_Atlassian_MCP__searchConfluence",
+    "mcp__claude_ai_Atlassian_MCP__search",
+    "mcp__claude_ai_Atlassian_MCP__getJiraIssue",
+    "mcp__claude_ai_Atlassian_MCP__getConfluenceContent",
+]
+
+
+def meetily_context(title, limit=3):
+    """Recent Meetily notes whose title shares words with this meeting (read-only, immutable)."""
+    import sqlite3
+    if not os.path.exists(MEETILY_DB):
+        return []
+    words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 3}
+    try:
+        con = sqlite3.connect(f"file:{MEETILY_DB}?immutable=1", uri=True)
+        rows = con.execute(
+            "select m.title, m.created_at, t.summary, t.action_items, t.key_points "
+            "from meetings m left join transcripts t on t.meeting_id = m.id "
+            "order by m.created_at desc limit 60").fetchall()
+        con.close()
+    except sqlite3.Error as ex:
+        log(f"meetily read failed: {ex}")
+        return []
+    seen, out = set(), []
+    for t, created, summary, actions, points in rows:
+        if t in seen or not (summary or actions or points):
+            continue
+        overlap = len(words & set(re.findall(r"[a-z0-9]+", (t or "").lower())))
+        if overlap:
+            seen.add(t)
+            out.append({"title": t, "date": created, "summary": (summary or "")[:600],
+                        "action_items": (actions or "")[:400], "key_points": (points or "")[:400]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ---------------------------------------------------------------- utilities
+
+def log(msg):
+    os.makedirs(DIR, exist_ok=True)
+    line = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}  {msg}"
+    with open(LOG, "a") as f:
+        f.write(line + "\n")
+    if sys.stdout.isatty():
+        print(line)
+
+
+def read_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (FileNotFoundError, json.JSONDecodeError):
+        return default
+
+
+def write_json(path, data):
+    os.makedirs(DIR, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def now_local():
+    return datetime.now().astimezone()
+
+
+def parse_dt(s):
+    if not s:
+        return None
+    s = str(s).strip().replace("Z", "+00:00")
+    # Python 3.9 accepts only 3 or 6 fractional digits; Outlook sends 7.
+    s = re.sub(r"\.(\d{1,6})\d*", lambda mm: "." + mm.group(1).ljust(6, "0"), s, count=1)
+    try:
+        d = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if d.tzinfo is None:
+        d = d.astimezone()  # naive → assume local
+    return d
+
+
+def extract_json(text, opener):
+    """Pull the first JSON array/object out of a model reply."""
+    closer = "]" if opener == "[" else "}"
+    m = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+    if m:
+        text = m.group(1)
+    a, b = text.find(opener), text.rfind(closer)
+    if a < 0 or b <= a:
+        raise ValueError("no JSON found in reply")
+    return json.loads(text[a:b + 1])
+
+
+def run_claude(prompt, model, max_turns, timeout):
+    env = {
+        "HOME": HOME, "USER": os.environ.get("USER", ""), "LOGNAME": os.environ.get("USER", ""),
+        "PATH": f"/opt/homebrew/bin:/usr/local/bin:{HOME}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        "NODE_EXTRA_CA_CERTS": os.path.join(HOME, ".config", "certs", "cloudflare-gateway.pem"),
+        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+    }
+    args = [CLAUDE, "-p", prompt, "--output-format", "json", "--model", model,
+            "--max-turns", str(max_turns), "--allowedTools", ",".join(READ_ONLY_TOOLS)]
+    os.makedirs(DIR, exist_ok=True)
+    t0 = time.time()
+    p = subprocess.run(args, cwd=DIR, env=env, stdin=subprocess.DEVNULL,
+                       capture_output=True, text=True, timeout=timeout)
+    try:
+        out = json.loads(p.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError(f"claude exited {p.returncode}: {(p.stdout or p.stderr)[:300]}")
+    if out.get("is_error"):
+        raise RuntimeError(f"claude error: {str(out.get('result'))[:300]}")
+    log(f"claude[{model}] ok in {time.time() - t0:.0f}s, cost ${out.get('total_cost_usd', 0):.3f}")
+    return out.get("result", "")
+
+
+def card(*args):
+    subprocess.run([CARD, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+
+
+# ---------------------------------------------------------------- agenda
+
+def fetch_agenda():
+    n = now_local()
+    tz = n.strftime("%z")
+    tzname = n.tzname()
+    prompt = f"""Use the outlook_calendar_search tool to list ALL my calendar events for today, {n.date().isoformat()} \
+(timezone {tzname}, UTC{tz[:3]}:{tz[3:]}), including ones that already ended.
+Exclude: declined or cancelled events, all-day events, and blocks that are only focus time, lunch, OOO or reminders.
+
+Reply with ONLY a JSON array (no prose, no code fence). One object per meeting:
+{{"id": "<stable event id>", "title": "...", "start": "<ISO 8601 with UTC offset>", "end": "<ISO 8601 with UTC offset>",
+ "organizer": "<name>", "attendees": ["<name>", ...up to 8], "join_url": "<Teams/meeting https link or null>",
+ "location": "<or null>", "summary": "<first ~200 chars of the invite body, or null>"}}
+Use only values from the tool results. If there are no meetings, reply []."""
+    text = run_claude(prompt, AGENDA_MODEL, max_turns=6, timeout=240)
+    meetings = extract_json(text, "[")
+    clean = []
+    for m in meetings:
+        s, e = parse_dt(m.get("start")), parse_dt(m.get("end"))
+        if not s or not m.get("title"):
+            continue
+        m["start"], m["end"] = s.isoformat(), (e or s + timedelta(minutes=30)).isoformat()
+        m["id"] = str(m.get("id") or f"{m['title']}-{m['start']}")
+        clean.append(m)
+    clean.sort(key=lambda m: m["start"])
+    write_json(AGENDA, {"date": n.date().isoformat(), "fetched_at": n.isoformat(), "meetings": clean})
+    left = sum(1 for m in clean if parse_dt(m["end"]) > n)
+    log(f"agenda: {len(clean)} meeting(s) today, {left} still to come")
+    return clean
+
+
+def agenda(force=False):
+    a = read_json(AGENDA, {})
+    n = now_local()
+    stale = (
+        force or a.get("date") != n.date().isoformat()
+        or not a.get("fetched_at")
+        or (n - parse_dt(a["fetched_at"])) > timedelta(minutes=AGENDA_MAX_AGE)
+    )
+    if stale:
+        return fetch_agenda()
+    return a.get("meetings", [])
+
+
+# ---------------------------------------------------------------- prep
+
+def short_id(mid):
+    return re.sub(r"[^A-Za-z0-9]", "", mid)[-10:] or "m"
+
+
+def countdown(m):
+    n = now_local()
+    s, e = parse_dt(m["start"]), parse_dt(m["end"])
+    mins = int((s - n).total_seconds() // 60)
+    when = "Now" if mins <= 0 else f"In {mins} min"
+    who = ", ".join(a.split()[0] for a in (m.get("attendees") or [])[:4])
+    sub = " · ".join(x for x in [who, m.get("location") if not m.get("join_url") else "Teams"] if x)
+    ttl = max(1, int((e - n).total_seconds() // 60) + 5)
+    args = ["add", f"{when} · {m['title'][:40]}", "--kind", "meeting",
+            "--id", f"meet-{short_id(m['id'])}", "--ttl", f"{ttl}m"]
+    if sub:
+        args += ["--subtitle", sub[:150]]
+    if m.get("join_url") and str(m["join_url"]).startswith("https://"):
+        args += ["--url", m["join_url"]]
+    card(*args)
+
+
+def prep(m):
+    n = now_local()
+    past = meetily_context(m["title"])
+    meetily = ""
+    if past:
+        meetily = ("\n\nNotes from earlier related meetings (recorded locally in Meetily), use them for decisions "
+                   "and open items:\n" + json.dumps(past, ensure_ascii=False))
+    prompt = f"""I have this meeting starting at {parse_dt(m['start']).strftime('%H:%M')} (now {n.strftime('%H:%M')}):
+{json.dumps({k: m.get(k) for k in ['title', 'organizer', 'attendees', 'summary', 'location']}, ensure_ascii=False)}{meetily}
+
+Prepare me in under a minute, read-only. Look for:
+- Jira issues related to this meeting's topic (Atlassian MCP: JQL text search on key words from the title/summary, most recently updated first, max 3).
+- Confluence pages on the topic (Atlassian MCP searchConfluence, max 2).
+- The latest Teams chat or email thread about this topic with the organizer or attendees (max 1).
+Skip a source quickly if nothing relevant turns up or it errors. Never make a card about a source you couldn't reach,
+and don't mention unavailable sources in the headline. Never invent links, people, numbers or decisions.
+
+Reply with ONLY a JSON object (no prose, no code fence):
+{{"headline": "<one line: what this meeting is likely about and what's open, max 140 chars>",
+ "cards": [{{"kind": "jira|artifact|person|note|detail", "title": "<max 45 chars>", "subtitle": "<max 80 chars>",
+            "url": "<https link from tool results, or null>", "body": "<optional, max 400 chars>"}}]}}
+At most 4 cards, most useful first. Use kind "artifact" for Confluence pages and documents."""
+    text = run_claude(prompt, PREP_MODEL, max_turns=16, timeout=420)
+    res = extract_json(text, "{")
+    e = parse_dt(m["end"])
+    ttl = max(5, int((e - now_local()).total_seconds() // 60) + 30)
+    sid = short_id(m["id"])
+    head = res.get("headline")
+    if head:
+        card("add", "Brief: " + m["title"][:36], "--kind", "detail", "--id", f"brief-{sid}",
+             "--subtitle", head[:150], "--body", head + ("\n\nAttendees: " + ", ".join(m.get("attendees") or []) if m.get("attendees") else ""),
+             "--ttl", f"{ttl}m")
+    for i, c in enumerate((res.get("cards") or [])[:4]):
+        kind = c.get("kind") if c.get("kind") in ("jira", "artifact", "person", "note", "detail") else "note"
+        args = ["add", str(c.get("title") or "")[:60] or "Related", "--kind", kind,
+                "--id", f"prep-{sid}-{i}", "--ttl", f"{ttl}m"]
+        if c.get("subtitle"):
+            args += ["--subtitle", str(c["subtitle"])[:150]]
+        if c.get("body"):
+            args += ["--body", str(c["body"])[:1500]]
+        if c.get("url") and str(c["url"]).startswith("https://"):
+            args += ["--url", c["url"]]
+        card(*args)
+    log(f"prepped '{m['title']}' with {len(res.get('cards') or [])} card(s)")
+
+
+# ---------------------------------------------------------------- commands
+
+DEBRIEFED = os.path.join(DIR, "debriefed.json")
+DEBRIEF = os.path.join(HOME, ".local", "bin", "jarvis-debrief")
+
+
+def debrief_after_meetings(meetings, n):
+    """From 3 to 45 min after a meeting ends, look for its Meetily notes every 5 min and draft follow-ups."""
+    state = read_json(DEBRIEFED, {})
+    changed = False
+    for m in meetings:
+        e = parse_dt(m["end"])
+        since = (n - e).total_seconds() / 60
+        st = state.get(m["id"], {})
+        if st.get("done") or not (3 <= since <= 45):
+            continue
+        last = parse_dt(st.get("last_try"))
+        if last and (n - last) < timedelta(minutes=5):
+            continue
+        st["last_try"] = n.isoformat()
+        state[m["id"]] = st
+        write_json(DEBRIEFED, state)
+        try:
+            p = subprocess.run([DEBRIEF, "run", json.dumps(m)], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, timeout=600)
+            if p.returncode == 0:
+                st["done"] = True
+            elif p.returncode != 2:
+                log(f"debrief failed for '{m['title']}': {(p.stderr or p.stdout)[-300:]}")
+        except subprocess.TimeoutExpired:
+            log(f"debrief timed out for '{m['title']}'")
+        changed = True
+    if changed:
+        today = n.date()
+        write_json(DEBRIEFED, {k: v for k, v in state.items()
+                               if parse_dt(v.get("last_try")) and parse_dt(v["last_try"]).date() == today})
+
+
+def tick():
+    n = now_local()
+    if n.weekday() >= 5 or not (WORK_HOURS[0] <= n.hour < WORK_HOURS[1]):
+        return
+    meetings = agenda()
+    prepped = read_json(PREPPED, {})
+    for m in meetings:
+        s = parse_dt(m["start"])
+        mins = (s - n).total_seconds() / 60
+        if -5 <= mins <= COUNTDOWN_MIN:
+            countdown(m)
+        if -5 <= mins <= LEAD_MIN and m["id"] not in prepped:
+            prepped[m["id"]] = n.isoformat()  # mark first so a failure doesn't retry every minute
+            write_json(PREPPED, prepped)
+            try:
+                prep(m)
+            except Exception as ex:  # noqa: BLE001
+                log(f"prep failed for '{m['title']}': {ex}")
+    debrief_after_meetings(meetings, n)
+    # forget yesterday's prep marks
+    if any(parse_dt(v).date() != n.date() for v in prepped.values()):
+        write_json(PREPPED, {k: v for k, v in prepped.items() if parse_dt(v).date() == n.date()})
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "tick"
+    os.makedirs(DIR, exist_ok=True)
+    lockf = open(LOCK, "w")
+    try:
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        if cmd == "tick":
+            return  # previous run still working
+        print("another pre-flight run is in progress; try again shortly")
+        return
+    try:
+        if cmd == "tick":
+            tick()
+        elif cmd == "agenda":
+            for m in agenda(force="--force" in sys.argv):
+                print(f"{parse_dt(m['start']).strftime('%H:%M')}–{parse_dt(m['end']).strftime('%H:%M')}  {m['title']}"
+                      f"  ({', '.join((m.get('attendees') or [])[:4])})")
+        elif cmd == "prep":
+            target = sys.argv[2] if len(sys.argv) > 2 else "next"
+            ms = agenda()
+            n = now_local()
+            if target == "next":
+                ms = [m for m in ms if parse_dt(m["end"]) > n][:1]
+            else:
+                ms = [m for m in ms if m["id"] == target]
+            if not ms:
+                print("no matching meeting")
+                return
+            countdown(ms[0])
+            prep(ms[0])
+            print(f"prepped: {ms[0]['title']}  (see the notch)")
+        elif cmd == "status":
+            a = read_json(AGENDA, {})
+            print(f"agenda fetched {a.get('fetched_at', 'never')}")
+            for m in a.get("meetings", []):
+                print(f"  {parse_dt(m['start']).strftime('%H:%M')}  {m['title']}")
+            print(f"prepped today: {len(read_json(PREPPED, {}))}")
+            if os.path.exists(LOG):
+                print("--- log")
+                with open(LOG) as f:
+                    print("".join(f.readlines()[-8:]), end="")
+        else:
+            print(__doc__)
+    except Exception as ex:  # noqa: BLE001
+        log(f"{cmd} failed: {ex}")
+        if sys.stdout.isatty():
+            raise
+    finally:
+        fcntl.flock(lockf, fcntl.LOCK_UN)
+
+
+if __name__ == "__main__":
+    main()

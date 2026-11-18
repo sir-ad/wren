@@ -1,0 +1,10 @@
+#!/bin/zsh
+# screenpipe with Jarvis privacy limits (see ~/Projects/jarvis/README.md)
+exec "$HOME/.local/bin/screenpipe" record \
+  --disable-telemetry \
+  --use-pii-removal true --pii-backend local \
+  --url-block example.com:subdomains --url-block example.org:subdomains \
+  --ignored-windows "1Password::" --ignored-windows "Keychain Access::" \
+  --ignored-windows "Passwords::" --ignored-windows "System Settings::" \
+  --retention-days 14 --retention-mode all \
+  "$@"

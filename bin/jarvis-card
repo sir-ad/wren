@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""jarvis-card — push cards into the Jarvis notch (~/.jarvis/cards.json).
+
+  jarvis-card add "Payroll sync in 5 min" --kind meeting --subtitle "Nina, Ryan · Teams" --ttl 15m
+  jarvis-card add "Encashment PRD v3" --kind artifact --url https://claude.ai/artifact/...
+  jarvis-card add "Details" --kind detail --body "Longer text shown when the card is opened"
+  jarvis-card list | rm ID | clear
+
+Kinds: meeting, artifact, jira, person, alert, detail, note.
+A card with the same --id replaces the old one (handy for countdowns).
+"""
+import argparse, json, os, re, sys, tempfile, uuid
+from datetime import datetime, timedelta, timezone
+
+PATH = os.path.expanduser("~/.jarvis/cards.json")
+KINDS = ["meeting", "artifact", "jira", "person", "alert", "detail", "note", "draft"]
+
+
+def load():
+    try:
+        with open(PATH) as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except (FileNotFoundError, json.JSONDecodeError):
+        return []
+
+
+def save(cards):
+    os.makedirs(os.path.dirname(PATH), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(PATH))
+    with os.fdopen(fd, "w") as f:
+        json.dump(cards, f, indent=2)
+    os.replace(tmp, PATH)
+
+
+def live(cards):
+    now = datetime.now(timezone.utc)
+    out = []
+    for c in cards:
+        exp = c.get("expires")
+        if exp:
+            try:
+                if datetime.fromisoformat(exp.replace("Z", "+00:00")) <= now:
+                    continue
+            except ValueError:
+                pass
+        out.append(c)
+    return out
+
+
+def parse_ttl(s):
+    m = re.fullmatch(r"(\d+)\s*([smhd])", s.strip())
+    if not m:
+        sys.exit(f"bad --ttl {s!r}; use e.g. 30s, 15m, 2h, 1d")
+    n, unit = int(m.group(1)), m.group(2)
+    names = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+    return timedelta(**{names[unit]: n})
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    a = sub.add_parser("add")
+    a.add_argument("title")
+    a.add_argument("--kind", choices=KINDS, default="note")
+    a.add_argument("--subtitle")
+    a.add_argument("--body")
+    a.add_argument("--url")
+    a.add_argument("--id")
+    a.add_argument("--ttl", default="4h", help="expiry, e.g. 15m (default 4h)")
+    a.add_argument("--draft", help="debrief draft id: the notch shows approve/skip buttons")
+    a.add_argument("--action", help="label for the approve button, e.g. 'Create in Jira'")
+    a.add_argument("--state", choices=["working", "failed"], help="draft progress shown on the card")
+    r = sub.add_parser("rm")
+    r.add_argument("id")
+    sub.add_parser("clear")
+    sub.add_parser("list")
+    args = ap.parse_args()
+
+    cards = live(load())
+    if args.cmd == "add":
+        if args.url and not re.match(r"^https?://", args.url):
+            sys.exit("--url must start with http:// or https://")
+        cid = args.id or uuid.uuid4().hex[:8]
+        card = {"id": cid, "kind": args.kind, "title": args.title[:120]}
+        if args.subtitle: card["subtitle"] = args.subtitle[:160]
+        if args.body: card["body"] = args.body[:2000]
+        if args.url: card["url"] = args.url
+        if args.draft:
+            if not re.match(r"^[A-Za-z0-9_-]{1,64}$", args.draft):
+                sys.exit("--draft must be letters, digits, _ or -")
+            card["draft"] = args.draft
+        if args.action: card["action"] = args.action[:24]
+        if args.state: card["state"] = args.state
+        card["expires"] = (datetime.now(timezone.utc) + parse_ttl(args.ttl)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        cards = [c for c in cards if c.get("id") != cid] + [card]
+        save(cards)
+        print(cid)
+    elif args.cmd == "rm":
+        save([c for c in cards if c.get("id") != args.id])
+    elif args.cmd == "clear":
+        save([])
+    elif args.cmd == "list":
+        for c in cards:
+            print(f'{c["id"]}  [{c.get("kind","note")}]  {c["title"]}  (until {c.get("expires","-")})')
+
+
+if __name__ == "__main__":
+    main()

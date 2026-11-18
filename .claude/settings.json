@@ -1,0 +1,34 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__screenpipe__search-content",
+      "mcp__screenpipe__keyword-search",
+      "mcp__screenpipe__activity-summary",
+      "mcp__screenpipe__list-meetings",
+      "mcp__screenpipe__get-meeting",
+      "mcp__screenpipe__frame-context",
+      "mcp__screenpipe__get-frame-elements",
+      "mcp__screenpipe__search-elements",
+      "mcp__screenpipe__search-speakers",
+      "mcp__screenpipe__health-check",
+      "mcp__peekaboo__image",
+      "mcp__peekaboo__see",
+      "mcp__peekaboo__inspect_ui",
+      "mcp__peekaboo__permissions",
+      "Bash(sqlite3 -readonly:*)",
+      "Bash(jarvis-card add:*)",
+      "Bash(jarvis-card list)"
+    ],
+    "deny": [
+      "mcp__screenpipe__create-pipe",
+      "mcp__screenpipe__run-pipe",
+      "mcp__screenpipe__invoke_agent",
+      "mcp__screenpipe__create_agent",
+      "mcp__screenpipe__control-recording",
+      "mcp__screenpipe__export-video",
+      "mcp__screenpipe__team-search",
+      "mcp__screenpipe__team-records",
+      "mcp__screenpipe__team-frame"
+    ]
+  }
+}
