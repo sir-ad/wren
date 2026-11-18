@@ -20,6 +20,11 @@ final class ClaudeRunner {
 
     var isRunning: Bool { process?.isRunning == true }
 
+    /// Call before run() for a new turn (a cancel tap after this still counts).
+    func prepare() {
+        lock.lock(); cancelledFlag = false; lock.unlock()
+    }
+
     func cancel() {
         lock.lock()
         defer { lock.unlock() }
@@ -33,10 +38,6 @@ final class ClaudeRunner {
              extraArgs: [String], systemPrompt: String,
              onTool: @escaping (String) -> Void = { _ in },
              onDelta: @escaping (String) -> Void) -> Outcome {
-        lock.lock()
-        cancelledFlag = false
-        lock.unlock()
-
         var args = ["-p", prompt,
                     "--append-system-prompt", systemPrompt,
                     "--output-format", "stream-json",
@@ -49,6 +50,7 @@ final class ClaudeRunner {
         p.arguments = args
         p.currentDirectoryURL = URL(fileURLWithPath: cwd)
         var env = ProcessInfo.processInfo.environment
+        withCompanyCertificate(&env)
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:"
             + (env["PATH"] ?? "/usr/bin:/bin")
         p.environment = env
@@ -62,8 +64,7 @@ final class ClaudeRunner {
         var resultText: String?
         let dataLock = NSLock()
 
-        outPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
+        let handleChunk: (Data) -> Void = { chunk in
             guard !chunk.isEmpty else { return }
             dataLock.lock()
             lineBuffer.append(chunk)
@@ -97,6 +98,7 @@ final class ClaudeRunner {
             }
             dataLock.unlock()
         }
+        outPipe.fileHandleForReading.readabilityHandler = { handleChunk($0.availableData) }
         errPipe.fileHandleForReading.readabilityHandler = { _ = $0.availableData }
 
         do { try p.run() } catch {
@@ -105,7 +107,9 @@ final class ClaudeRunner {
         }
         lock.lock()
         process = p
+        let cancelledEarly = cancelledFlag
         lock.unlock()
+        if cancelledEarly { p.terminate() } // tapped before the process existed
 
         let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + 1800, execute: killer)
@@ -113,6 +117,10 @@ final class ClaudeRunner {
         killer.cancel()
         outPipe.fileHandleForReading.readabilityHandler = nil
         errPipe.fileHandleForReading.readabilityHandler = nil
+        // Drain what's left (the last sentence and the result line can arrive late),
+        // then flush a final line that had no trailing newline.
+        if let rest = try? outPipe.fileHandleForReading.readToEnd() { handleChunk(rest) }
+        handleChunk(Data([0x0A]))
 
         lock.lock()
         process = nil

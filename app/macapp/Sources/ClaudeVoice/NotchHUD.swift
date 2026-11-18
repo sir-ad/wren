@@ -44,6 +44,13 @@ struct NotchCard: Identifiable, Codable, Equatable {
     var state: String?   // "working" | "failed"
 }
 
+/// Mic/voice level lives in its own tiny object so 30 Hz updates redraw only the
+/// orb and bars, not the whole panel (reply markdown, widgets, cards).
+final class LevelMeter: ObservableObject {
+    static let shared = LevelMeter()
+    @Published var level: CGFloat = 0
+}
+
 final class NotchModel: ObservableObject {
     @Published var phase: NotchPhase = .rest
     @Published var level: CGFloat = 0
@@ -62,6 +69,8 @@ final class NotchModel: ObservableObject {
     @Published var dictLocked = false
     @Published var polish = false
     @Published var turnStart: Date?
+    @Published var widgets: [JarvisWidget] = []
+    @Published var askText = ""
 
     var pttName = "Right ⌥"
     var notchWidth: CGFloat = 0 // 0 = no physical notch
@@ -95,6 +104,8 @@ final class JarvisHUD {
 
     let model = NotchModel()
     var onDismissCard: ((String) -> Void)?
+    /// Typed question from the notch's ask field.
+    var onAsk: ((String) -> Void)?
 
     private var panel: NSPanel?
     private var islandRect: CGRect = .zero // window coords, top-left origin
@@ -104,10 +115,16 @@ final class JarvisHUD {
     private var peekWork: DispatchWorkItem?
     private let cards = CardFeed()
 
-    private let windowSize = CGSize(width: 660, height: 480)
+    private let windowSize = CGSize(width: 700, height: 720)
 
     init() {
         DispatchQueue.main.async { self.setUp() }
+    }
+
+    /// No sounds while a screen share is detected (they'd be heard in the call).
+    private func chime(_ name: String) {
+        guard !model.sharing else { return }
+        NSSound(named: name)?.play()
     }
 
     // Old API ---------------------------------------------------------------
@@ -122,8 +139,9 @@ final class JarvisHUD {
                 if self.model.phase != .listening {
                     self.model.heard = ""
                     self.model.reply = ""
+                    self.model.widgets = []
                     self.model.activity = nil
-                    NSSound(named: "Tink")?.play()
+                    self.chime("Tink")
                 }
             case .transcribing: next = .transcribing
             case .thinking:
@@ -146,7 +164,7 @@ final class JarvisHUD {
             case .speaking, .thinking:
                 if self.model.reply.isEmpty { self.setPhase(.rest) } else {
                     self.setPhase(.done)
-                    self.scheduleCollapse(after: 9)
+                    self.scheduleCollapse(after: self.model.widgets.isEmpty ? 9 : 25)
                 }
             case .listening, .transcribing:
                 self.setPhase(.rest) // nothing heard
@@ -156,7 +174,7 @@ final class JarvisHUD {
     }
 
     func setLevel(_ level: CGFloat) {
-        DispatchQueue.main.async { self.model.level = max(0, min(1, level)) }
+        DispatchQueue.main.async { LevelMeter.shared.level = max(0, min(1, level)) }
     }
 
     // New hooks ---------------------------------------------------------------
@@ -169,6 +187,25 @@ final class JarvisHUD {
         DispatchQueue.main.async {
             self.model.reply += delta
             if self.model.phase == .thinking { self.model.activity = nil }
+        }
+    }
+
+    func addWidgets(_ ws: [JarvisWidget]) {
+        DispatchQueue.main.async {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                self.model.widgets = Array((self.model.widgets + ws).suffix(3))
+            }
+        }
+    }
+
+    /// New turn (spoken or typed): clear the previous answer and widgets.
+    func beginTurn(heard: String) {
+        DispatchQueue.main.async {
+            self.collapseWork?.cancel()
+            self.model.heard = heard
+            self.model.reply = ""
+            self.model.widgets = []
+            self.model.activity = nil
         }
     }
 
@@ -208,7 +245,7 @@ final class JarvisHUD {
             case .listening(let app, let locked):
                 self.model.dictApp = app
                 self.model.dictLocked = locked
-                if !self.model.phase.isDictation { NSSound(named: "Tink")?.play() }
+                if !self.model.phase.isDictation { self.chime("Tink") }
                 self.setPhase(.dictating)
             case .processing:
                 self.setPhase(.dictProcessing)
@@ -247,7 +284,7 @@ final class JarvisHUD {
     // Setup -------------------------------------------------------------------
 
     private func setUp() {
-        let p = NSPanel(contentRect: NSRect(origin: .zero, size: windowSize),
+        let p = KeyablePanel(contentRect: NSRect(origin: .zero, size: windowSize),
                         styleMask: [.borderless, .nonactivatingPanel],
                         backing: .buffered, defer: false)
         p.isOpaque = false
@@ -269,7 +306,12 @@ final class JarvisHUD {
             onDismiss: { [weak self] in self?.dismissNow() },
             onCard: { [weak self] c in self?.tap(c) },
             onCloseCard: { [weak self] c in self?.cards.remove(c.id) },
-            onDraft: { [weak self] verb, c in self?.runDraft(verb, c) }
+            onDraft: { [weak self] verb, c in self?.runDraft(verb, c) },
+            onAsk: { [weak self] q in
+                guard let self else { return }
+                self.panel?.resignKey()       // hand the keyboard back to your app
+                self.onAsk?(q)
+            }
         )
         let host = NSHostingView(rootView: root)
         host.frame = NSRect(origin: .zero, size: windowSize)
@@ -339,9 +381,13 @@ final class JarvisHUD {
             }
         } else {
             hoverSince = nil
+            if panel.isKeyWindow { return }   // typing in the ask field: stay open
             if model.hovering {
                 withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { model.hovering = false }
-                if model.phase == .done { scheduleCollapse(after: 2.5) }
+                switch model.phase {
+                case .done, .attention, .dictDone, .dictFailed: scheduleCollapse(after: 2.5)
+                default: break
+                }
             }
         }
     }
@@ -372,7 +418,7 @@ final class JarvisHUD {
     private func peek() {
         peekWork?.cancel()
         withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { model.peeking = true }
-        NSSound(named: "Pop")?.play()
+        chime("Pop")
         let w = DispatchWorkItem { [weak self] in
             withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { self?.model.peeking = false }
         }
@@ -407,18 +453,18 @@ final class JarvisHUD {
               !model.busyDrafts.contains(id) else { return }
         let tool = NSString(string: "~/.local/bin/jarvis-debrief").expandingTildeInPath
         withAnimation { _ = model.busyDrafts.insert(id) }
-        if verb == "approve" { NSSound(named: "Tink")?.play() }
+        if verb == "approve" { chime("Tink") }
         DispatchQueue.global(qos: .userInitiated).async {
             _ = runProcess(tool, [verb, id], timeout: 300)
             DispatchQueue.main.async {
                 withAnimation { _ = self.model.busyDrafts.remove(id) }
-                if verb == "approve" { NSSound(named: "Glass")?.play() }
+                if verb == "approve" { self.chime("Glass") }
             }
         }
     }
 
     private func tap(_ card: NotchCard) {
-        if let u = card.url, let url = URL(string: u) {
+        if let u = card.url, let url = URL(string: u), url.scheme?.lowercased() == "https" {
             NSWorkspace.shared.open(url)
         } else {
             withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -472,14 +518,21 @@ final class CardFeed {
         current.contains { ($0.expires ?? .distantFuture) <= Date() }
     }
 
+    /// Goes through jarvis-card so every writer shares one lock (no lost updates).
     func remove(_ id: String) {
-        guard let data = try? Data(contentsOf: url),
-              var arr = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return }
-        arr.removeAll { ($0["id"] as? String) == id }
-        if let out = try? JSONSerialization.data(withJSONObject: arr, options: [.prettyPrinted]) {
-            try? out.write(to: url, options: .atomic)
+        guard id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil else { return }
+        let tool = NSString(string: "~/.local/bin/jarvis-card").expandingTildeInPath
+        DispatchQueue.global(qos: .userInitiated).async {
+            var env = ProcessInfo.processInfo.environment
+            env["JARVIS_CARD_TRUSTED"] = "1" // removing a draft card you dismissed yourself
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: tool)
+            p.arguments = ["rm", id]
+            p.environment = env
+            try? p.run()
+            p.waitUntilExit()
+            DispatchQueue.main.async { self.load(initial: false) }
         }
-        load(initial: false)
     }
 }
 
@@ -499,11 +552,12 @@ struct NotchRoot: View {
     var onCard: (NotchCard) -> Void
     var onCloseCard: (NotchCard) -> Void
     var onDraft: (String, NotchCard) -> Void
+    var onAsk: (String) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             Island(model: model, onCopy: onCopy, onDismiss: onDismiss,
-                   onCard: onCard, onCloseCard: onCloseCard, onDraft: onDraft)
+                   onCard: onCard, onCloseCard: onCloseCard, onDraft: onDraft, onAsk: onAsk)
                 .background(GeometryReader { g in
                     Color.clear.preference(key: RectKey.self, value: g.frame(in: .named("root")))
                 })
@@ -532,10 +586,11 @@ struct Island: View {
     var onCard: (NotchCard) -> Void
     var onCloseCard: (NotchCard) -> Void
     var onDraft: (String, NotchCard) -> Void
+    var onAsk: (String) -> Void
 
     private var width: CGFloat {
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
-        if model.isOpen { return max(440, model.notchWidth + 230) }
+        if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
         if model.phase.isDictation { return base + 190 }
         if model.isWide { return base + 150 }
         return base + (restLabel == nil ? 0 : 168)
@@ -593,7 +648,7 @@ struct Island: View {
         HStack(spacing: 8) {
             Orb(model: model)
             leftLabel
-            Spacer(minLength: model.notchWidth > 0 ? model.notchWidth - 40 : 6)
+            Spacer(minLength: model.notchWidth > 0 ? model.notchWidth + 8 : 6)
             rightAccessory
         }
         .padding(.leading, 7 + 10)
@@ -642,12 +697,12 @@ struct Island: View {
 
     @ViewBuilder private var rightAccessory: some View {
         switch model.phase {
-        case .listening: Bars(level: model.level, color: coral)
-        case .dictating: Bars(level: model.level, color: mint)
+        case .listening: Bars(color: coral)
+        case .dictating: Bars(color: mint)
         case .dictProcessing, .transcribing: Spinner()
         case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundColor(mint)
         case .dictFailed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundColor(amber)
-        case .speaking: Bars(level: model.level, color: ion)
+        case .speaking: Bars(color: ion)
         case .thinking:
             HStack(spacing: 7) {
                 Elapsed(since: model.turnStart)
@@ -682,7 +737,11 @@ struct Island: View {
             case .speaking, .done:
                 heardLine
                 ReplyText(text: model.reply)
-                if model.phase == .done { actions }
+                if !model.widgets.isEmpty { FittedWidgets(widgets: model.widgets) }
+                if model.phase == .done {
+                    actions
+                    AskField(model: model, placeholder: "Reply to Jarvis…", onAsk: onAsk)
+                }
             case .rest, .listening, .transcribing:
                 restPanel
             default:
@@ -715,6 +774,7 @@ struct Island: View {
     }
 
     @ViewBuilder private var restPanel: some View {
+        AskField(model: model, placeholder: "Ask Jarvis anything…", onAsk: onAsk)
         if model.cards.isEmpty {
             HStack(spacing: 14) {
                 HStack(spacing: 7) {
@@ -792,6 +852,7 @@ struct NotchShape: Shape {
 
 struct Orb: View {
     @ObservedObject var model: NotchModel
+    @ObservedObject private var meter = LevelMeter.shared
 
     private var color: Color {
         switch model.phase {
@@ -804,11 +865,11 @@ struct Orb: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { tl in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !model.visible)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             let breathe = 0.5 + 0.5 * sin(t * 1.6)
             let live = model.phase == .listening || model.phase == .speaking || model.phase == .dictating
-            let size: CGFloat = 10 + (live ? model.level * 5 : CGFloat(breathe) * 1.2)
+            let size: CGFloat = 10 + (live ? meter.level * 5 : CGFloat(breathe) * 1.2)
             ZStack {
                 Circle().fill(color.opacity(0.35)).frame(width: size + 8, height: size + 8).blur(radius: 5)
                 Circle()
@@ -831,8 +892,9 @@ struct Orb: View {
 }
 
 struct Bars: View {
-    var level: CGFloat
+    @ObservedObject private var meter = LevelMeter.shared
     var color: Color
+    private var level: CGFloat { meter.level }
 
     private func barHeight(_ i: Int, _ t: Double) -> CGFloat {
         let di = Double(i)
@@ -934,6 +996,9 @@ struct ReplyText: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
+                    .environment(\.openURL, OpenURLAction { url in
+                        url.scheme?.lowercased() == "https" ? .systemAction : .discarded
+                    })
                     .background(GeometryReader { g in
                         Color.clear.preference(key: HeightKey.self, value: g.size.height)
                     })
@@ -1116,4 +1181,79 @@ struct CardRow: View {
         .onTapGesture(perform: onTap)
         .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
     }
+}
+
+// MARK: - Typing to Jarvis
+
+/// A non-activating panel that can still take keyboard focus for the ask field,
+/// without bringing ClaudeVoice to the front or stealing your app's activation.
+final class KeyablePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+    override func cancelOperation(_ sender: Any?) { resignKey() } // Esc
+}
+
+struct AskField: View {
+    @ObservedObject var model: NotchModel
+    var placeholder: String
+    var onAsk: (String) -> Void
+    @State private var focused = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "text.cursor").font(.system(size: 11, weight: .semibold))
+                .foregroundColor(.white.opacity(focused ? 0.7 : 0.35))
+            TextField(placeholder, text: $model.askText, onEditingChanged: { focused = $0 }, onCommit: submit)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12.5))
+                .foregroundColor(.white.opacity(0.92))
+            if !model.askText.isEmpty {
+                Button(action: submit) {
+                    Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold)).foregroundColor(.black)
+                        .frame(width: 20, height: 20).background(Circle().fill(Color(red: 0.42, green: 0.84, blue: 1.0)))
+                }
+                .buttonStyle(.plain)
+                .transition(.scale.combined(with: .opacity))
+            } else {
+                Text("silent reply").font(.system(size: 10)).foregroundColor(.white.opacity(0.25))
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(focused ? 0.09 : 0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .stroke(Color.white.opacity(focused ? 0.16 : 0.05), lineWidth: 0.6))
+        .animation(.easeOut(duration: 0.15), value: model.askText.isEmpty)
+    }
+
+    private func submit() {
+        let q = model.askText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        model.askText = ""
+        onAsk(q)
+    }
+}
+
+
+/// Widgets sized to their content, scrolling only past 380 pt.
+struct FittedWidgets: View {
+    var widgets: [JarvisWidget]
+    @State private var height: CGFloat = 60
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            WidgetStack(widgets: widgets)
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: WidgetHeightKey.self, value: g.size.height)
+                })
+        }
+        .onPreferenceChange(WidgetHeightKey.self) { h in
+            withAnimation(.easeOut(duration: 0.2)) { height = min(max(h, 30), 380) }
+        }
+        .frame(height: height)
+    }
+}
+
+private struct WidgetHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

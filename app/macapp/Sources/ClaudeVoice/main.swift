@@ -58,6 +58,21 @@ will HEAR your reply read aloud by text-to-speech. Answer concisely in plain \
 spoken prose — no markdown, no headers, no code blocks unless explicitly asked \
 (and then keep them tiny). Lead with the outcome in one or two sentences. \
 If the task will take a while, still do it fully, then summarize what happened.
+
+VISUAL WIDGETS: the user also sees a panel under the Mac's notch. When the answer has \
+structure (a schedule, tickets/people/links, numbers, progress, a comparison, a checklist), \
+END the reply with ONE fenced block opened by ```widget and containing JSON. It is drawn on \
+screen and never read aloud, so keep the spoken part short ("Here's your afternoon.") and \
+don't read the data out. Real data only; omit the block for simple answers.
+{"type": "<type>", "title": "<short>", "items": [...]} with type one of:
+- timeline: items {time, title, subtitle?, now?: true on the current/next one}
+- list: items {title, subtitle?, meta? (short status), url? (https only), icon? (SF Symbol name), tone? good|warn|bad}
+- stats: items {label, value, delta?, tone?} (max 4)
+- progress: items {label, value 0-100, note?, tone?}
+- bars: items {label, value (number)}, unit?
+- checklist: items {text, done}
+- table: columns [...], rows [[...]] (max 5 columns, 8 rows)
+- note: body
 """
 
 let MAX_SPOKEN_CHARS = 2_500 // speak at most this much; the rest stays in the menu
@@ -95,6 +110,16 @@ func findExecutable(_ name: String) -> String? {
     return nil
 }
 
+/// The office network re-signs HTTPS (Cloudflare gateway). Node-based tools need the
+/// gateway certificate; set it here so voice keeps working after a reboot even
+/// when `launchctl setenv` hasn't been re-run.
+func withCompanyCertificate(_ env: inout [String: String]) {
+    let cert = NSString(string: "~/.config/certs/cloudflare-gateway.pem").expandingTildeInPath
+    if env["NODE_EXTRA_CA_CERTS"] == nil, FileManager.default.fileExists(atPath: cert) {
+        env["NODE_EXTRA_CA_CERTS"] = cert
+    }
+}
+
 struct ProcResult {
     let code: Int32
     let out: String
@@ -108,6 +133,7 @@ func runProcess(_ path: String, _ args: [String], cwd: String? = nil,
     p.arguments = args
     if let cwd { p.currentDirectoryURL = URL(fileURLWithPath: cwd) }
     var env = ProcessInfo.processInfo.environment
+    withCompanyCertificate(&env)
     env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(NSHomeDirectory())/.local/bin:"
         + (env["PATH"] ?? "/usr/bin:/bin")
     p.environment = env
@@ -288,6 +314,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     private let polishItem = NSMenuItem(title: "Polish dictation with Claude (slower)", action: #selector(togglePolish), keyEquivalent: "")
     private let hideItem = NSMenuItem(title: "Hide notch (presenting)", action: #selector(toggleHide), keyEquivalent: "h")
+    private let smartItem = NSMenuItem(title: "Smarter answers (Opus, slower)", action: #selector(toggleSmart), keyEquivalent: "")
+    private let widgetParser = WidgetStreamParser()
+    private var speakThisTurn = true
+    /// Sonnet by default: noticeably faster voice turns. Opus on request.
+    private var voiceModel: String {
+        get { UserDefaults.standard.string(forKey: "voiceModel") ?? "sonnet" }
+        set { UserDefaults.standard.set(newValue, forKey: "voiceModel") }
+    }
 
     private var state: AppState = .idle {
         didSet { DispatchQueue.main.async { self.render() } }
@@ -348,6 +382,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ptt.onUp = { [weak self] in self?.pttUp() }
         ptt.start()
 
+        widgetParser.onText = { [weak self] t in
+            guard let self else { return }
+            self.hud.appendReply(t)
+            self.sentenceBuffer += t
+            self.flushSentences(force: false)
+        }
+        widgetParser.onWidgets = { [weak self] ws in self?.hud.addWidgets(ws) }
+        hud.onAsk = { [weak self] q in self?.ask(q) }
+
         fn.onStart = { [weak self] in self?.dictStart() }
         fn.onStop = { [weak self] in self?.dictStop() }
         fn.onCancel = { [weak self] in self?.dictCancel() }
@@ -364,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Dictation (hold fn anywhere → text typed where the cursor is)
 
     private func dictStart() {
-        guard case .idle = state, whisperPath != nil else { return }
+        guard case .idle = state, whisperPath != nil else { fn.reset(); return }
         dictTarget = NSWorkspace.shared.frontmostApplication
         do { try dictRecorder.start() } catch {
             hud.dictation(.failed("Mic unavailable")); return
@@ -414,14 +457,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard !text.isEmpty else { hud.dictation(.failed("Didn't catch that")); return }
             DispatchQueue.main.async {
                 // Only type into the app you were in when you started speaking.
-                if let target, NSWorkspace.shared.frontmostApplication?.processIdentifier != target.processIdentifier {
-                    target.activate()
-                }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                    TextInserter.insert(text)
-                    self.lastDictation = text
-                    let words = text.split { $0 == " " || $0 == "\n" }.count
-                    self.hud.dictation(.done("\(words) word\(words == 1 ? "" : "s") typed"))
+                self.lastDictation = text
+                let words = text.split { $0 == " " || $0 == "\n" }.count
+                TextInserter.insertWhenFrontmost(text, target: target) { typed in
+                    self.hud.dictation(.done(typed ? "\(words) word\(words == 1 ? "" : "s") typed"
+                                                   : "Copied · press ⌘V"))
                 }
             }
         }
@@ -459,6 +499,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         at { self.hud.setActivity(describeTool("mcp__atlassian__searchJiraIssuesUsingJql")) }
         at {
             self.hud.show(.speaking); wiggle(true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                self.hud.addWidgets(JarvisWidget.parse(#"""
+                [{"type":"timeline","title":"Rest of today","items":[
+                  {"time":"14:00","title":"Monthly roadmap","subtitle":"Max, Ken, Leo"},
+                  {"time":"15:00","title":"HubSpot | Jira idea (TO & ATS)","subtitle":"Theo, Mariah","now":true},
+                  {"time":"16:30","title":"Kiosk iOS QA sync","subtitle":"Felix, Ivy"}]},
+                 {"type":"stats","title":"Encashment","items":[
+                  {"label":"Clients using it","value":42,"delta":"12%"},
+                  {"label":"Open stories","value":4,"delta":"+1 today","tone":"warn"},
+                  {"label":"QA target","value":"2 Dec","tone":"good"}]}]
+                """#))
+            }
             for (i, w) in reply.split(separator: " ").enumerated() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.09) {
                     self.hud.appendReply(String(w) + " ")
@@ -505,9 +557,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func pttDown() {
         if fn.active { return } // dictating
-        if case .idle = state {
-            turnContext = ContextReader.capture()   // app + selection, so "this" means something
-            hud.setContextApp(turnContext.app)
+        if case .blocked(let why) = state {
+            // Re-check: maybe the model was downloaded or the CLI installed since.
+            guard dependenciesReady() else { hud.attention(why); return }
+            state = .idle
         }
         switch state {
         case .blocked, .transcribing, .recording:
@@ -515,12 +568,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .thinking:
             runner.cancel() // tap while working = cancel the turn
         case .speaking:
-            if runnerActive { runner.cancel() }
+            if runnerActive { runner.cancel(); runnerActive = false } // drop late deltas now
             speaker.stop()
             startRecording() // barge-in: interrupt and talk over it
+            captureContext()
         case .idle:
             startRecording()
+            captureContext()
         }
+    }
+
+    /// App, window and selection, captured after recording starts (no clipped words)
+    /// and off the main thread (Accessibility calls can be slow).
+    private func captureContext() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ctx = ContextReader.capture()
+            DispatchQueue.main.async {
+                self.turnContext = ctx
+                self.hud.setContextApp(ctx.app)
+            }
+        }
+    }
+
+    private func dependenciesReady() -> Bool {
+        if claudePath == nil { claudePath = findExecutable("claude") }
+        if whisperPath == nil { whisperPath = findExecutable("whisper-cli") ?? findExecutable("whisper-cpp") }
+        return claudePath != nil && whisperPath != nil && FileManager.default.fileExists(atPath: Config.whisperModel)
     }
 
     private func pttUp() {
@@ -532,6 +605,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         state = .transcribing
+        runner.prepare()
         workQueue.async { [self] in
             guard let text = transcribe(wav), !text.isEmpty else {
                 if case .transcribing = state { state = .idle }
@@ -541,9 +615,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.lastHeard = text
                 self.render()
             }
-            hud.setHeard(text)
+            hud.beginTurn(heard: text)
+            let ctx = DispatchQueue.main.sync { () -> WorkContext in self.speakThisTurn = true; return self.turnContext }
             state = .thinking
-            runTurn(text)
+            runTurn(text, context: ctx)
         }
     }
 
@@ -575,7 +650,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !vocab.isEmpty { args += ["--prompt", vocab] }
         let result = runProcess(whisperPath, args, timeout: 120)
         guard result.code == 0 else {
-            if blockOnFail { state = .blocked("Transcription failed") }
+            if blockOnFail { hud.attention("Couldn't transcribe that. Try again.") }
             return nil
         }
         return result.out
@@ -586,7 +661,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Runs on workQueue. Streams Claude's reply; sentences are spoken as
     /// they complete while the CLI keeps working.
-    private func runTurn(_ text: String) {
+    private func runTurn(_ text: String, context: WorkContext = WorkContext()) {
         guard let claudePath else {
             state = .blocked("Missing: claude CLI")
             return
@@ -595,12 +670,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.runnerActive = true
             self.sentenceBuffer = ""
             self.spokenChars = 0
+            self.widgetParser.reset()
         }
+        var args = Config.claudeArgs
+        if !args.contains("--model") { args += ["--model", voiceModel] }
+        let prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot()
         let wasFirstTurn = firstTurn
         firstTurn = false
         let outcome = runner.run(
-            prompt: (turnContext.promptPrefix ?? "") + text, firstTurn: wasFirstTurn, claudePath: claudePath,
-            cwd: Config.projectDir, extraArgs: Config.claudeArgs,
+            prompt: prefix + text, firstTurn: wasFirstTurn, claudePath: claudePath,
+            cwd: Config.projectDir, extraArgs: args,
             systemPrompt: VOICE_PROMPT,
             onTool: { [weak self] name in self?.hud.setActivity(describeTool(name)) }
         ) { delta in
@@ -612,19 +691,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.speaker.stop()
                 self.sentenceBuffer = ""
                 self.lastReply = "(cancelled)"
-                self.hud.setReply("")
-                self.state = .idle
+                switch self.state {
+                case .thinking, .speaking:
+                    self.hud.setReply("")
+                    self.state = .idle
+                default: break // already recording the next question
+                }
                 return
             }
+            self.widgetParser.finish()
             self.flushSentences(force: true)
-            let display = outcome.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let display = WidgetStreamParser.strip(outcome.text)
             self.lastReply = display.isEmpty && outcome.failed ? "(error)" : display
             if !display.isEmpty { self.hud.setReply(display) }
             if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
             self.render()
             if outcome.failed && self.spokenChars == 0 {
-                self.state = .speaking
-                self.speaker.enqueue("Claude Code returned an error.")
+                NSSound(named: "Basso")?.play()
             }
             self.checkTurnComplete()
         }
@@ -633,9 +716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Main thread. Accumulates streamed text; enqueues completed sentences.
     private func ingest(_ delta: String) {
         guard runnerActive else { return } // late deltas after cancel
-        hud.appendReply(delta)
-        sentenceBuffer += delta
-        flushSentences(force: false)
+        widgetParser.feed(delta) // text → speech + notch; ```widget blocks → widgets
     }
 
     private func flushSentences(force: Bool) {
@@ -669,6 +750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !clean.isEmpty, spokenChars < MAX_SPOKEN_CHARS else { return }
         spokenChars += clean.count
         if case .thinking = state { state = .speaking }
+        guard speakThisTurn else { return } // typed question → silent answer in the notch
         speaker.enqueue(clean)
     }
 
@@ -697,6 +779,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Stop Speaking", action: #selector(stopSpeaking), keyEquivalent: ".")
         menu.addItem(.separator())
         menu.addItem(withTitle: "New Conversation", action: #selector(newConversation), keyEquivalent: "n")
+        smartItem.state = voiceModel == "opus" ? .on : .off
+        menu.addItem(smartItem)
         projectItem.target = self
         menu.addItem(projectItem)
         menu.addItem(.separator())
@@ -754,6 +838,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func stopSpeaking() {
         speaker.stop()
         checkTurnComplete()
+    }
+
+    /// A question typed into the notch: same pipeline, answered silently.
+    private func ask(_ q: String) {
+        guard case .idle = state, !fn.active else { return }
+        hud.beginTurn(heard: q)
+        lastHeard = q
+        speakThisTurn = false
+        state = .thinking
+        runner.prepare()
+        workQueue.async { [self] in
+            let ctx = ContextReader.capture()
+            hud.setContextApp(ctx.app)
+            runTurn(q, context: ctx)
+        }
+    }
+
+    @objc private func toggleSmart() {
+        voiceModel = voiceModel == "opus" ? "sonnet" : "opus"
+        smartItem.state = voiceModel == "opus" ? .on : .off
     }
 
     @objc private func togglePolish() {
