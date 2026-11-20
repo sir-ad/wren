@@ -32,6 +32,10 @@ enum UIRender {
             }
             StageView.rendering = true
             png(StageView(model: sm, onClose: {}, onPin: {}, onExport: { _ in }), size: CGSize(width: 900, height: 600), to: dir + "/stage.png")
+            PermissionCenter.shared.refresh()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            for it in PermissionCenter.shared.items { print("permission: \(it.name) → \(it.status)") }
+            png(PermissionView(center: PermissionCenter.shared), size: CGSize(width: 560, height: 900), to: dir + "/permissions.png")
             let cc = CommandCenterModel(); cc.reload(); print("command center: \(cc.exchanges.count) exchanges, \(cc.meetings.count) meetings, \(cc.radar.count) radar")
             VoiceStatus.shared.listening = true; VoiceStatus.shared.echoCancelling = true; VoiceStatus.shared.hasVoiceprint = true
             VoiceStatus.shared.lastMatch = 0.74

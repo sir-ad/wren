@@ -120,6 +120,14 @@ THE WEB, FAST (WebSearch needs a ToolSearch first and costs ~10 s; jarvis-web is
 - FIRST CHOICE for anything on the web: a fact from a named site, a page to read, a value to find, or a few clicks ("go to Y and get Z") → `jarvis-web "<goal in plain words>" [start-url]`. Give the start URL when you know the site; with none it starts from a DuckDuckGo search. Jev drives a real browser and prints the final page; answer from it. Use WebSearch only when you need several sources at once or jarvis-web stopped or was blocked. Put exact text to type in double quotes in the goal. Add --show when the user wants to watch or keep the page open. It's a separate Jarvis Chrome profile: for logged-in work sites (Jira, Confluence, SharePoint, Teams) prefer the connectors, or `jarvis-do open <url>` in the user's own browser.
 - `jarvis-web recipe jira-search|confluence-search|google|youtube "<query>"` opens a search in the Jarvis window.
 
+PLANS AND SHORTCUTS:
+- A task across several apps or steps ("open Teams, start a 25-minute timer and pull up the sprint board") → ONE \
+`jarvis-run --plan '{"goal": "...", "steps": [...]}'` (steps: do / open / web / show / wait; `jarvis-run` alone prints \
+the step formats). It runs everything locally and reports each step.
+- When it prints a "Tip: this plan has run N times", offer: "Shall I make that a shortcut? Just say '<phrase>'." \
+On yes, rerun the same plan with `--save <name> --phrase "<phrase>"` (use {arg} for the part that changes). \
+Saved shortcuts run instantly next time without you. `jarvis-run list` shows them.
+
 ACTING ON THE MAC (do it, don't describe it):
 - System things (open/quit apps, links, volume, media, timers, reminders, notes, lock, screenshots, \
 Shortcuts) → `jarvis-do …`. One call, then "Done." Opening a Jira key: `jarvis-do open \
@@ -460,6 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let intelItem = NSMenuItem(title: "Live meeting intelligence", action: #selector(toggleIntel), keyEquivalent: "")
     private var handsFree = false        // the current turn started from "Hey Jarvis" / a follow-up
     private let wakeItem = NSMenuItem(title: "Listen for \u{201C}Hey Jarvis\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
+    private let autonomyItem = NSMenuItem(title: "Act without asking (auto mode)", action: #selector(toggleAutonomy), keyEquivalent: "")
     private let attentionItem = NSMenuItem(title: "Keep listening after answers (your voice)", action: #selector(toggleAttention), keyEquivalent: "")
     private let echoItem = NSMenuItem(title: "Echo cancellation (talk over Jarvis)", action: #selector(toggleEchoCancel), keyEquivalent: "")
     private let lock = LockWatcher()
@@ -514,6 +523,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let i = CommandLine.arguments.firstIndex(of: "--render-ui"), i + 1 < CommandLine.arguments.count {
             UIRender.run(to: CommandLine.arguments[i + 1], model: hud.model)
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--recipe-check") {
+            for phrase in CommandLine.arguments.dropFirst(i + 1) {
+                if let m = Recipes.match(phrase) {
+                    let t0 = Date(); let (ok, line) = Recipes.run(m)
+                    print("\"\(phrase)\" → \(m.name) [\(m.arg)] → \(ok ? "ok" : "failed") in \(Int(Date().timeIntervalSince(t0) * 1000)) ms: \(line)")
+                } else { print("\"\(phrase)\" → no shortcut") }
+            }
             exit(0)
         }
         if CommandLine.arguments.contains("--aec-probe") {
@@ -1029,6 +1047,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         prewarmClaude(after: 20)
         DispatchQueue.main.asyncAfter(deadline: .now() + 25) { WhisperServer.shared.warmUp() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 35) { LiveCaptions.shared.prepare() }
+        // Ask for every macOS permission once, together, instead of mid-task later.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self, !UserDefaults.standard.bool(forKey: "permissions.shown.v2"),
+                  !self.meeting.active, !self.shareGuard.sharing else { return }
+            DispatchQueue.global(qos: .utility).async {
+                PermissionCenter.shared.refresh()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    if PermissionCenter.shared.missing > 0 {
+                        UserDefaults.standard.set(true, forKey: "permissions.shown.v2")
+                        PermissionCenter.shared.open()
+                    }
+                }
+            }
+        }
         LiveCaptions.shared.onText = { [weak self] text in
             guard let self, case .recording = self.state, !text.isEmpty else { return }
             self.hud.setHeard(text)
@@ -1561,6 +1593,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func startRecording() {
+        turnTrusted = true   // the key is you
         do {
             JarvisMic.inUse = true
             NeuralVoice.shared.warmUp() // reload the voice while you talk if it idled out
@@ -1633,6 +1666,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             deliver("Unlock and I'll tell you.", ok: true, kind: .brief)
             return
         }
+        if let ap = pendingApproval {
+            pendingApproval = nil
+            if Date() < ap.until,
+               Briefing.clean(raw).range(of: #"^(yes|yeah|yep|sure|ok(ay)?|go ahead|do it|approve(d)?|allow(ed)?( it)?|you can|please do|yes please)( please| jarvis| do it)?$"#,
+                                         options: .regularExpression) != nil {
+                guard turnTrusted else {
+                    jarvisLog("approval: ignored, not clearly your voice")
+                    deliver("I need that from you. Say it again, or press the key.", ok: true, kind: .brief)
+                    return
+                }
+                jarvisLog("approval: you allowed \(ap.tools.joined(separator: ", ")) for one turn")
+                approvedTools = ap.tools
+                runClaudeTurn("The user approved it. Go ahead and do it now: " + ap.prompt, context: context)
+                return
+            }
+        }
         if let offer = pendingOffer {
             pendingOffer = nil
             if Date() < offer.until,
@@ -1641,6 +1690,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 jarvisLog("route: accepted offer → \(offer.command)")
                 text = offer.command
             }
+        }
+        // 0a. A shortcut Jarvis learned ("start my standup", "search jira for {arg}"): run the saved plan, no model.
+        if !screenLocked, let r = Recipes.match(text) {
+            jarvisLog("route: shortcut \(r.name)\(r.arg.isEmpty ? "" : " (\(r.arg))")")
+            hud.setActivity(NotchActivity(symbol: "bolt.horizontal.fill", text: "Running \(r.name)"))
+            let (ok, line) = Recipes.run(r)
+            deliver(line, ok: ok, kind: .action)
+            return
         }
         // 0. "Put that in Numbers", "make it a deck", "save that as a note": the last Stage scene → a real document.
         if Stage.shared.lastSpec != nil,
@@ -1849,7 +1906,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.model.answeredOnDevice = false; self.hud.model.actionDone = nil
             self.turnStarted = Date(); self.progressSpoken = 0; self.lastProgress = .distantPast
             // Cloud answers take a second or more: acknowledge at once, in the same voice.
-            if self.speakThisTurn, let clip = Acks.next() {
+            if self.speakThisTurn, let clip = Acks.fitting(text) ?? Acks.next() {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                     if self.runnerActive, self.spokenChars == 0 { self.speaker.playClip(clip) }
                 }
@@ -1882,6 +1939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prompt: prefix + text, firstTurn: wasFirstTurn, claudePath: claudePath,
             cwd: Config.projectDir, extraArgs: args,
             systemPrompt: claudeSystemPrompt,
+            extraAllowed: DispatchQueue.main.sync { () -> [String] in let a = self.approvedTools; self.approvedTools = []; return a },
             onTool: { [weak self] name in
                 guard let self else { return }
                 tools.append(name.replacingOccurrences(of: "mcp__claude_ai_", with: "").replacingOccurrences(of: "mcp__", with: ""))
@@ -1923,6 +1981,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let display = WidgetStreamParser.strip(outcome.text)
             self.lastReply = display.isEmpty && outcome.failed ? "(error)" : display
             if !outcome.failed { Memory.log(question: self.lastHeard, answer: display, how: "claude") }
+            if !outcome.denials.isEmpty {
+                let tools = Array(Set(outcome.denials.map { d -> String in
+                    // Bash: allow exactly the refused command when it's simple, else the tool for this one turn.
+                    if d.tool == "Bash", !d.detail.isEmpty, !d.detail.contains("("), !d.detail.contains(")") { return "Bash(\(d.detail))" }
+                    return d.tool
+                }))
+                jarvisLog("permissions: refused \(outcome.denials.map { $0.tool + ($0.detail.isEmpty ? "" : " " + String($0.detail.prefix(60))) }.joined(separator: "; "))")
+                self.pendingApproval = (text, tools, Date().addingTimeInterval(120))
+                if self.speakThisTurn, !display.trimmingCharacters(in: .whitespaces).hasSuffix("?") {
+                    self.speaker.enqueue("That step needs your OK. Say go ahead and I'll do it.")
+                }
+                self.hud.showHint(NotchHint(key: "approval-\(Int(Date().timeIntervalSince1970))", symbol: "hand.raised",
+                                            text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
+            }
             if !display.isEmpty { self.hud.setReply(display) }
             if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
             self.render()
@@ -1939,6 +2011,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var claudeTurnArgs: [String] {
         var args = Config.claudeArgs
         if !args.contains("--model") { args += ["--model", voiceModel] }
+        // Autonomy: Claude Code's auto mode approves routine actions itself (a safety classifier blocks
+        // risky ones; the project's deny list still applies), so a voice turn never stalls on a prompt
+        // nobody can see. Anything it still refuses can be approved by voice ("go ahead").
+        if autonomous, !args.contains("--permission-mode") { args += ["--permission-mode", "auto"] }
         let vs = (Config.projectDir as NSString).appendingPathComponent("voice-settings.json")
         if !args.contains("--settings"), FileManager.default.fileExists(atPath: vs) { args += ["--settings", vs] }
         // Jarvis's own Peekaboo with foreground authority (approved by the user on 2026-11-19).
@@ -2193,6 +2269,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var bargeAccepted = false
+    /// The current turn came from you for sure: the key, typing, or your verified voice.
+    private var turnTrusted = true
+    /// Tools the permission layer refused last turn; "go ahead" (from you) retries with just those allowed.
+    private var pendingApproval: (prompt: String, tools: [String], until: Date)?
+    private var approvedTools: [String] = []
+    private var autonomous: Bool {
+        get { UserDefaults.standard.object(forKey: "autonomous") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "autonomous") }
+    }
 
     private func handleUtterance(_ wav: URL, voice: Double, source: String, verdict: Listener.Verdict) {
         if voice >= 0 { VoiceStatus.shared.lastMatch = voice; VoiceStatus.shared.lastVerdict = verdict.rawValue; VoiceStatus.shared.lastHeardAt = Date() }
@@ -2205,6 +2290,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? FileManager.default.removeItem(at: wav); return
         }
         if source == "barge" { bargeAccepted = false }
+        turnTrusted = !Listener.hasVoiceprint || verdict == .you
+        // The first time today Jarvis recognises you: a small, quiet "it's you".
+        if verdict == .you, source == "wake", onceToday("its-you") {
+            let name = NSFullUserName().split(separator: " ").first.map(String.init) ?? ""
+            hud.showHint(NotchHint(key: "its-you-\(Date().timeIntervalSince1970)", symbol: "person.crop.circle.badge.checkmark",
+                                   text: String(format: "It's you%@. Voice matched (%.2f).", name.isEmpty ? "" : ", " + name, voice), ask: ""),
+                         allowInMeeting: false)
+            edgeGlow.pulse()
+        }
         // While Jarvis is still talking, only speech that's certainly you counts.
         if speaker.isActive || runnerActive, source != "wake", source != "barge", verdict != .you {
             jarvisLog("hands-free: ignored speech while Jarvis was talking (\(verdict.rawValue))")
@@ -2318,6 +2412,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AudioCore.shared.refresh()
     }
 
+    @objc private func toggleAutonomy() {
+        autonomous.toggle()
+        autonomyItem.state = autonomous ? .on : .off
+        runner.discardWarm(); prewarmClaude()   // the session's permission mode is fixed at start
+    }
+
+    @objc private func openPermissions() { PermissionCenter.shared.open() }
+
     @objc private func openCommandCenter() {
         VoiceStatus.shared.refresh(listening: Listener.enabled && !listener.paused)
         VoiceStatus.shared.attending = Date() < attendingUntil
@@ -2393,6 +2495,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         echoItem.state = AudioCore.echoCancelEnabled ? .on : .off
         menu.addItem(echoItem)
         menu.addItem(withTitle: "Command Center (⌥⌘K)", action: #selector(openCommandCenter), keyEquivalent: "")
+        autonomyItem.state = autonomous ? .on : .off
+        menu.addItem(autonomyItem)
+        menu.addItem(withTitle: "Set Up Permissions…", action: #selector(openPermissions), keyEquivalent: "")
         menu.addItem(withTitle: Listener.hasVoiceprint ? "Retrain My Voice…" : "Train My Voice…", action: #selector(trainVoice), keyEquivalent: "")
         if Listener.hasVoiceprint { menu.addItem(withTitle: "Forget My Voice", action: #selector(forgetVoice), keyEquivalent: "") }
         glowItem.state = EdgeGlow.enabled ? .on : .off
@@ -2474,6 +2579,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// A question typed into the notch: same pipeline, answered silently.
     private func ask(_ q: String) {
         guard case .idle = state, !fn.active else { return }
+        turnTrusted = true   // typed
         hud.beginTurn(heard: q)
         lastHeard = q
         speakThisTurn = false

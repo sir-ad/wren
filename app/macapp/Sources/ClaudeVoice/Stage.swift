@@ -142,20 +142,45 @@ final class Stage {
         scheduleHide(after: 40)
     }
 
+    /// The Stage grows out of the notch: it starts as a sliver at the top centre and unfolds down.
     func show() {
         if panel == nil { build() }
-        guard let panel else { return }
-        place()
+        guard let panel, let s = NSScreen.main ?? NSScreen.screens.first else { return }
         hideWork?.cancel()
-        panel.alphaValue = 0
+        let wasVisible = panel.isVisible
+        place()
+        let target = panel.frame
+        if wasVisible || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            panel.alphaValue = wasVisible ? panel.alphaValue : 0
+            panel.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { $0.duration = 0.2; panel.animator().alphaValue = 1 }
+            return
+        }
+        let notch = NSRect(x: s.frame.midX - 110, y: s.frame.maxY - 38, width: 220, height: 34)
+        panel.setFrame(notch, display: false)
+        panel.alphaValue = 0.35
         panel.orderFrontRegardless()
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.25; panel.animator().alphaValue = 1 }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.46
+            ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+            panel.animator().setFrame(target, display: true)
+            panel.animator().alphaValue = 1
+        }
     }
 
+    /// …and folds back into it.
     func hide() {
         hideWork?.cancel()
         guard let panel, panel.isVisible else { return }
-        NSAnimationContext.runAnimationGroup({ $0.duration = 0.22; panel.animator().alphaValue = 0 }) { panel.orderOut(nil) }
+        let s = panel.screen ?? NSScreen.main
+        let notch = s.map { NSRect(x: $0.frame.midX - 110, y: $0.frame.maxY - 38, width: 220, height: 34) } ?? panel.frame
+        let reduce = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = reduce ? 0.18 : 0.32
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            if !reduce { panel.animator().setFrame(notch, display: true) }
+            panel.animator().alphaValue = 0
+        }) { panel.orderOut(nil) }
     }
 
     var isVisible: Bool { panel?.isVisible ?? false }

@@ -18,6 +18,8 @@ final class ClaudeRunner {
         let text: String
         let cancelled: Bool
         let failed: Bool
+        /// Tools the permission layer refused this turn (tool name, short input), for voice approval.
+        var denials: [(tool: String, detail: String)] = []
     }
 
     private final class Session {
@@ -168,8 +170,17 @@ final class ClaudeRunner {
     /// Blocking — call on a background queue. `onDelta` fires with raw streamed text chunks.
     func run(prompt: String, firstTurn: Bool, claudePath: String, cwd: String,
              extraArgs: [String], systemPrompt: String,
+             extraAllowed: [String] = [],
              onTool: @escaping (String) -> Void = { _ in },
              onDelta: @escaping (String) -> Void) -> Outcome {
+        // A voice-approved retry: just this turn may use the tools that were refused.
+        if !extraAllowed.isEmpty {
+            lock.lock(); turnActive = true; turnId += 1; lock.unlock()
+            defer { lock.lock(); turnActive = false; lock.unlock() }
+            return runOneShot(prompt: prompt, firstTurn: false, claudePath: claudePath, cwd: cwd,
+                              extraArgs: extraArgs + ["--allowedTools", extraAllowed.joined(separator: " ")],
+                              systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
+        }
         if firstTurn {   // a new conversation never inherits a used session (a fresh pre-warmed one is fine)
             lock.lock(); let used = (session?.turns ?? 0) > 0; lock.unlock()
             if used { discardWarm() }
@@ -212,7 +223,8 @@ final class ClaudeRunner {
             return runOneShot(prompt: prompt, firstTurn: false, claudePath: claudePath, cwd: cwd,
                               extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
         }
-        return Outcome(text: text, cancelled: wasCancelled, failed: !wasCancelled && (parser.isError || !ok) && text.isEmpty)
+        return Outcome(text: text, cancelled: wasCancelled, failed: !wasCancelled && (parser.isError || !ok) && text.isEmpty,
+                       denials: parser.denials)
     }
 
     /// v1 path: a single `claude -p` process for this turn.
@@ -253,7 +265,7 @@ final class ClaudeRunner {
         lock.lock(); oneShot = nil; let wasCancelled = cancelledFlag; lock.unlock()
         let text = parser.result ?? parser.streamed
         let failed = !wasCancelled && text.isEmpty && (!p.isRunning ? p.terminationStatus != 0 : !ok)
-        return Outcome(text: text, cancelled: wasCancelled, failed: failed)
+        return Outcome(text: text, cancelled: wasCancelled, failed: failed, denials: parser.denials)
     }
 }
 
@@ -266,6 +278,7 @@ private final class StreamParser {
     private(set) var streamed = ""
     private(set) var result: String?
     private(set) var isError = false
+    private(set) var denials: [(tool: String, detail: String)] = []
 
     init(onTool: @escaping (String) -> Void, onDelta: @escaping (String) -> Void) {
         self.onTool = onTool; self.onDelta = onDelta
@@ -309,6 +322,12 @@ private final class StreamParser {
         case "result":
             result = obj["result"] as? String
             isError = (obj["is_error"] as? Bool) ?? false
+            for d in (obj["permission_denials"] as? [[String: Any]]) ?? [] {
+                guard let name = d["tool_name"] as? String else { continue }
+                let input = d["tool_input"] as? [String: Any]
+                let detail = (input?["command"] as? String) ?? (input?["file_path"] as? String) ?? (input?["url"] as? String) ?? ""
+                denials.append((name, String(detail.prefix(160))))
+            }
             return true
         default:
             return false

@@ -20,6 +20,8 @@
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Jarvis controls apps you ask it to (Notes, Numbers, Reminders, Music, System Events and others) to do things for you. It never sends, deletes or pays without you.</string>
 	<key>NSCameraUsageDescription</key>
 	<string>Jarvis uses the camera only for hand gestures while a card or the workspace is open, and for presence if you turn it on. Frames are analysed on this Mac and never stored.</string>
 	<key>NSHighResolutionCapable</key>

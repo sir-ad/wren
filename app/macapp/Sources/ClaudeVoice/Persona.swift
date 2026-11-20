@@ -84,9 +84,38 @@ enum Acks {
             .appendingPathComponent("ClaudeVoice/acks-\(NeuralVoice.voiceName)", isDirectory: true)
     }
 
+    /// Acknowledgements that say what Jarvis is about to do (rendered once, like the generic ones).
+    static let contextual: [(key: String, pattern: String, phrase: String)] = [
+        ("calendar", #"\b(calendar|meeting|meetings|schedule|free|busy|tomorrow|agenda|invite)\b"#, "Checking your calendar."),
+        ("jira", #"\b(jira|ticket|tickets|story|stories|bug|bugs|sprint|epic|backlog)\b"#, "Pulling up Jira."),
+        ("messages", #"\b(mail|email|emails|inbox|teams|chat|chats|message|messages|reply)\b"#, "Going through your messages."),
+        ("web", #"\b(look up|search|google|website|site|online|price|pricing|news|latest)\b"#, "Looking it up."),
+        ("explain", #"\b(explain|how does|how do|why|compare|walk me through|difference)\b"#, "Let me lay that out."),
+        ("numbers", #"\b(numbers|report|data|metrics|attrition|trend|growth|revenue|count)\b"#, "Crunching that."),
+        ("setup", #"\b(set up|setup|open .+ and|start my|get .+ ready|prepare)\b"#, "Setting that up."),
+    ]
+
+    /// The acknowledgement that fits the request, if one does and it's rendered.
+    static func fitting(_ request: String) -> URL? {
+        let t = request.lowercased()
+        for c in contextual where t.range(of: c.pattern, options: .regularExpression) != nil {
+            let u = dir.appendingPathComponent("ctx-\(c.key).wav")
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+        }
+        return nil
+    }
+
     /// Render the phrases once per voice (in the background, ~3 s total).
     static func prepare() {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for c in contextual {
+            let target = dir.appendingPathComponent("ctx-\(c.key).wav")
+            if FileManager.default.fileExists(atPath: target.path) { continue }
+            NeuralVoice.shared.render(c.phrase, voice: NeuralVoice.voiceName, pause: 0.05) { url in
+                guard let url else { return }
+                try? FileManager.default.moveItem(at: url, to: target)
+            }
+        }
         for (i, p) in phrases.enumerated() {
             let target = dir.appendingPathComponent("\(i).wav")
             if FileManager.default.fileExists(atPath: target.path) { continue }
