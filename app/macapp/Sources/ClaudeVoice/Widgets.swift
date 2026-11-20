@@ -107,29 +107,41 @@ struct JarvisWidget: Codable, Equatable, Identifiable {
 final class WidgetStreamParser {
     private var buffer = ""
     private var inBlock = false
+    private var blockKind = "widget"      // widget | stage
     private var block = ""
     var onText: (String) -> Void = { _ in }
     var onWidgets: ([JarvisWidget]) -> Void = { _ in }
+    var onStage: (String) -> Void = { _ in }
+    private static let fences = ["```widget", "```stage"]
 
-    func reset() { buffer = ""; inBlock = false; block = "" }
+    func reset() { buffer = ""; inBlock = false; block = ""; blockKind = "widget" }
+
+    private func close(_ raw: String) {
+        let body = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if blockKind == "stage" { if !body.isEmpty { onStage(body) } }
+        else { let ws = JarvisWidget.parse(body); if !ws.isEmpty { onWidgets(ws) } }
+    }
 
     func feed(_ delta: String) {
         buffer += delta
         while true {
             if !inBlock {
-                if let r = buffer.range(of: "```widget") {
+                let hits = Self.fences.compactMap { f in buffer.range(of: f).map { (f, $0) } }
+                if let (f, r) = hits.min(by: { $0.1.lowerBound < $1.1.lowerBound }) {
                     let before = String(buffer[..<r.lowerBound])
                     if !before.isEmpty { onText(before) }
                     buffer = String(buffer[r.upperBound...])
                     inBlock = true
+                    blockKind = f == "```stage" ? "stage" : "widget"
                     block = ""
                     continue
                 }
-                // Hold back a possible partial fence at the end ("`", "``", "```wid").
-                let fence = "```widget"
+                // Hold back a possible partial fence at the end ("`", "``", "```wid", "```sta").
                 var hold = 0
-                for k in stride(from: min(fence.count - 1, buffer.count), through: 1, by: -1)
-                    where buffer.hasSuffix(String(fence.prefix(k))) { hold = k; break }
+                for fence in Self.fences {
+                    for k in stride(from: min(fence.count - 1, buffer.count), through: 1, by: -1)
+                        where buffer.hasSuffix(String(fence.prefix(k))) { hold = max(hold, k); break }
+                }
                 let out = String(buffer.dropLast(hold))
                 if !out.isEmpty { onText(out) }
                 buffer = String(buffer.suffix(hold))
@@ -139,8 +151,7 @@ final class WidgetStreamParser {
                     block += String(buffer[..<r.lowerBound])
                     buffer = String(buffer[r.upperBound...])
                     inBlock = false
-                    let ws = JarvisWidget.parse(block.trimmingCharacters(in: .whitespacesAndNewlines))
-                    if !ws.isEmpty { onWidgets(ws) }
+                    close(block)
                     block = ""
                     continue
                 }
@@ -157,8 +168,7 @@ final class WidgetStreamParser {
     /// End of stream: flush any held text; an unterminated block is tried as JSON.
     func finish() {
         if inBlock {
-            let ws = JarvisWidget.parse(block.trimmingCharacters(in: .whitespacesAndNewlines))
-            if !ws.isEmpty { onWidgets(ws) }
+            close(block)
         } else if !buffer.isEmpty, !buffer.allSatisfy({ $0 == "`" }) {
             onText(buffer)
         }
@@ -167,7 +177,7 @@ final class WidgetStreamParser {
 
     /// Remove widget blocks from a complete reply (for the final text / copy).
     static func strip(_ s: String) -> String {
-        s.replacingOccurrences(of: #"```widget[\s\S]*?(```|$)"#, with: "", options: .regularExpression)
+        s.replacingOccurrences(of: #"```(widget|stage)[\s\S]*?(```|$)"#, with: "", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

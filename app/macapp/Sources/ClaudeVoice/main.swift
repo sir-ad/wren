@@ -6,6 +6,7 @@
 // Tap the key while Claude is working to cancel the turn.
 
 import AppKit
+import SwiftUI
 import ImageIO
 import AVFoundation
 import ServiceManagement
@@ -107,6 +108,17 @@ Types ({"type", "title", "items": [...]}):
 ABILITIES: you can search and read the web, read mail and Teams in full (read_resource), and operate \
 this Mac (open apps, click, type) through the jarvis-hands tools (Peekaboo with foreground permission). Never send, post, delete, pay or change settings unless the user asked for \
 exactly that now; otherwise prepare it and say what's waiting.
+
+THE STAGE (your own holographic display, beside the notch):
+- When an answer EXPLAINS something with shape (a process, a comparison, numbers, a trend, a plan, a timeline), end with ONE ```stage block instead of a widget. It opens a large holographic panel and builds itself in step with your spoken sentences. Give each block "beat": the 0-based index of the spoken sentence it illustrates.
+- Schema: {"title": "...", "subtitle": "...", "blocks": [ {"type":"stat","label","value","note"} | {"type":"steps"|"list","title","items":["..."]} | {"type":"table","title","columns":["..."],"rows":[["..."]]} | {"type":"chart","title","kind":"bar|line","labels":["..."],"series":[{"name","values":[numbers]}]} | {"type":"compare","title","columns":[{"title","points":["..."]}]} | {"type":"timeline","title","items":[{"when","what"}]} | {"type":"quote","text","cite"} | {"type":"text","text"} ], each with "beat": n }. 2–6 blocks, short labels, real numbers only.
+- Keep speech to 2–4 sentences that walk through the blocks in order ("First… Then… The big jump is in March.").
+- Schedules, tickets, people and checklists still use ```widget (the notch). Never both in one reply.
+- To keep something: `jarvis-show notes|numbers|pages|keynote --spec '<same JSON>'` makes a real document (new file in ~/Documents/Jarvis or a note in the Jarvis folder). Use it when asked ("put that in Numbers", "make it a deck", "save this as a note") or when the user will clearly want to edit or share it; say where it went.
+
+THE WEB, FAST:
+- Multi-step browsing ("find the pricing for X", "go to Y and get Z") → `jarvis-web "<goal in plain words>" [start-url]`. Jev drives a real browser in a few seconds and prints the final page; answer from it. Put exact text to type in double quotes in the goal. Add --show when the user wants to watch or keep the page open. It's a separate Jarvis Chrome profile: for logged-in work sites (Jira, Confluence, SharePoint, Teams) prefer the connectors, or `jarvis-do open <url>` in the user's own browser.
+- `jarvis-web recipe jira-search|confluence-search|google|youtube "<query>"` opens a search in the Jarvis window.
 
 ACTING ON THE MAC (do it, don't describe it):
 - System things (open/quit apps, links, volume, media, timers, reminders, notes, lock, screenshots, \
@@ -262,10 +274,26 @@ func runProcess(_ path: String, _ args: [String], cwd: String? = nil,
 final class Recorder {
     private var recorder: AVAudioRecorder?
     private var url: URL?
+    // Shared-stream mode: while the ears hold the (echo-cancelled) mic, push-to-talk records the
+    // same 16 kHz stream instead of opening a second recorder, which voice processing would starve.
+    private var streaming = false
+    private var samples: [Int16] = []
+    private let lock = NSLock()
 
     func start() throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("claudevoice-\(UUID().uuidString).wav")
+        self.url = url
+        if AudioCore.shared.micOn {
+            lock.lock(); samples = []; samples.reserveCapacity(16_000 * 30); lock.unlock()
+            streaming = true
+            Listener.tapSink = { [weak self] s in
+                guard let self else { return }
+                self.lock.lock(); self.samples += s; self.lock.unlock()
+            }
+            return
+        }
+        streaming = false
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: 16_000,
@@ -278,11 +306,18 @@ final class Recorder {
         r.isMeteringEnabled = true
         r.record()
         recorder = r
-        self.url = url
     }
 
     /// Current input level, normalized 0…1 (for the HUD).
     func meterLevel() -> CGFloat {
+        if streaming {
+            lock.lock(); let tail = samples.suffix(1600); lock.unlock()
+            guard !tail.isEmpty else { return 0 }
+            var acc: Double = 0
+            for v in tail { let f = Double(v) / 32768; acc += f * f }
+            let db = 20 * log10(max(sqrt(acc / Double(tail.count)), 1e-7))
+            return CGFloat(max(0, min(1, (db + 50) / 50)))
+        }
         guard let r = recorder else { return 0 }
         r.updateMeters()
         let db = r.averagePower(forChannel: 0) // ≈ -50…0 dB for speech
@@ -291,11 +326,26 @@ final class Recorder {
 
     /// Stops and returns the file URL, or nil if the take was too short (<0.5s).
     func stop() -> URL? {
+        defer { url = nil }
+        if streaming {
+            streaming = false
+            Listener.tapSink = nil
+            lock.lock(); let s = samples; samples = []; lock.unlock()
+            guard let u = url, s.count >= 8_000,
+                  let f = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
+                  let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(s.count)) else { return nil }
+            b.frameLength = AVAudioFrameCount(s.count)
+            s.withUnsafeBufferPointer { b.int16ChannelData![0].update(from: $0.baseAddress!, count: s.count) }
+            do {
+                let file = try AVAudioFile(forWriting: u, settings: f.settings, commonFormat: .pcmFormatInt16, interleaved: true)
+                try file.write(from: b)
+            } catch { return nil }
+            return u
+        }
         guard let r = recorder else { return nil }
         let duration = r.currentTime
         r.stop()
         recorder = nil
-        defer { url = nil }
         guard let u = url else { return nil }
         if duration < 0.5 {
             try? FileManager.default.removeItem(at: u)
@@ -392,20 +442,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let sense = Sense()
     private let edgeGlow = EdgeGlow()
     private let nuggets = NuggetEngine()
-    private let touch = AmbientTouch()
-    private let touchOverlay = TouchOverlay()
-    private let screenTouch = ScreenTouch()
-    private let lidTaps = LidTaps()
-    private let lidTrainer = LidTapTrainer()
-    private var privacyMode: (inputVolume: Int, wasHidden: Bool)?
-    private let lidTapsItem = NSMenuItem(title: "Lid taps (motion sensor)", action: #selector(toggleLidTaps), keyEquivalent: "")
     private let jevItem = NSMenuItem(title: "Fact-check with Jev (TypeSafe)", action: #selector(toggleJev), keyEquivalent: "")
-    private let calibrator = ScreenTouchCalibrator()
-    private let screenTouchItem = NSMenuItem(title: "Screen touch (mirror on camera)", action: #selector(toggleScreenTouch), keyEquivalent: "")
     private var screenLocked = false
-    private var touchSubs: [Any] = []
-    private let gesturesItem = NSMenuItem(title: "Hand gestures (camera on demand)", action: #selector(toggleGestures), keyEquivalent: "")
-    private let presenceItem = NSMenuItem(title: "Presence (camera, on power only)", action: #selector(togglePresence), keyEquivalent: "")
     private let writingAssist = WritingAssist()
     /// An offer Jarvis just made ("Shall I pin your agenda?"): a plain "yes" within 90 s runs it.
     private var pendingOffer: (command: String, until: Date)?
@@ -422,6 +460,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let intelItem = NSMenuItem(title: "Live meeting intelligence", action: #selector(toggleIntel), keyEquivalent: "")
     private var handsFree = false        // the current turn started from "Hey Jarvis" / a follow-up
     private let wakeItem = NSMenuItem(title: "Listen for \u{201C}Hey Jarvis\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
+    private let attentionItem = NSMenuItem(title: "Keep listening after answers (your voice)", action: #selector(toggleAttention), keyEquivalent: "")
+    private let echoItem = NSMenuItem(title: "Echo cancellation (talk over Jarvis)", action: #selector(toggleEchoCancel), keyEquivalent: "")
     private let lock = LockWatcher()
     private var meeting = MeetingState()
     /// Off by default: during a call, answers appear silently in the notch.
@@ -476,165 +516,159 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UIRender.run(to: CommandLine.arguments[i + 1], model: hud.model)
             exit(0)
         }
-        if CommandLine.arguments.contains("--tap-live") {
-            // Real sensor, 10 s, nothing changed: sample rate, noise, and any taps it would have seen.
-            let sensor = MotionSensor(); var d = TapDetector(); var n = 0, taps = 0
-            var maxDyn = 0.0, g: SIMD3<Double>?
-            sensor.onSample = { s in
-                n += 1
-                g = g.map { $0 * 0.985 + s.a * 0.015 } ?? s.a
-                maxDyn = max(maxDyn, simd_length(s.a - (g ?? s.a)))
-                if d.feed(s, suppressed: false) != nil { taps += 1 }
+        if CommandLine.arguments.contains("--aec-probe") {
+            var r = ""
+            func attempt(_ name: String, _ build: (AVAudioEngine) throws -> Void) {
+                let e = AVAudioEngine()
+                do {
+                    try build(e)
+                    try e.start()
+                    r += "\(name): STARTED in=\(e.inputNode.outputFormat(forBus: 0)) out=\(e.outputNode.outputFormat(forBus: 0)) vp=\(e.inputNode.isVoiceProcessingEnabled)\n"
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+                    e.stop()
+                } catch { r += "\(name): FAILED \(error)\n  in=\(e.inputNode.outputFormat(forBus: 0)) out=\(e.outputNode.outputFormat(forBus: 0))\n" }
+                e.inputNode.removeTap(onBus: 0)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             }
-            sensor.start(gyro: false)
-            let t0 = clock()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
-                sensor.stop()
-                let cpu = Double(clock() - t0) / Double(CLOCKS_PER_SEC)
-                print(String(format: "live: %d samples (%.0f Hz), max movement %.3f g, taps seen %d, CPU %.2f s over 10 s (%.1f%%)",
-                             n, Double(n) / 10, maxDyn, taps, cpu, cpu * 10))
-                exit(0)
+            attempt("A vp + tap(hw)") { e in
+                try e.inputNode.setVoiceProcessingEnabled(true)
+                let f = e.inputNode.outputFormat(forBus: 0)
+                e.inputNode.installTap(onBus: 0, bufferSize: 4096, format: f) { _, _ in }
+                _ = e.mainMixerNode
             }
-            RunLoop.main.run()
-        }
-        if CommandLine.arguments.contains("--tap-check") {
-            // Synthetic IMU at 500 Hz: gravity on -z, small noise, and short impulses.
-            var seed: UInt64 = 42
-            func noise(_ amp: Double) -> Double { seed = seed &* 6364136223846793005 &+ 1; return (Double(seed >> 33) / Double(1 << 31) - 0.5) * 2 * amp }
-            func stream(seconds: Double, impulses: [(Double, SIMD3<Double>, SIMD3<Double>)], noiseAmp: Double = 0.002,
-                        tilt: (Double, Double)? = nil) -> [IMUSample] {
-                var out: [IMUSample] = []
-                var t = 0.0
-                while t < seconds {
-                    var a = SIMD3(noise(noiseAmp), noise(noiseAmp), -1 + noise(noiseAmp))
-                    var g = SIMD3(noise(0.5), noise(0.5), noise(0.5))
-                    if let (t0, t1) = tilt, t >= t0, t <= t1 { a.y += (t - t0) * 0.6; g.x += 40 }   // lid being moved
-                    for (ti, ai, gi) in impulses where t >= ti && t < ti + 0.012 {
-                        let k = sin((t - ti) / 0.012 * .pi); a += ai * k; g += gi * k
-                    }
-                    out.append(IMUSample(t: t, a: a, g: g)); t += 0.01
-                }
-                return out
+            attempt("B vp, no tap, mixer") { e in
+                try e.inputNode.setVoiceProcessingEnabled(true)
+                _ = e.mainMixerNode
             }
-            func run(_ name: String, _ s: [IMUSample], suppress: (Double) -> Bool = { _ in false }) -> [TapEvent] {
-                var d = TapDetector(); var q = TapSequencer(); var taps: [TapEvent] = []; var gs: [String] = []
-                for x in s {
-                    if let e = d.feed(x, suppressed: suppress(x.t)) { taps.append(e); q.tap(e) }
-                    if let g = q.poll(now: x.t) {
-                        switch g { case .single: gs.append("single"); case .double: gs.append("double"); case .triple(let f): gs.append(f ? "firm triple" : "triple") }
-                    }
-                }
-                print("tap:", name, "→", gs.isEmpty ? "nothing" : gs.joined(separator: ", "))
-                return taps
+            attempt("C vp, touch output first") { e in
+                _ = e.outputNode; _ = e.mainMixerNode
+                try e.inputNode.setVoiceProcessingEnabled(true)
+                e.inputNode.installTap(onBus: 0, bufferSize: 4096, format: nil) { _, _ in }
             }
-            let tap = SIMD3(0.0, 0.0, 0.15), tapG = SIMD3(20.0, 0.0, 0.0)
-            _ = run("quiet desk", stream(seconds: 3, impulses: []))
-            _ = run("one tap", stream(seconds: 3, impulses: [(1.5, tap, tapG)]))
-            _ = run("double tap (250 ms)", stream(seconds: 3, impulses: [(1.2, tap, tapG), (1.45, tap, tapG)]))
-            _ = run("firm triple knock", stream(seconds: 3, impulses: [(1.0, tap * 2.5, tapG), (1.25, tap * 2.5, tapG), (1.5, tap * 2.5, tapG)]))
-            _ = run("typing bumps (suppressed)", stream(seconds: 3, impulses: stride(from: 0.8, to: 2.4, by: 0.13).map { ($0, tap * 0.7, tapG) }),
-                    suppress: { _ in true })
-            _ = run("small typing vibration (not suppressed)", stream(seconds: 3, impulses: stride(from: 0.8, to: 2.4, by: 0.13).map { ($0, SIMD3(0, 0, 0.02), SIMD3(2, 0, 0)) }))
-            _ = run("lid being moved", stream(seconds: 3, impulses: [(1.5, tap, tapG)], tilt: (1.2, 1.9)))
-            // Zones: corners twist the chassis differently; training then classifying.
-            let corners: [String: (SIMD3<Double>, SIMD3<Double>)] = ["tl": (SIMD3(0.05, 0.02, 0.15), SIMD3(25, 12, 0)),
-                "tr": (SIMD3(-0.05, 0.02, 0.15), SIMD3(25, -12, 0)), "bl": (SIMD3(0.05, -0.03, 0.12), SIMD3(-10, 12, 5)),
-                "br": (SIMD3(-0.05, -0.03, 0.12), SIMD3(-10, -12, -5))]
-            var train: [String: [[Double]]] = [:], peaks: [Double] = []
-            for (z, (a, g)) in corners {
-                for k in 0..<5 {
-                    var d = TapDetector()
-                    for x in stream(seconds: 1, impulses: [(0.5, a * (0.9 + 0.05 * Double(k)), g * (0.9 + 0.05 * Double(k)))]) {
-                        if let e = d.feed(x, suppressed: false) { train[z, default: []].append(e.features); peaks.append(e.peak) }
-                    }
-                }
+            attempt("D vp, input→mono mixer tap") { e in
+                try e.inputNode.setVoiceProcessingEnabled(true)
+                let hw = e.inputNode.outputFormat(forBus: 0)
+                let m = AVAudioMixerNode(); e.attach(m)
+                let mono = AVAudioFormat(standardFormatWithSampleRate: hw.sampleRate, channels: 1)!
+                e.connect(e.inputNode, to: m, format: hw)
+                e.connect(m, to: e.mainMixerNode, format: mono)
+                m.outputVolume = 0
+                m.installTap(onBus: 0, bufferSize: 4096, format: mono) { _, _ in }
             }
-            if let model = ZoneModel.train(train, peaks: peaks) {
-                var right = 0, total = 0
-                for (z, (a, g)) in corners {
-                    var d = TapDetector()
-                    for x in stream(seconds: 1, impulses: [(0.5, a * 1.1, g * 1.1)]) {
-                        if let e = d.feed(x, suppressed: false) { total += 1; if model.classify(e.features) == z { right += 1 } }
-                    }
-                }
-                print("zones: \(right)/\(total) corners recognised; median training tap \(String(format: "%.3f", model.peakMedian)) g")
-            } else { print("zones: training failed", train.mapValues(\.count)) }
-            print("sensor available on this Mac:", MotionSensor.available)
+            attempt("E vp + player chain + tap") { e in
+                try e.inputNode.setVoiceProcessingEnabled(true)
+                let p = AVAudioPlayerNode(); e.attach(p)
+                e.connect(p, to: e.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2))
+                e.inputNode.installTap(onBus: 0, bufferSize: 4096, format: e.inputNode.outputFormat(forBus: 0)) { _, _ in }
+            }
+            attempt("F no vp (control)") { e in
+                e.inputNode.installTap(onBus: 0, bufferSize: 4096, format: e.inputNode.outputFormat(forBus: 0)) { _, _ in }
+                _ = e.mainMixerNode
+            }
+            // Push-to-talk records with AVAudioRecorder while the echo-cancelled engine is running.
+            AudioCore.echoCancelEnabled = CommandLine.arguments.contains("--aec-on")
+            AudioCore.shared.startMic { _ in }
+            RunLoop.main.run(until: Date().addingTimeInterval(1))
+            let rec = Recorder()
+            do {
+                try rec.start()
+                let pl = Process(); pl.executableURL = URL(fileURLWithPath: "/usr/bin/afplay")
+                pl.arguments = ["/System/Library/Sounds/Submarine.aiff"]; try? pl.run()
+                var level: CGFloat = 0
+                for _ in 0..<30 { RunLoop.main.run(until: Date().addingTimeInterval(0.1)); level = max(level, rec.meterLevel()) }
+                pl.terminate()
+                let u = rec.stop()
+                let size = (u.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? Int }) ?? 0
+                r += "PTT recorder alongside echo-cancelled mic: file \(size) bytes, level \(level), engine running \(AudioCore.shared.engine.isRunning), aec \(AudioCore.shared.echoCancelling)\n"
+            } catch { r += "PTT recorder FAILED: \(error)\n" }
+            AudioCore.shared.stopMic()
+            AudioCore.echoCancelEnabled = true
+            try? r.write(toFile: NSTemporaryDirectory() + "jarvis-aec-probe.txt", atomically: true, encoding: .utf8)
+            print(r)
             exit(0)
         }
-        if CommandLine.arguments.contains("--touch-check") {
-            let W = TouchDetector.W, H = TouchDetector.H
-            func mask(_ rects: [(Int, Int, Int, Int)]) -> [Bool] {      // x, y, w, h in grid cells
-                var m = [Bool](repeating: false, count: W * H)
-                for (x, y, w, h) in rects { for yy in y..<(y + h) { for xx in x..<(x + w) { m[yy * W + xx] = true } } }
-                return m
-            }
-            func show(_ name: String, _ r: TouchReading) {
-                print("touch:", name, "→", r.state, r.state == .none ? "" : String(format: "(%.0f, %.0f)", r.point.x, r.point.y))
-            }
-            show("nothing", TouchDetector.detect(mask([])))
-            show("finger above its reflection, 6-cell gap", TouchDetector.detect(mask([(70, 30, 8, 30), (70, 66, 8, 30)])))
-            show("finger touching (waist)", TouchDetector.detect(mask([(70, 30, 8, 30), (73, 60, 2, 3), (70, 63, 8, 30)])))
-            show("one wide blob, no waist (e.g. a palm)", TouchDetector.detect(mask([(50, 30, 40, 50)])))
-            show("two blobs side by side (two fingers, not a reflection)", TouchDetector.detect(mask([(40, 40, 8, 30), (100, 40, 8, 30)])))
-            show("speckle noise", TouchDetector.detect(mask([(5, 5, 2, 2), (100, 100, 3, 3), (150, 10, 2, 3)])))
-            // Homography: a known projective map, recovered from 4 points.
-            let truth = Homography(h: [10, 0.5, 100, 0.2, 9, 50, 0.0005, 0.0003, 1])
-            let src = [CGPoint(x: 20, y: 15), CGPoint(x: 140, y: 18), CGPoint(x: 135, y: 105), CGPoint(x: 25, y: 100)]
-            if let h = Homography.solve(from: src, to: src.map(truth.map)) {
-                let test = CGPoint(x: 80, y: 60)
-                let a = truth.map(test), b = h.map(test)
-                print("homography: error at centre", String(format: "%.3f px", hypot(a.x - b.x, a.y - b.y)))
-            } else { print("homography: failed") }
-            exit(0)
-        }
-        if CommandLine.arguments.contains("--gesture-check") {
-            // Synthetic hands (mirrored, normalised). Palm size ≈ 0.12.
-            func hand(at c: CGPoint, open: Bool, pinch: Bool = false) -> [String: CGPoint] {
-                var p: [String: CGPoint] = ["wrist": c, "middleMCP": CGPoint(x: c.x, y: c.y + 0.12),
-                                            "indexMCP": CGPoint(x: c.x - 0.03, y: c.y + 0.11)]
-                let xs: [(String, CGFloat)] = [("index", -0.035), ("middle", 0), ("ring", 0.03), ("little", 0.055)]
-                for (f, dx) in xs {
-                    p[f + "PIP"] = CGPoint(x: c.x + dx, y: c.y + 0.17)
-                    p[f + "Tip"] = CGPoint(x: c.x + dx, y: c.y + (open ? 0.26 : 0.12))   // curled tips sit near the palm
+        if let i = CommandLine.arguments.firstIndex(of: "--aec-check"), i + 1 < CommandLine.arguments.count {
+            // Plays a clip through Jarvis's voice chain and measures how much of it reaches the mic,
+            // with echo cancellation on and off. Usage: --aec-check <clip> [report path] [a "person in the room" clip].
+            let clip = URL(fileURLWithPath: CommandLine.arguments[i + 1])
+            let outPath = i + 2 < CommandLine.arguments.count ? CommandLine.arguments[i + 2] : NSTemporaryDirectory() + "jarvis-aec.txt"
+            var report = "output private (headphones): \(AudioCore.outputIsPrivate())\n"
+            func spin(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+            for aec in [true, false] {
+                AudioCore.echoCancelEnabled = aec
+                let lock = NSLock(); var sum: Double = 0; var n = 0
+                AudioCore.shared.startMic { buf in
+                    guard let ch = buf.floatChannelData?[0] else { return }
+                    var s: Double = 0
+                    for k in 0..<Int(buf.frameLength) { s += Double(ch[k] * ch[k]) }
+                    lock.lock(); sum += s; n += Int(buf.frameLength); lock.unlock()
                 }
-                p["thumbTip"] = pinch ? CGPoint(x: p["indexTip"]!.x + 0.01, y: p["indexTip"]!.y - 0.01) : CGPoint(x: c.x - 0.09, y: c.y + 0.07)
-                if pinch { p["indexTip"] = CGPoint(x: c.x - 0.035, y: c.y + 0.16) ; p["thumbTip"] = CGPoint(x: c.x - 0.03, y: c.y + 0.155) }
-                return p
+                spin(1.5)
+                func take() -> Double { lock.lock(); defer { sum = 0; n = 0; lock.unlock() }; return n > 0 ? 20 * log10(max(sqrt(sum / Double(n)), 1e-7)) : -200 }
+                _ = take(); spin(1.0)
+                let quiet = take()
+                var finished = false
+                _ = VoiceFX.shared.play(clip, level: { _ in }) { finished = true }
+                while !finished { spin(0.05) }
+                let during = take()
+                report += String(format: "echo cancelling %@ (engine says %@): room %.1f dBFS, while Jarvis speaks %.1f dBFS → leak %+.1f dB\n",
+                                 aec ? "ON " : "OFF", AudioCore.shared.echoCancelling ? "on" : "off", quiet, during, during - quiet)
+                AudioCore.shared.stopMic()
+                spin(0.5)
             }
-            func run(_ name: String, _ frames: [(Double, [String: CGPoint]?)]) {
-                var r = GestureRecognizer(); var got: [GestureEvent] = []
-                for (t, p) in frames { if let e = r.feed(p.map { HandFrame(t: t, p: $0) }) { got.append(e) } }
-                print("gesture:", name, "→", got.isEmpty ? "nothing" : got.map { "\($0)" }.joined(separator: ", "))
+            // Double-talk: a "person in the room" (afplay, outside the engine) while Jarvis speaks.
+            if i + 3 < CommandLine.arguments.count {
+                let human = CommandLine.arguments[i + 3]
+                AudioCore.echoCancelEnabled = true
+                let lock = NSLock(); var chans: [Double] = []; var n = 0
+                var rec: [Float] = []
+                AudioCore.shared.startMic { buf in
+                    let c = Int(buf.format.channelCount)
+                    guard let d = buf.floatChannelData else { return }
+                    lock.lock()
+                    if chans.count != c { chans = Array(repeating: 0, count: c) }
+                    for ch in 0..<c { for k in 0..<Int(buf.frameLength) { chans[ch] += Double(d[ch][k] * d[ch][k]) } }
+                    for k in 0..<Int(buf.frameLength) { rec.append(d[0][k]) }
+                    n += Int(buf.frameLength)
+                    lock.unlock()
+                }
+                func spin(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+                spin(1.5)
+                func take(_ label: String) {
+                    lock.lock(); defer { chans = chans.map { _ in 0 }; n = 0; lock.unlock() }
+                    let db = chans.map { n > 0 ? 20 * log10(max(sqrt($0 / Double(n)), 1e-7)) : -200 }
+                    report += label + ": " + db.map { String(format: "%.0f", $0) }.joined(separator: " ") + " dBFS per channel\n"
+                }
+                take("settle")
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/bin/afplay"); p.arguments = [human]
+                lock.lock(); rec.removeAll(); lock.unlock()
+                try? p.run(); p.waitUntilExit()
+                take("human alone (echo cancelling on)")
+                let p2 = Process(); p2.executableURL = URL(fileURLWithPath: "/usr/bin/afplay"); p2.arguments = [human]
+                var finished = false
+                _ = VoiceFX.shared.play(clip, level: { _ in }) { finished = true }
+                spin(0.6); try? p2.run()
+                while !finished || p2.isRunning { spin(0.05) }
+                take("human talking over Jarvis")
+                AudioCore.shared.stopMic()
+                // Save channel 0 (48 kHz float) for analysis.
+                lock.lock(); let samples = rec; lock.unlock()
+                if let f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+                   let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(samples.count)) {
+                    b.frameLength = AVAudioFrameCount(samples.count)
+                    for (k, v) in samples.enumerated() { b.floatChannelData![0][k] = v }
+                    if let file = try? AVAudioFile(forWriting: URL(fileURLWithPath: outPath + ".wav"), settings: f.settings) { try? file.write(from: b) }
+                }
             }
-            let c = CGPoint(x: 0.5, y: 0.45)
-            run("open palm held 1 s", stride(from: 0.0, through: 1.0, by: 0.066).map { ($0, hand(at: c, open: true)) })
-            run("open palm held 0.4 s", stride(from: 0.0, through: 0.4, by: 0.066).map { ($0, hand(at: c, open: true)) })
-            run("fist held 1 s", stride(from: 0.0, through: 1.0, by: 0.066).map { ($0, hand(at: c, open: false)) })
-            run("pinch", stride(from: 0.0, through: 0.5, by: 0.066).map { ($0, hand(at: c, open: true, pinch: $0 > 0.1)) })
-            run("swipe right", stride(from: 0.0, through: 0.6, by: 0.066).map { t in
-                (t, hand(at: CGPoint(x: 0.3 + (t > 0.2 ? (t - 0.2) * 1.0 : 0), y: 0.45), open: true)) })
-            run("swipe left", stride(from: 0.0, through: 0.6, by: 0.066).map { t in
-                (t, hand(at: CGPoint(x: 0.7 - (t > 0.2 ? (t - 0.2) * 1.0 : 0), y: 0.45), open: true)) })
-            run("typing hands low in frame", stride(from: 0.0, through: 1.0, by: 0.066).map { ($0, hand(at: CGPoint(x: 0.5, y: 0.12), open: true)) })
-            run("hand far away (small)", stride(from: 0.0, through: 1.0, by: 0.066).map { t in
-                var p = hand(at: c, open: true); for (k, v) in p { p[k] = CGPoint(x: c.x + (v.x - c.x) * 0.4, y: c.y + (v.y - c.y) * 0.4) }; return (t, p) })
-            run("palm drifting slowly (no hold)", stride(from: 0.0, through: 1.2, by: 0.066).map { t in (t, hand(at: CGPoint(x: 0.4 + t * 0.1, y: 0.45), open: true)) })
-            var pt = PresenceTracker(); var log: [String] = []
-            for i in 0..<40 { let t = Double(i) * 0.33
-                let face: Bool? = i < 10 ? true : i < 30 ? false : true
-                let r = pt.feed(t: t, face: face, recentInput: false)
-                if r.left { log.append("away@\(String(format: "%.1f", t))") }
-                if let b = r.back { log.append("back after \(String(format: "%.1f", b))s") } }
-            var pt2 = PresenceTracker(); var dark = false
-            for i in 0..<40 { if pt2.feed(t: Double(i) * 0.33, face: i < 5 ? true : nil, recentInput: false).left { dark = true } }
-            print("presence:", log.joined(separator: ", "), "| covered camera counted as away:", dark)
+            AudioCore.echoCancelEnabled = true
+            try? report.write(toFile: outPath, atomically: true, encoding: .utf8)
+            print(report)
             exit(0)
         }
         if CommandLine.arguments.contains("--warm-check") {
             let r = ClaudeRunner()
             let path = NSString(string: "~/.local/bin/claude").expandingTildeInPath
-            let cwd = NSString(string: "~/Projects/jarvis").expandingTildeInPath
+            let cwd = Config.projectDir
             let vs = (cwd as NSString).appendingPathComponent("voice-settings.json")
             let args = ["--model", "sonnet", "--settings", vs]
             func timed(_ label: String) {
@@ -644,9 +678,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print(label, String(format: "first token %.1fs, done %.1fs", first ?? -1, Date().timeIntervalSince(t0)), "→", o.text, o.failed ? "FAILED" : "")
             }
             timed("cold:")
-            r.prewarm(continueSession: false, claudePath: path, cwd: cwd, extraArgs: args, systemPrompt: "Be brief.")
-            Thread.sleep(forTimeInterval: 8)
-            timed("warm:")
+            func timedTurn(_ label: String, _ q: String) {
+                let t0 = Date(); var first: TimeInterval?
+                let o = r.run(prompt: q, firstTurn: false, claudePath: path, cwd: cwd, extraArgs: args, systemPrompt: "Be brief.") { _ in
+                    if first == nil { first = Date().timeIntervalSince(t0) } }
+                print(label, String(format: "first token %.1fs, done %.1fs", first ?? -1, Date().timeIntervalSince(t0)), "→", o.text,
+                      o.failed ? "FAILED" : "", o.cancelled ? "CANCELLED" : "")
+            }
+            timedTurn("same session #2:", "What word did you just reply with? One word.")
+            timedTurn("same session #3:", "Reply with the single word READY.")
+            // Cancel mid-turn, then make sure the session (or its replacement) still answers.
+            r.prepare()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) { r.cancel() }
+            timedTurn("cancelled:", "Count slowly from 1 to 200, one number per line.")
+            r.prepare()
+            timedTurn("after cancel:", "Reply with the single word BACK.")
+            r.discardWarm()
             exit(0)
         }
         if CommandLine.arguments.contains("--pointer-check") {
@@ -777,7 +824,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speaker.onLevel = { [weak self] level in self?.hud.setLevel(level) }
         hud.setPTTName(Config.pttKey.name.replacingOccurrences(of: " Option", with: "")
             .replacingOccurrences(of: " Command", with: ""))
-        speaker.onIdle = { [weak self] in self?.checkTurnComplete() }
+        speaker.onIdle = { [weak self] in self?.syncSpeaking(); self?.checkTurnComplete() }
+        speaker.onStart = { [weak self] in self?.syncSpeaking() }
+        speaker.onStopped = { [weak self] in self?.bargePending = false; self?.syncSpeaking() }
+        AudioCore.shared.onPlaybackInterrupted = { [weak self] in self?.speaker.stop() }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         buildMenu()
@@ -815,6 +865,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.flushSentences(force: false)
         }
         widgetParser.onWidgets = { [weak self] ws in self?.hud.addWidgets(ws) }
+        widgetParser.onStage = { [weak self] json in
+            guard let self else { return }
+            DispatchQueue.main.async { Stage.shared.present(json: json, spoken: self.speakThisTurn) }
+        }
+        Stage.shared.isBlocked = { [weak self] in (self?.meeting.active ?? false) || (self?.shareGuard.sharing ?? false) || (self?.screenLocked ?? false) }
+        Stage.shared.accent = { [weak self] in self?.hud.model.dayPhase.accent ?? Color(red: 0.42, green: 0.84, blue: 1.0) }
+        speaker.onSentence = { i in Stage.shared.spoke(sentence: i) }
         hud.onAsk = { [weak self] q in self?.ask(q) }
 
         fn.onStart = { [weak self] in self?.dictStart() }
@@ -829,9 +886,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // A full-screen share shows the menu bar: take Jarvis's icon out of it too.
             self.statusItem.isVisible = !on
             if on { self.focusHUD.close() }
-            if on { self.speaker.stop(); self.writingAssist.hidePill(); self.touch.stopNow(); self.touchOverlay.hide() }
-            self.touch.reconcile()
-            self.screenTouch.reconcile()
+            if on { self.speaker.stop(); self.writingAssist.hidePill() }
             self.updateListenerPause()
             self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
             jarvisLog(on ? "screen share detected: notch and menu icon hidden" : "screen share ended")
@@ -868,8 +923,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.shareGuard.browserCall = (st.app ?? "").contains("Browser")
             self.shareGuard.inMeeting = st.active
-            self.touch.reconcile()
-            self.screenTouch.reconcile()
             self.hud.setMeeting(st)
             self.meetingStatusItem.title = st.active
                 ? "Meeting: \(st.title ?? st.app ?? "call") · replies \(self.speakInMeetings ? "spoken" : "silent")"
@@ -887,8 +940,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         camera.onChange = { [weak self] on in
             guard let self else { return }
-            // "On" while our own gesture camera runs is us; "off" always passes so it can't stick.
-            if on && AmbientTouch.cameraActive { return }
             self.meetings.cameraChanged(on)
             if on { self.lowLightNudge() }
         }
@@ -904,19 +955,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
             guard let self else { return }
             self.screenLocked = false
-            self.touch.reconcile()
-            self.screenTouch.reconcile()
-            if LidTaps.enabled { self.lidTaps.start() }
             self.prewarmClaude(after: 3)
+            WhisperServer.shared.warmUp()   // the first question after a break shouldn't pay the model load
             if !self.morningBriefing() { self.greet(awayFor: away) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.nudges.check() }
         }
         lock.onLock = { [weak self] in
             self?.runner.discardWarm()      // nothing waiting while you're away
             self?.screenLocked = true
-            self?.touch.stopNow()
-            self?.screenTouch.stop()
-            self?.lidTaps.stop()             // no sensor reads while locked
             self?.focusHUD.close()           // or unlock brings the camera back for a HUD nobody asked for
             LockScreenSnapshot.write()
             // macOS doesn't let apps draw on the lock screen; the screen saver can run over it.
@@ -980,8 +1026,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         RadarStore.shared.showHint = { [weak self] h in self?.hud.showHint(h); self?.edgeGlow.pulse() }
         RadarStore.shared.start()
-        setUpTouch()
         prewarmClaude(after: 20)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { WhisperServer.shared.warmUp() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 35) { LiveCaptions.shared.prepare() }
+        LiveCaptions.shared.onText = { [weak self] text in
+            guard let self, case .recording = self.state, !text.isEmpty else { return }
+            self.hud.setHeard(text)
+        }
         let warmTimer = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
             guard let self, (self.runner.warmAge ?? 0) > 25 * 60 else { return }
             self.prewarmClaude(after: 0)   // keep memory and context fresh
@@ -997,6 +1048,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ⌥⌘J: Jarvis workspace. ⌥⌘H: hide every Jarvis surface now (and again to bring it back).
         HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.focusHUD.toggle() }
         HotKeys.shared.register(keyCode: kVK_ANSI_H, modifiers: cmdKey | optionKey) { [weak self] in self?.toggleHide() }
+        HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
+        CommandCenter.shared.hud = hud.model
+        CommandCenter.shared.ask = { [weak self] q in self?.ask(q) }
         meetingIntel.transcribe = { [weak self] url in
             // Meetings: Hinglish-aware server path; the English-only CLI fallback would invent text.
             defer { try? FileManager.default.removeItem(at: url) }
@@ -1397,6 +1451,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         let trusted = AXIsProcessTrustedWithOptions(opts)
         jarvisLog("launch: accessibility \(trusted ? "granted" : "MISSING (fn dictation and typing can't work)")")
+        // AXIsProcessTrusted can say yes while macOS still withholds key events (a stale grant after an
+        // ad-hoc rebuild). A key-event tap is the real test: if it can't be created, no key reaches us.
+        let mask = CGEventMask(1 << CGEventType.flagsChanged.rawValue)
+        let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
+                                    eventsOfInterest: mask, callback: { _, _, e, _ in Unmanaged.passUnretained(e) }, userInfo: nil)
+        if let tap { CFMachPortInvalidate(tap) }
+        jarvisLog("launch: key events \(tap != nil ? "reachable" : "BLOCKED") (input monitoring \(CGPreflightListenEventAccess() ? "granted" : "missing"))")
         guard !trusted else { return }
         DispatchQueue.main.async {
             self.stateItem.title = "Accessibility needed for dictation: Menu → Fix Accessibility…"
@@ -1525,8 +1586,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let text = WhisperServer.shared.transcribe(wav, prompt: Vocabulary.whisperPrompt()) {
             let clean = text.replacingOccurrences(of: #"\[(BLANK_AUDIO|blank_audio|Music|MUSIC)\]"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
+            let live = LiveCaptions.shared.finalText(wait: 0.25)
+            if !live.isEmpty { jarvisLog("stt compare · whisper: \"\(clean.prefix(120))\" · live: \"\(live.prefix(120))\"") }
             return clean
         }
+        // Whisper failed: the live captions are a decent second opinion.
+        let live = LiveCaptions.shared.finalText(wait: 1.0)
+        if !live.isEmpty { jarvisLog("stt: whisper failed, using live captions"); return live }
         guard let whisperPath else { return nil }
         var args = ["-m", Config.whisperModel, "-f", wav.path,
                     "--no-timestamps", "--no-prints"]
@@ -1552,6 +1618,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// if the local model escalates or fails), otherwise Claude.
     private func runTurn(_ raw: String, context: WorkContext = WorkContext()) {
         var text = raw
+        // "That's all, Jarvis" / "thanks, that's it": close the floor (attention mode off until next time).
+        if Briefing.clean(raw).range(of: #"^(ok(ay)?,? )?(that'?s (all|it)|that will be all|thanks?,? that'?s (all|it)|we'?re done|go to sleep|stop listening)( for now)?( jarvis)?$"#,
+                                     options: .regularExpression) != nil {
+            DispatchQueue.main.async { self.endAttention() }
+            deliver("Right. I'll be here.", ok: true, kind: .brief)
+            return
+        }
+        // Locked: anyone near the Mac can hear. Only harmless, instant answers (time, date, maths, small talk).
+        if screenLocked {
+            if let quick = QuickAnswer.answer(text) { jarvisLog("route: locked · quick answer"); deliver(quick, ok: true, kind: .brief); return }
+            if let reply = Briefing.smallTalk(text) { deliver(reply, ok: true, kind: .brief); return }
+            jarvisLog("route: locked · declined")
+            deliver("Unlock and I'll tell you.", ok: true, kind: .brief)
+            return
+        }
         if let offer = pendingOffer {
             pendingOffer = nil
             if Date() < offer.until,
@@ -1560,6 +1641,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 jarvisLog("route: accepted offer → \(offer.command)")
                 text = offer.command
             }
+        }
+        // 0. "Put that in Numbers", "make it a deck", "save that as a note": the last Stage scene → a real document.
+        if Stage.shared.lastSpec != nil,
+           let g = Briefing.clean(text).range(of: #"^(put|save|turn|make|export|send) (that|this|it)( (in|into|to|as) (a |an )?| (a |an )?)(numbers|notes?|pages|keynote|deck|sheet|spreadsheet|doc(ument)?|presentation)( sheet| doc| file)?$"#, options: .regularExpression) {
+            let said = String(Briefing.clean(text)[g])
+            let app = said.contains("number") || said.contains("sheet") ? "numbers"
+                : said.contains("note") ? "notes" : (said.contains("keynote") || said.contains("deck") || said.contains("presentation")) ? "keynote" : "pages"
+            jarvisLog("route: stage → \(app)")
+            hud.setActivity(NotchActivity(symbol: "square.and.arrow.down", text: "Making it"))
+            deliver(Stage.shared.export(to: app), ok: true, kind: .action)
+            return
+        }
+        // "Open your room" / "command center".
+        if Briefing.clean(text).range(of: #"^(open|show) (your|the) (room|command cent(er|re)|control room)$|^command cent(er|re)$"#, options: .regularExpression) != nil {
+            DispatchQueue.main.async { self.openCommandCenter() }
+            deliver("Here's my room.", ok: true, kind: .brief); return
+        }
+        // "Show the stage" / "hide the stage".
+        if Briefing.clean(text).range(of: #"^(show|open|bring back) (the |your )?(stage|hologram)$"#, options: .regularExpression) != nil,
+           Stage.shared.lastSpec != nil {
+            DispatchQueue.main.async { Stage.shared.show() }
+            deliver("Here.", ok: true, kind: .brief); return
+        }
+        if Briefing.clean(text).range(of: #"^(hide|close) (the |your )?(stage|hologram)$"#, options: .regularExpression) != nil {
+            DispatchQueue.main.async { Stage.shared.hide() }
+            deliver("Done.", ok: true, kind: .brief); return
         }
         // 1. A plain system command: do it now, no model involved.
         if let act = FastActions.parse(text) {
@@ -1706,6 +1813,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.sentenceBuffer = ""
             self.spokenChars = 0
             self.widgetParser.reset()
+            self.speaker.resetTranscript()
             self.hud.model.answeredOnDevice = true
             self.hud.model.actionDone = nil
         }
@@ -1756,9 +1864,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.sentenceBuffer = ""
             self.spokenChars = 0
             self.widgetParser.reset()
+            self.speaker.resetTranscript()
         }
         let args = claudeTurnArgs
-        let prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot()
+        var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot()
+        if let cut = DispatchQueue.main.sync(execute: { () -> String? in let n = self.interruptNote; self.interruptNote = nil; return n }) {
+            prefix += "\n[The user talked over you and cut you off while you were saying: \"\(cut)\". "
+                + "Don't repeat that. Respond to what they say now; if it's a correction, adjust.]\n"
+        }
         let t0 = Date()
         let warmStart = runner.warmAge != nil
         var firstText: TimeInterval?
@@ -1872,6 +1985,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 i = next
             }
+            // The very first words of an answer: start at the first clause (a comma after 6+ words)
+            // instead of waiting for the whole sentence. Saves ~0.5 s before Jarvis starts talking.
+            if cut == nil, spokenChars == 0, let comma = sentenceBuffer.firstIndex(of: ","),
+               sentenceBuffer[..<comma].split(separator: " ").count >= 6,
+               sentenceBuffer.index(after: comma) < sentenceBuffer.endIndex,
+               sentenceBuffer[sentenceBuffer.index(after: comma)].isWhitespace {
+                cut = sentenceBuffer.index(after: comma)
+            }
             if let c = cut {
                 chunk = String(sentenceBuffer[..<c])
                 sentenceBuffer = String(sentenceBuffer[c...])
@@ -1893,10 +2014,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .thinking, .speaking:
                 let spoke = self.spokenChars > 0 && self.speakThisTurn
                 self.state = .idle
+                Stage.shared.answerFinished()
                 // A spoken answer leaves the floor open for ~8 s: just keep talking.
                 if spoke, Listener.enabled, !self.listener.paused, !self.meeting.active, !self.shareGuard.sharing {
-                    self.listener.follow()
-                    self.hud.followUp(true)
+                    self.openFloor()
                 }
             default: break
             }
@@ -1915,158 +2036,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetilyItem.state = MeetilyRecorder.enabled ? .on : .off
     }
 
-    // MARK: Ambient touch (camera gestures + presence)
-
-    private func setUpTouch() {
-        touch.allowed = { [weak self] in
-            guard let self else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.screenLocked && !ScreenTouch.enabled
-        }
-        screenTouch.allowed = { [weak self] in
-            guard let self else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.screenLocked
-        }
-        screenTouch.reconcile()
-        focusHUD.onVisibility = { [weak self] open in self?.touch.want("hud", open) }
-        hud.floating.onCount = { [weak self] n in self?.touch.want("cards", n > 0) }
-        touchSubs.append(hud.model.$hint.map { $0 != nil }.removeDuplicates().sink { [weak self] on in
-            self?.touch.want("hint", on)
-        })
-        touch.onFeedback = { [weak self] fb in self?.touchOverlay.show(fb) }
-        touch.onGesture = { [weak self] ev in self?.handleGesture(ev) }
-        touch.onAway = { [weak self] in
-            guard let self else { return }
-            jarvisLog("presence: away")
-            self.hud.floating.setHidden(true)
-            self.edgeGlow.setSuppressed(true)
-        }
-        touch.onReturn = { [weak self] away in
-            guard let self else { return }
-            jarvisLog("presence: back after \(Int(away)) s")
-            self.hud.floating.setHidden(self.shareGuard.sharing)
-            self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
-            if away > 90, !self.meeting.active, !self.shareGuard.sharing {
-                let n = RadarStore.shared.newCount
-                let next = AgendaNow.today().next
-                let tf = DateFormatter(); tf.dateFormat = "HH:mm"
-                let line = [n > 0 ? "\(n) new on your radar" : nil,
-                            next.map { "\($0.title) at \(tf.string(from: $0.start))" }].compactMap { $0 }.joined(separator: " · ")
-                self.hud.showMoment(NotchMoment(symbol: "hand.wave.fill", title: "Welcome back",
-                                                line: line.isEmpty ? nil : line), seconds: 6)
-            }
-        }
-        touch.start()
-        setUpLidTaps()
-    }
-
-    // MARK: Lid taps (motion sensor)
-
-    private func setUpLidTaps() {
-        lidTaps.allowed = { [weak self] in
-            guard let self else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.screenLocked
-        }
-        lidTaps.onSummon = { [weak self] in self?.handleGesture(.summon) }
-        lidTaps.onZone = { [weak self] zone in
-            guard let self else { return }
-            switch zone {
-            case "tl": self.focusHUD.toggle()
-            case "tr": self.handleGesture(.dismiss)
-            case "bl": DispatchQueue.global().async { _ = FastActions.run(FastAction(args: ["media", "playpause"], phrase: "")) }
-            case "br": DispatchQueue.global().async { _ = FastActions.run(FastAction(args: ["media", "next"], phrase: "")) }
-            default: break
-            }
-        }
-        lidTaps.onPrivacy = { [weak self] in self?.togglePrivacy() }
-        lidTaps.start()
-    }
-
-    /// Triple firm knock: mic input to zero and every Jarvis surface hidden; knock again to restore.
-    private func togglePrivacy() {
-        func osa(_ src: String) -> String? {
-            var err: NSDictionary?
-            return NSAppleScript(source: src)?.executeAndReturnError(&err).stringValue
-        }
-        if let saved = privacyMode {
-            _ = osa("set volume input volume \(saved.inputVolume)")
-            if !saved.wasHidden, shareGuard.manualHide { toggleHide() }
-            privacyMode = nil
-            hud.showMoment(NotchMoment(symbol: "mic.fill", title: "Privacy off", line: "Mic is back."), seconds: 3)
-        } else {
-            let vol = Int(osa("input volume of (get volume settings)") ?? "") ?? 70
-            privacyMode = (vol, shareGuard.manualHide)
-            _ = osa("set volume input volume 0")
-            speaker.stop()
-            if !shareGuard.manualHide { toggleHide() }
-            jarvisLog("privacy: mic muted, Jarvis hidden")
-        }
-    }
-
     @objc private func toggleJev() {
         Jev.enabled.toggle()
         jevItem.state = Jev.enabled ? .on : .off
-    }
-
-    @objc private func toggleLidTaps() {
-        LidTaps.enabled.toggle()
-        lidTapsItem.state = LidTaps.enabled ? .on : .off
-        LidTaps.enabled ? lidTaps.start() : lidTaps.stop()
-    }
-
-    @objc private func trainLidTaps() {
-        if !LidTaps.enabled { toggleLidTaps() }
-        focusHUD.close()                    // the trainer must be on top and taps must not summon
-        lidTrainer.begin(lidTaps)
-    }
-
-    private func handleGesture(_ ev: GestureEvent) {
-        let hintShowing = hud.model.hint != nil
-        switch ev {
-        case .summon:
-            if case .idle = state {
-                if Listener.enabled, !listener.paused { handleListener(.wake) } else { focusHUD.open() }
-            }
-        case .pinch:
-            if hintShowing { hud.acceptHint() }
-            else if focusHUD.isOpen, let it = RadarStore.shared.lane(
-                RadarStore.shared.selectedLane.isEmpty ? (RadarStore.lanes.first { !RadarStore.shared.lane($0.key).isEmpty }?.key ?? "market")
-                                                       : RadarStore.shared.selectedLane).first { ask(it.deepDive) }
-            else { hud.floating.pinNewest() }
-        case .swipe(let dir):
-            if focusHUD.isOpen { RadarStore.shared.shiftLane(dir) }
-            else if hintShowing { hud.dismissHint() }
-            else { hud.floating.closeNewest() }
-        case .dismiss:
-            if hintShowing { hud.dismissHint() }
-            else if focusHUD.isOpen { focusHUD.close() }
-            else { hud.floating.closeNewest() }
-        }
-    }
-
-    @objc private func toggleScreenTouch() {
-        ScreenTouch.enabled.toggle()
-        screenTouchItem.state = ScreenTouch.enabled ? .on : .off
-        touch.stopNow()          // the camera now looks at the screen, not at you
-        touch.reconcile()
-        screenTouch.reconcile()
-        if ScreenTouch.enabled && ScreenTouch.calibration == nil { calibrator.begin(engine: screenTouch) }
-    }
-
-    @objc private func calibrateScreenTouch() {
-        if !ScreenTouch.enabled { toggleScreenTouch(); if ScreenTouch.calibration == nil { return } }
-        calibrator.begin(engine: screenTouch)
-    }
-
-    @objc private func toggleGestures() {
-        AmbientTouch.gesturesEnabled.toggle()
-        gesturesItem.state = AmbientTouch.gesturesEnabled ? .on : .off
-        touch.reconcile()
-    }
-
-    @objc private func togglePresence() {
-        AmbientTouch.presenceEnabled.toggle()
-        presenceItem.state = AmbientTouch.presenceEnabled ? .on : .off
-        touch.refreshPresence()
     }
 
     @objc private func toggleWriting() {
@@ -2110,19 +2082,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func previewGlow() { LockScreenSnapshot.write(); GlowSaver.start() }
 
+    @objc private func chooseSensitivity(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let v = JarvisHUD.Sensitivity(rawValue: raw) else { return }
+        JarvisHUD.sensitivity = v
+        sender.menu?.items.forEach { $0.state = ($0.representedObject as? String) == raw ? .on : .off }
+    }
+
     @objc private func toggleWake() {
         Listener.enabled.toggle()
         wakeItem.state = Listener.enabled ? .on : .off
         if Listener.enabled { listener.start() } else { listener.stop() }
     }
 
+    // Talk-over and attention state
+    private var bargePending = false
+    private var interruptNote: String?           // what Jarvis was saying when you cut in (for Claude)
+    private var lastAnswerEnd = Date.distantPast
+    private var attendingUntil = Date.distantPast
+    private var attentionEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "attentionMode") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "attentionMode") }
+    }
+    private let enrolment = VoiceEnrolment()
+
     private func handleListener(_ ev: Listener.Event) {
+        if enrolment.active, enrolment.handle(ev) { return }
         switch ev {
-        case .wake:
-            jarvisLog("hands-free: wake word")
+        case .wake(let score, let voice):
+            jarvisLog(String(format: "hands-free: wake word (%.2f, voice %@)", score, voice < 0 ? "pending" : String(format: "%.2f", voice)))
+            interruptNote = nil
             // Interrupt whatever Jarvis is doing, like a tap of the key.
             if runnerActive { runner.cancel(); LocalBrain.shared.cancel(); runnerActive = false }
             speaker.stop()
+            bargePending = false
             hud.followUp(false)
             handsFree = true
             NeuralVoice.shared.warmUp()
@@ -2131,38 +2123,225 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             captureContext()
             hud.beginTurn(heard: "")
             state = .recording   // the notch chimes and shows "Listening"
+        case .rejected(let voice):
+            jarvisLog(String(format: "hands-free: ignored \"Hey Jarvis\" in a voice that isn't yours (%.2f)", voice))
         case .level(let l):
             if case .recording = state { hud.setLevel(l) }
-        case .utterance(let wav):
-            hud.followUp(false)
-            if case .recording = state {} else {   // a follow-up: we weren't showing "listening" yet
-                captureContext()
-                hud.beginTurn(heard: "")
-            }
-            handsFree = true
-            state = .transcribing
-            runner.prepare()
-            workQueue.async { [self] in
-                guard let text = transcribe(wav), !text.isEmpty else {
-                    DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
-                    return
-                }
-                DispatchQueue.main.async { self.lastHeard = text; self.render() }
-                hud.beginTurn(heard: text)
-                let ctx = DispatchQueue.main.sync { () -> WorkContext in
-                    self.speakThisTurn = !self.shareGuard.sharing && (!self.meeting.active || self.speakInMeetings)
-                    self.hud.model.speakSilently = !self.speakThisTurn
-                    return self.turnContext
-                }
-                state = .thinking
-                runTurn(text, context: ctx)
-            }
+        case .onset:
+            // Someone started talking over Jarvis: drop the voice at once (it can't be Jarvis's own
+            // voice when echo-cancelled or on headphones). Who it is gets decided in a moment.
+            guard speaker.isActive, AudioCore.shared.echoSafe else { return }
+            bargePending = true
+            speaker.duck()
+        case .offset:
+            if bargePending { bargePending = false; speaker.unduck() }
+        case .barge(let voice, let verdict):
+            decideBarge(verdict, voice, final: false)
+        case .voice(let voice, let verdict):
+            guard bargePending else { return }
+            decideBarge(verdict, voice, final: true)
+        case .utterance(let wav, let voice, let source, let verdict):
+            handleUtterance(wav, voice: voice, source: source, verdict: verdict)
         case .nothing:
             hud.followUp(false)
             if case .recording = state { state = .idle }
+        case .enrolled, .enrollFailed, .voiceprint:
+            break
         case .error(let msg):
             jarvisLog("listener: \(msg)")
         }
+    }
+
+    /// Talk-over: stop for you, keep going for anyone else.
+    private func decideBarge(_ verdict: Listener.Verdict, _ voice: Double, final: Bool) {
+        switch verdict {
+        case .you:
+            interruptByVoice(voice)
+        case .none where AudioCore.shared.echoSafe:   // no voiceprint yet: echo-free speech is trusted
+            interruptByVoice(voice)
+        case .unsure where !final:
+            bargePending = true                        // stay ducked; the worker sends a verdict at ~1 s
+            if AudioCore.shared.echoSafe { speaker.duck() }
+        default:
+            jarvisLog(String(format: "hands-free: talk-over ignored (%@, %.2f)", verdict.rawValue, voice))
+            bargePending = false
+            listener.drop()
+            speaker.unduck()
+        }
+    }
+
+    /// Jarvis "has the floor" from the moment a turn starts working until its last word: the ears
+    /// watch for talk-over (not attention-mode speech), so Jarvis never answers its own voice.
+    private func syncSpeaking() {
+        let busy: Bool = { switch state { case .thinking, .speaking: return true; default: return speaker.isActive } }()
+        listener.setSpeaking(busy)
+    }
+
+    private func interruptByVoice(_ voice: Double) {
+        bargePending = false
+        bargeAccepted = true
+        jarvisLog(String(format: "hands-free: you talked over Jarvis (voice %.2f): stopping to listen", voice))
+        let said = speaker.spokenSoFar.joined(separator: " ")
+        interruptNote = said.isEmpty ? nil : String(said.suffix(400))
+        if runnerActive { runner.cancel(); LocalBrain.shared.cancel(); runnerActive = false }
+        speaker.stop()
+        hud.followUp(false)
+        handsFree = true
+        captureContext()
+        hud.beginTurn(heard: "")
+        state = .recording
+    }
+
+    private var bargeAccepted = false
+
+    private func handleUtterance(_ wav: URL, voice: Double, source: String, verdict: Listener.Verdict) {
+        if voice >= 0 { VoiceStatus.shared.lastMatch = voice; VoiceStatus.shared.lastVerdict = verdict.rawValue; VoiceStatus.shared.lastHeardAt = Date() }
+        jarvisLog(String(format: "hands-free: utterance (%@, %@, voice %.2f, jarvis %@)", source, verdict.rawValue, voice,
+                         speaker.isActive ? "speaking" : runnerActive ? "working" : "idle"))
+        // A talk-over counts only if it was accepted when it started (otherwise it's Jarvis hearing itself
+        // or someone else, captured before the "drop" arrived).
+        if source == "barge", !bargeAccepted {
+            if bargePending { bargePending = false; speaker.unduck() }
+            try? FileManager.default.removeItem(at: wav); return
+        }
+        if source == "barge" { bargeAccepted = false }
+        // While Jarvis is still talking, only speech that's certainly you counts.
+        if speaker.isActive || runnerActive, source != "wake", source != "barge", verdict != .you {
+            jarvisLog("hands-free: ignored speech while Jarvis was talking (\(verdict.rawValue))")
+            try? FileManager.default.removeItem(at: wav); return
+        }
+        if screenLocked, Listener.hasVoiceprint, verdict != .you {
+            jarvisLog("hands-free: locked, and not clearly your voice (\(verdict.rawValue)): ignored")
+            try? FileManager.default.removeItem(at: wav); return
+        }
+        hud.followUp(false)
+        if verdict == .other {
+            jarvisLog(String(format: "hands-free: ignored speech in another voice (%@, %.2f)", source, voice))
+            try? FileManager.default.removeItem(at: wav)
+            if case .recording = state { state = .idle }
+            if source == "wake" {
+                hud.showHint(NotchHint(key: "voice-mismatch-\(Int(Date().timeIntervalSince1970 / 600))", symbol: "person.wave.2",
+                                       text: "That didn't sound like you. Say it again, or retrain your voice in the menu.", ask: ""))
+            }
+            return
+        }
+        let recent = Date().timeIntervalSince(lastAnswerEnd) < 12
+        // Attention mode, long after the last answer: only speech that's clearly meant for Jarvis.
+        let needsAddressCheck = source == "attend" && !recent
+        if source == "attend", verdict == .unsure, !recent {
+            jarvisLog("hands-free: attention speech too unsure to be you, ignored")
+            try? FileManager.default.removeItem(at: wav)
+            return
+        }
+        let wasRecording: Bool = { if case .recording = state { return true }; return false }()
+        if !needsAddressCheck, !wasRecording {   // a follow-up: we weren't showing "listening" yet
+            captureContext()
+            hud.beginTurn(heard: "")
+        }
+        if source != "barge" { interruptNote = nil }
+        handsFree = true
+        if !needsAddressCheck { state = .transcribing }
+        runner.prepare()
+        let lastQ = lastHeard, lastA = lastReply
+        workQueue.async { [self] in
+            guard let text = transcribe(wav), !text.isEmpty else {
+                DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
+                return
+            }
+            if needsAddressCheck {
+                let app = DispatchQueue.main.sync { self.turnContext.app }
+                let p = Attention.addressedToJarvis(text, lastQuestion: lastQ, lastAnswer: lastA, app: app)
+                jarvisLog(String(format: "attention: \"%@\" → addressed %@", String(text.prefix(60)), p.map { String(format: "%.2f", $0) } ?? "no verdict"))
+                guard (p ?? (Attention.mentionsJarvis(text) ? 1 : 0)) >= 0.6 else { return }
+                DispatchQueue.main.sync {
+                    // A new turn while the last one is still running: you've moved on.
+                    if self.runnerActive { self.runner.cancel(); LocalBrain.shared.cancel(); self.runnerActive = false }
+                    self.speaker.stop()
+                    self.captureContext()
+                    self.hud.beginTurn(heard: "")
+                    self.state = .transcribing
+                }
+                self.runner.prepare()
+            }
+            DispatchQueue.main.async { self.lastHeard = text; self.render() }
+            hud.beginTurn(heard: text)
+            let ctx = DispatchQueue.main.sync { () -> WorkContext in
+                self.speakThisTurn = !self.shareGuard.sharing && (!self.meeting.active || self.speakInMeetings)
+                self.hud.model.speakSilently = !self.speakThisTurn
+                return self.turnContext
+            }
+            state = .thinking
+            runTurn(text, context: ctx)
+        }
+    }
+
+    /// After a spoken answer the floor stays open: attention mode (minutes, your voice only) or the
+    /// v1 8-second follow-up window.
+    private func openFloor() {
+        lastAnswerEnd = Date()
+        if attentionEnabled {
+            let secs = Listener.attentionSeconds
+            listener.attend(secs)
+            attendingUntil = Date().addingTimeInterval(secs)
+            hud.model.attending = true
+            VoiceStatus.shared.attending = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.hud.followUp(false) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + secs + 0.5) { [weak self] in
+                guard let self, Date() >= self.attendingUntil else { return }
+                self.hud.model.attending = false
+                VoiceStatus.shared.attending = false
+            }
+        } else {
+            listener.follow()
+        }
+        hud.followUp(true)
+    }
+
+    /// "That's all, Jarvis": leave attention mode now.
+    private func endAttention() {
+        attendingUntil = .distantPast
+        listener.attend(0)
+        hud.model.attending = false
+        VoiceStatus.shared.attending = false
+        hud.followUp(false)
+    }
+
+    @objc private func toggleAttention() {
+        attentionEnabled.toggle()
+        attentionItem.state = attentionEnabled ? .on : .off
+        if !attentionEnabled { endAttention() }
+    }
+
+    @objc private func toggleEchoCancel() {
+        AudioCore.echoCancelEnabled.toggle()
+        echoItem.state = AudioCore.echoCancelEnabled ? .on : .off
+        AudioCore.shared.refresh()
+    }
+
+    @objc private func openCommandCenter() {
+        VoiceStatus.shared.refresh(listening: Listener.enabled && !listener.paused)
+        VoiceStatus.shared.attending = Date() < attendingUntil
+        CommandCenter.shared.toggle()
+    }
+
+    @objc private func trainVoice() {
+        guard Listener.enabled, !listener.paused else {
+            hud.showMoment(NotchMoment(symbol: "waveform", title: "Turn on \"Hey Jarvis\" first",
+                                       line: "Voice training uses the same listener. It's paused in calls, shares and dictation."), seconds: 6)
+            return
+        }
+        endAttention()
+        speaker.stop()
+        enrolment.start(listener: listener, hud: hud) { [weak self] ok in
+            guard let self else { return }
+            if ok { self.speaker.enqueue("Got it. I'll know your voice from now on.") }
+        }
+    }
+
+    @objc private func forgetVoice() {
+        listener.enroll("reset")
+        hud.showMoment(NotchMoment(symbol: "person.crop.circle.badge.xmark", title: "Voiceprint deleted",
+                                   line: "Jarvis no longer checks who's talking. Train it again any time."), seconds: 6)
     }
 
     // MARK: UI
@@ -2199,24 +2378,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         wakeItem.state = Listener.enabled ? .on : .off
         menu.addItem(wakeItem)
+        let sens = NSMenuItem(title: "Notch Sensitivity", action: nil, keyEquivalent: "")
+        let sensMenu = NSMenu()
+        for v in JarvisHUD.Sensitivity.allCases {
+            let it = NSMenuItem(title: v.label, action: #selector(chooseSensitivity(_:)), keyEquivalent: "")
+            it.target = self; it.representedObject = v.rawValue
+            it.state = JarvisHUD.sensitivity == v ? .on : .off
+            sensMenu.addItem(it)
+        }
+        sens.submenu = sensMenu
+        menu.addItem(sens)
+        attentionItem.state = attentionEnabled ? .on : .off
+        menu.addItem(attentionItem)
+        echoItem.state = AudioCore.echoCancelEnabled ? .on : .off
+        menu.addItem(echoItem)
+        menu.addItem(withTitle: "Command Center (⌥⌘K)", action: #selector(openCommandCenter), keyEquivalent: "")
+        menu.addItem(withTitle: Listener.hasVoiceprint ? "Retrain My Voice…" : "Train My Voice…", action: #selector(trainVoice), keyEquivalent: "")
+        if Listener.hasVoiceprint { menu.addItem(withTitle: "Forget My Voice", action: #selector(forgetVoice), keyEquivalent: "") }
         glowItem.state = EdgeGlow.enabled ? .on : .off
         menu.addItem(glowItem)
         writingItem.state = WritingAssist.enabled ? .on : .off
         menu.addItem(writingItem)
-        gesturesItem.state = AmbientTouch.gesturesEnabled ? .on : .off
-        menu.addItem(gesturesItem)
-        presenceItem.state = AmbientTouch.presenceEnabled ? .on : .off
-        menu.addItem(presenceItem)
-        screenTouchItem.state = ScreenTouch.enabled ? .on : .off
-        menu.addItem(screenTouchItem)
-        menu.addItem(withTitle: "Calibrate Screen Touch…", action: #selector(calibrateScreenTouch), keyEquivalent: "")
-        lidTapsItem.state = LidTaps.enabled ? .on : .off
-        menu.addItem(lidTapsItem)
         jevItem.target = self
         jevItem.state = Jev.enabled ? .on : .off
         jevItem.toolTip = "Meeting transcript lines, insights and dictation clean-ups are checked by TypeSafe's Jev model before you see them."
         menu.addItem(jevItem)
-        menu.addItem(withTitle: "Train Lid Taps…", action: #selector(trainLidTaps), keyEquivalent: "")
         briefingItem.state = morningBriefingEnabled ? .on : .off
         menu.addItem(briefingItem)
         intelItem.state = MeetingIntel.enabled ? .on : .off
@@ -2235,8 +2421,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Preview Jarvis Glow", action: #selector(previewGlow), keyEquivalent: "")
         menu.addItem(withTitle: "Fix Accessibility…", action: #selector(fixAccessibility), keyEquivalent: "")
         menu.addItem(withTitle: "Preferences…", action: #selector(showPreferences), keyEquivalent: ",")
+        if Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "vision") != nil {
+            menu.addItem(withTitle: "Jarvis Vision…", action: #selector(openVision), keyEquivalent: "")
+        }
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit ClaudeVoice", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit Jarvis", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) {
             item.target = self
         }
@@ -2244,8 +2433,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func render() {
+        if LiveCaptions.shared.active { if case .recording = state {} else { LiveCaptions.shared.end() } }
+        syncSpeaking()
         switch state {
         case .recording: hud.show(.recording); edgeGlow.set(.listening)
+            if !LiveCaptions.shared.active { LiveCaptions.shared.begin() }
         case .transcribing: hud.show(.transcribing); edgeGlow.set(.thinking)
         case .thinking: hud.show(.thinking); edgeGlow.set(.thinking)
         case .speaking: hud.show(.speaking); edgeGlow.set(.speaking)
@@ -2341,6 +2533,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func showPreferences() {
         prefs.show()
+    }
+
+    /// The "Jarvis for Work" concept page, bundled by packaging/build.sh into Resources/vision.
+    @objc private func openVision() {
+        guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "vision") else { return }
+        NSWorkspace.shared.open(url)
     }
 
     @objc private func chooseProject() {

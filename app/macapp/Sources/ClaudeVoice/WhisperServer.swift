@@ -1,8 +1,8 @@
 // WhisperServer — accurate speech-to-text that stays loaded.
 // whisper.cpp's `whisper-server` with large-v3-turbo (quantized): much better with accents,
 // names and noise than the small "base" model, and because the model stays in memory a short
-// dictation transcribes in about a second. Starts when you begin speaking; unloads after
-// 45 idle minutes. If it isn't available, the app falls back to whisper-cli + base.
+// dictation transcribes in about a second. Loaded at launch and unlock and kept through the
+// working day (the first question after a break used to pay a reload); unloads after 4 idle hours. If it isn't available, the app falls back to whisper-cli + base.
 
 import Foundation
 
@@ -59,7 +59,7 @@ final class WhisperServer {
     private func touch() {
         DispatchQueue.main.async {
             self.idle?.invalidate()
-            self.idle = Timer.scheduledTimer(withTimeInterval: 2700, repeats: false) { [weak self] _ in self?.stop() }
+            self.idle = Timer.scheduledTimer(withTimeInterval: 4 * 3600, repeats: false) { [weak self] _ in self?.stop() }
         }
     }
 

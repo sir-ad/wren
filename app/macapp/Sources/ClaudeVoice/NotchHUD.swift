@@ -99,6 +99,7 @@ final class NotchModel: ObservableObject {
     @Published var meeting = MeetingState()
     @Published var answeredOnDevice = false
     @Published var followUp = false               // listening for a follow-up without the key
+    @Published var attending = false              // attention mode: your voice counts without "Hey Jarvis"
     @Published var liveItems: [LiveItem] = []     // Jarvis timers and reminders
     @Published var music: NowPlaying?
     @Published var musicPeek = false
@@ -135,6 +136,10 @@ final class NotchModel: ObservableObject {
 
     var pttName = "Right ⌥"
     var notchWidth: CGFloat = 0 // 0 = no physical notch
+    /// No hardware notch to hide behind (e.g. a scaled 16:10 mode or an external display): rest as a small
+    /// always-there pill instead of nothing, so Jarvis can be seen and reached.
+    @Published var noNotch = false
+    @Published var nextUp: String?     // "18:30 Standup", for the resting pill
     var barHeight: CGFloat = 32
 
     @Published var pinned = false           // clicked open: stays until clicked again / Esc
@@ -160,6 +165,7 @@ final class NotchModel: ObservableObject {
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil
             || (imminentCard != nil && !meeting.active) || liveStrip != nil
+            || (noNotch && !meeting.active)
     }
 }
 
@@ -387,7 +393,7 @@ final class JarvisHUD {
                 RunLoop.main.add(t, forMode: .common)
                 self.meetingTimer = t
             }
-            if st.active, !self.model.sharing { self.ensureOnScreen() }
+            if st.active || self.model.visible, !self.model.sharing { self.ensureOnScreen() }
             // No automatic peek: during a call Jarvis only appears when you reach for it.
             if started { self.model.peeking = false }
         }
@@ -418,8 +424,54 @@ final class JarvisHUD {
         }
     }
 
+    /// The hardware notch plus 40 pt either side (a 200 pt minimum on notchless screens), the full bar height.
     private func wakeZone(_ f: CGRect) -> CGRect {
-        CGRect(x: f.midX - 100, y: f.maxY - max(model.barHeight, 24), width: 200, height: max(model.barHeight, 24))
+        let w = max(200, model.notchWidth + 80)
+        return CGRect(x: f.midX - w / 2, y: f.maxY - max(model.barHeight, 24), width: w, height: max(model.barHeight, 24))
+    }
+
+    /// The hardware notch itself (where nothing else lives).
+    private func notchCore(_ f: CGRect) -> CGRect {
+        let w = max(200, model.notchWidth)
+        return CGRect(x: f.midX - w / 2, y: f.maxY - max(model.barHeight, 24), width: w, height: max(model.barHeight, 24))
+    }
+
+    // Hover intent ---------------------------------------------------------------
+    // A fixed dwell felt wrong both ways: a quick flick up to the notch waited, a slow pass along
+    // the menu bar opened it. The pointer's recent motion now decides how long to wait.
+
+    enum Sensitivity: String, CaseIterable { case calm, normal, eager
+        var label: String { rawValue.capitalized }
+        /// (dwell before an invisible notch appears, dwell once it's visible)
+        var dwell: (hidden: TimeInterval, shown: TimeInterval) {
+            switch self { case .calm: return (0.32, 0.12); case .normal: return (0.18, 0.08); case .eager: return (0.09, 0.05) }
+        }
+    }
+    static var sensitivity: Sensitivity {
+        get { Sensitivity(rawValue: UserDefaults.standard.string(forKey: "notchSensitivity") ?? "") ?? .normal }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "notchSensitivity") }
+    }
+    private var trail: [(t: TimeInterval, p: CGPoint)] = []
+
+    /// Pointer velocity (pt/s) over the last ~250 ms (spans one slow-poll sample, so a fling is caught).
+    private func velocity() -> CGVector {
+        guard let last = trail.last, let first = trail.first(where: { last.t - $0.t <= 0.25 }), last.t - first.t > 0.02 else { return .zero }
+        let dt = last.t - first.t
+        return CGVector(dx: (last.p.x - first.p.x) / dt, dy: (last.p.y - first.p.y) / dt)
+    }
+
+    /// How long to wait before opening, from the motion that brought the pointer here. nil = don't open
+    /// (skimming sideways along the menu bar).
+    /// The 40 pt margins beside the notch are menu-extra territory: there only a fling opens Jarvis.
+    private func intentDwell(at m: CGPoint, frame f: CGRect) -> TimeInterval? {
+        let d = Self.sensitivity.dwell
+        let base = model.visible ? d.shown : d.hidden
+        let v = velocity()
+        if abs(v.dx) > 900 && abs(v.dx) > 2 * abs(v.dy) { return nil }       // passing by
+        if v.dy > 600 { return min(base, 0.04) }                              // flung up into the notch: open now
+        if !model.visible, !notchCore(f).contains(m) { return nil }           // resting beside it, on a menu extra
+        if hypot(v.dx, v.dy) < 60 { return base * 0.8 }                       // arrived and settled
+        return base
     }
 
     private func stopPolling() {
@@ -456,7 +508,7 @@ final class JarvisHUD {
 
     private func placeCatcher() {
         guard let c = catcher, let panel else { return }
-        c.setFrame(wakeZone(panel.frame), display: false)
+        c.setFrame(notchCore(panel.frame), display: false)   // only the dead hardware notch: menu extras stay clickable
     }
 
     /// Clicking anywhere else closes a pinned notch or a moment (like other notch apps).
@@ -477,7 +529,7 @@ final class JarvisHUD {
         guard fast != fastPoll || pollTimer == nil else { return }
         fastPoll = fast
         pollTimer?.invalidate()
-        let interval = fast ? 0.05 : 0.2
+        let interval = fast ? 0.025 : 0.2   // 40 Hz near the notch: enough samples to read intent
         let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.pollPointer() }
         t.tolerance = interval * 0.2
         RunLoop.main.add(t, forMode: .common)
@@ -561,6 +613,13 @@ final class JarvisHUD {
         p.orderOut(nil) // starts invisible; ensureOnScreen() brings it back
         setUpCatcher()
         watchOutsideClicks()
+        if model.visible { ensureOnScreen() }
+        let refresh = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
+            guard let self, self.model.noNotch else { return }
+            self.refreshDaylight()
+        }
+        refresh.tolerance = 15
+        RunLoop.main.add(refresh, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self, self.model.musicPeek else { return }
@@ -580,6 +639,8 @@ final class JarvisHUD {
         } else {
             model.notchWidth = 0
         }
+        model.noNotch = model.notchWidth == 0
+        if model.visible { ensureOnScreen() }
         panel.setFrame(NSRect(x: s.frame.midX - windowSize.width / 2,
                               y: s.frame.maxY - windowSize.height,
                               width: windowSize.width, height: windowSize.height),
@@ -626,10 +687,13 @@ final class JarvisHUD {
         let interactive = inside && model.visible
         if panel.ignoresMouseEvents == interactive { panel.ignoresMouseEvents = !interactive }
 
+        trail.append((ProcessInfo.processInfo.systemUptime, m))
+        if trail.count > 8 { trail.removeFirst(trail.count - 8) }
         if inside {
             if hoverSince == nil { hoverSince = Date() }
-            let dwell = model.visible ? 0.12 : 0.35 // deliberate dwell before an invisible notch appears
-            if !model.hovering, let s = hoverSince, Date().timeIntervalSince(s) > dwell {
+            let dwell = intentDwell(at: m, frame: f)
+            if dwell == nil, !model.hovering { hoverSince = Date() }   // skimming: restart the clock
+            if !model.hovering, let dwell, let s = hoverSince, Date().timeIntervalSince(s) > dwell {
                 ensureOnScreen()
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 withAnimation(Motion.open) { model.hovering = true }
@@ -720,6 +784,10 @@ final class JarvisHUD {
         let drafts = model.cards.filter { $0.draft != nil }.count
         if drafts > 0 { parts.append("\(drafts) draft\(drafts == 1 ? "" : "s") waiting") }
         model.daySummary = parts.joined(separator: " · ")
+        let now = Date(), tf = DateFormatter(); tf.dateFormat = "HH:mm"
+        let up = AgendaNow.meetings(now: now).filter { $0.end > now }.min { $0.start < $1.start }
+        let line = up.map { $0.start <= now ? "Now · \($0.title)" : "\(tf.string(from: $0.start)) \($0.title)" }
+        if model.nextUp != line { model.nextUp = line }
         let p = Daylight.shared.phase()
         if model.dayPhase != p { withAnimation(.easeInOut(duration: 1.2)) { model.dayPhase = p } }
     }
@@ -1079,7 +1147,7 @@ struct Island: View {
         guard model.phase == .rest, !model.isOpen else { return nil }
         if let c = model.imminentCard { return c.title }
         let urgent = model.cards.first { $0.kind == "meeting" || $0.kind == "alert" }
-        return (urgent ?? model.cards.first)?.title
+        return (urgent ?? model.cards.first)?.title ?? (model.noNotch ? model.nextUp : nil)
     }
 
     var body: some View {
@@ -1161,7 +1229,9 @@ struct Island: View {
 
     @ViewBuilder private var leftLabel: some View {
         switch model.phase {
-        case .listening: label("Listening")
+        case .listening:
+            // Live captions: the last few words as you say them.
+            label(model.heard.isEmpty ? "Listening" : model.heard.split(separator: " ").suffix(4).joined(separator: " "))
         case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55))
         case .thinking: jarvisLabel("Working")
         case .speaking: jarvisLabel("Jarvis")
@@ -1229,6 +1299,10 @@ struct Island: View {
             InCallDot()
         case .rest:
             HStack(spacing: 6) {
+            if model.attending {
+                Circle().fill(coral.opacity(0.85)).frame(width: 5, height: 5)
+                    .help("Listening for your voice (say \"that's all\" to stop)")
+            }
             RadarDot()
             if !model.cards.isEmpty {
                 Text("\(model.cards.count)")
@@ -1258,6 +1332,7 @@ struct Island: View {
                 : model.answeredOnDevice ? "Answered on-device · private" : (model.speakSilently ? "Answered on screen" : "Answered")
             return (.done, heard ?? "Done", how)
         case .attention: return (.attention, "Needs you", nil)
+        case .listening where heard != nil: return (.listening, heard!, "Listening")
         default:
             if let m = model.moment { return (model.dayPhase == .night ? .sleep : .idle, m.title, m.line) }
             if model.meeting.active {

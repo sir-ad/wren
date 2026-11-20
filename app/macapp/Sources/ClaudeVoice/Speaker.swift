@@ -13,10 +13,18 @@ import AppKit
 final class Speaker: NSObject {
     var onLevel: ((CGFloat) -> Void)?
     var onIdle: (() -> Void)?   // queue fully drained
+    var onStart: (() -> Void)?  // audio started coming out (the ears switch on talk-over detection)
+    var onStopped: (() -> Void)? // stop() cut it off
+    var onSentence: ((Int) -> Void)? // the nth spoken chunk of this answer started (the Stage follows along)
+    /// What's being said right now (so an interruption can tell Claude where it was cut off).
+    private(set) var currentText = ""
+    private var readyText = ""
+    private(set) var spokenSoFar: [String] = []
 
     private let synth = AVSpeechSynthesizer()
     private let neural = NeuralVoice.shared
     private var queue: [String] = []
+    private var clauseEnds: Set<String> = []   // queued chunks that end mid-sentence (a short breath, not a pause)
     private var rendering = false
     private var readyURL: URL?
     private var playing = false
@@ -41,6 +49,7 @@ final class Speaker: NSObject {
         guard (try? FileManager.default.copyItem(at: url, to: tmp)) != nil else { return }
         Ducker.shared.duck()
         readyURL = tmp
+        readyText = ""
         pump()
     }
 
@@ -48,14 +57,24 @@ final class Speaker: NSObject {
         Ducker.shared.duck()
         let spoken = SpeechText.prepare(text)
         guard !spoken.isEmpty else { return }
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(",") { clauseEnds.insert(spoken) }
         queue.append(spoken)
         pump()
     }
 
+    func duck() { fx.duck() }
+    func unduck() { fx.unduck() }
+
+    /// A new answer starts: forget what the last one said.
+    func resetTranscript() { spokenSoFar = []; currentText = "" }
+
     func stop() {
+        let wasActive = isActive
+        defer { if wasActive { onStopped?() } }
         generation += 1
         Ducker.shared.restore()
         queue.removeAll()
+        clauseEnds.removeAll()
         rendering = false
         synth.stopSpeaking(at: .immediate)
         meterTimer?.invalidate()
@@ -73,11 +92,14 @@ final class Speaker: NSObject {
     private func pump() {
         if !playing, let url = readyURL {
             readyURL = nil
+            currentText = readyText
+            if !readyText.isEmpty { spokenSoFar.append(readyText); onSentence?(spokenSoFar.count - 1) }
             play(url)
         }
         guard !rendering, readyURL == nil, !queue.isEmpty else { return }
         rendering = true
         let text = queue.removeFirst()
+        let breath = clauseEnds.remove(text) != nil ? 0.06 : SpeechText.pause(after: text)
         let gen = generation
         let done: (URL?) -> Void = { [weak self] url in
             DispatchQueue.main.async {
@@ -87,27 +109,27 @@ final class Speaker: NSObject {
                     return
                 }
                 self.rendering = false
-                if let url { self.readyURL = url } // render failed ⇒ skip sentence
+                if let url { self.readyURL = url; self.readyText = text } // render failed ⇒ skip sentence
                 self.pump()
                 if !self.isActive { self.onIdle?() }
             }
         }
         if Config.voiceId.isEmpty || Config.voiceId.hasPrefix("kokoro:"), neural.isAvailable {
-            neural.render(text, voice: NeuralVoice.voiceName, pause: SpeechText.pause(after: text)) { [weak self] url in
+            neural.render(text, voice: NeuralVoice.voiceName, pause: breath) { [weak self] url in
                 if let url { done(url); return }
-                DispatchQueue.main.async { self?.renderSystem(text, completion: done) } // fall back
+                DispatchQueue.main.async { self?.renderSystem(text, pause: breath, completion: done) } // fall back
             }
         } else {
-            renderSystem(text, completion: done)
+            renderSystem(text, pause: breath, completion: done)
         }
     }
 
     /// System voice: the chosen one, else the best-quality English voice installed.
-    private func renderSystem(_ text: String, completion: @escaping (URL?) -> Void) {
+    private func renderSystem(_ text: String, pause: TimeInterval, completion: @escaping (URL?) -> Void) {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = Self.systemVoice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.96
-        utterance.postUtteranceDelay = SpeechText.pause(after: text)
+        utterance.postUtteranceDelay = pause
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("claudevoice-tts-\(UUID().uuidString).caf")
         var file: AVAudioFile?
@@ -147,8 +169,10 @@ final class Speaker: NSObject {
     }
 
     private func play(_ url: URL) {
+        let wasPlaying = playing
         playingURL = url
         playing = true
+        if !wasPlaying { onStart?() }
         let ok = fx.play(url, level: { [weak self] l in self?.onLevel?(l) }) { [weak self] in
             guard let self else { return }
             self.playing = false
@@ -172,9 +196,10 @@ final class Speaker: NSObject {
 /// Plays speech through a small chain: high-pass (clears boom), a presence lift around
 /// 3 kHz (crisp, close), a touch of small-room reverb (space without echo). Metering comes
 /// from the real output. The engine pauses as soon as speech stops, so it costs nothing idle.
-final class VoiceFX {
+final class VoiceFX: AudioCoreClient {
     static let shared = VoiceFX()
-    private let engine = AVAudioEngine()
+    /// The engine lives in AudioCore (shared with the mic, so echo cancellation knows what Jarvis says).
+    private var engine: AVAudioEngine { AudioCore.shared.engine }
     private let node = AVAudioPlayerNode()
     private let eq = AVAudioUnitEQ(numberOfBands: 4)
     private let comp = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
@@ -186,6 +211,9 @@ final class VoiceFX {
     private var chainReady = false
     private var generation = 0
     private var levelSink: ((CGFloat) -> Void)?
+    private var pendingDone: (() -> Void)?
+    private(set) var isPlaying = false
+    private var duckTimer: Timer?
 
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "voiceFX") as? Bool ?? true }
@@ -211,11 +239,29 @@ final class VoiceFX {
         AudioUnitSetParameter(au, kDynamicsProcessorParam_AttackTime, kAudioUnitScope_Global, 0, 0.004, 0)
         AudioUnitSetParameter(au, kDynamicsProcessorParam_ReleaseTime, kAudioUnitScope_Global, 0, 0.12, 0)
         AudioUnitSetParameter(au, kDynamicsProcessorParam_OverallGain, kAudioUnitScope_Global, 0, 4, 0)
-        engine.attach(node); engine.attach(converter); engine.attach(eq); engine.attach(comp); engine.attach(reverb)
+        AudioCore.shared.register(self)
+    }
+
+    // AudioCoreClient: follow the engine across rebuilds (mic on/off, headphones in/out).
+    func attach(to e: AVAudioEngine) {
+        [node, converter, eq, comp, reverb].forEach { e.attach($0) }
+        chainReady = false
+        format = nil
+    }
+
+    func detach(from e: AVAudioEngine) {
+        if format != nil { node.removeTap(onBus: 0) }
+        generation += 1
+        node.stop()
+        [node, converter, eq, comp, reverb].forEach { if $0.engine === e { e.detach($0) } }
+        chainReady = false
+        format = nil
+        if isPlaying { isPlaying = false; levelSink?(0) }
     }
 
     private func connect(_ f: AVAudioFormat) {
         if format != nil { node.removeTap(onBus: 0) }
+        let wasRunning = engine.isRunning
         engine.stop()
         if !chainReady, let std = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2) {
             engine.connect(converter, to: eq, format: std)
@@ -236,6 +282,7 @@ final class VoiceFX {
             DispatchQueue.main.async { self?.levelSink?(level) }
         }
         format = f
+        if wasRunning || AudioCore.shared.micOn { try? engine.start() }   // the mic shares this engine
     }
 
     /// Returns false if the file can't be played (caller skips the sentence).
@@ -251,9 +298,11 @@ final class VoiceFX {
         }
         generation += 1
         let gen = generation
+        isPlaying = true
         node.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }
+                self.isPlaying = false
                 done()
             }
         }
@@ -264,14 +313,35 @@ final class VoiceFX {
     func stop() {
         generation += 1
         node.stop()
+        isPlaying = false
+        unduck(fast: true)
         levelSink?(0)
     }
 
     func idle() {
         levelSink?(0)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            guard let self, !self.node.isPlaying else { return }
+            guard let self, !self.node.isPlaying, !AudioCore.shared.micOn else { return }  // never pause the mic
             self.engine.pause()
+        }
+    }
+
+    // Ducking: you started talking over Jarvis — drop the voice at once, bring it back gently.
+
+    func duck(to target: Float = 0.22) { ramp(to: target, over: 0.06) }
+    func unduck(fast: Bool = false) { ramp(to: 1, over: fast ? 0 : 0.35) }
+    var ducked: Bool { node.volume < 0.99 }
+
+    private func ramp(to target: Float, over seconds: Double) {
+        duckTimer?.invalidate()
+        guard seconds > 0 else { node.volume = target; return }
+        let start = node.volume, steps = max(1, Int(seconds / 0.015))
+        var i = 0
+        duckTimer = Timer.scheduledTimer(withTimeInterval: 0.015, repeats: true) { [weak self] t in
+            guard let self else { t.invalidate(); return }
+            i += 1
+            self.node.volume = start + (target - start) * Float(i) / Float(steps)
+            if i >= steps { t.invalidate() }
         }
     }
 }

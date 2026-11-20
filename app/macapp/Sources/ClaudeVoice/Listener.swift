@@ -1,15 +1,47 @@
-// Listener — hands-free Jarvis: "Hey Jarvis", follow-ups without a key, and
-// interrupting it by name. Talks to the `jarvis-listen` worker (openWakeWord +
-// Silero VAD) over stdin/stdout. The worker releases the microphone whenever it's
-// paused: in calls, during screen shares, while dictating, or when switched off.
+// Listener — hands-free Jarvis. Talks to the `jarvis-listen` worker (openWakeWord, Silero VAD,
+// smart-turn, WeSpeaker voiceprint) over stdin/stdout.
+//   • "Hey Jarvis", checked against your voice
+//   • attention mode: after a conversation, just keep talking (your voice only)
+//   • talk-over: start speaking while Jarvis talks and it ducks, then stops if it's you
+//   • enrolment: "Train my voice" builds the voiceprint and a wake-word verifier
+// The mic lives in AudioCore (echo-cancelled through the speakers) and is released whenever the
+// listener is paused: in calls, during screen shares, while dictating, or when switched off.
 
 import AVFoundation
 import Foundation
 
 final class Listener {
-    enum Event { case wake, level(CGFloat), utterance(URL), nothing, error(String) }
+    /// you | other | unsure (voiceprint, can't tell yet) | none (no voiceprint)
+    enum Verdict: String { case you, other, unsure, none }
+    enum Event {
+        case wake(score: Double, voice: Double)
+        case rejected(voice: Double)
+        case level(CGFloat)
+        case utterance(URL, voice: Double, source: String, verdict: Verdict)
+        case onset, offset
+        case barge(voice: Double, verdict: Verdict)
+        case voice(Double, Verdict)
+        case enrolled(kind: String, count: Int)
+        case enrollFailed(String)
+        case voiceprint(clips: Int, accept: Double, verifier: Bool)
+        case nothing
+        case error(String)
+    }
+
+    static var hasVoiceprint: Bool {
+        FileManager.default.fileExists(atPath: voiceDir + "/voiceprint.json")
+    }
+    static let voiceDir = NSString(string: "~/Library/Application Support/ClaudeVoice/voice").expandingTildeInPath
+
+    /// Attention mode: after a spoken answer, keep listening (your voice only) for this long.
+    static var attentionSeconds: Double {
+        get { UserDefaults.standard.object(forKey: "attentionSeconds") as? Double ?? 180 }
+        set { UserDefaults.standard.set(newValue, forKey: "attentionSeconds") }
+    }
 
     var onEvent: (Event) -> Void = { _ in }
+    /// Push-to-talk recording from the same echo-cancelled 16 kHz stream (audio thread).
+    static var tapSink: (([Int16]) -> Void)?
     private var process: Process?
     private var input: FileHandle?
     private var buffer = Data()
@@ -61,29 +93,23 @@ final class Listener {
         jarvisLog("listener: listening for \"Hey Jarvis\"")
     }
 
-    // Microphone (in-app, so it uses ClaudeVoice's own permission) ------------------
+    // Microphone (in-app, so it uses ClaudeVoice's own permission; shared with the voice) --------
 
-    private let engine = AVAudioEngine()
-    private var converter: AVAudioConverter?
     private var pending = [Int16]()
-    private let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     private let writeQueue = DispatchQueue(label: "jarvis.listener.write")
+    private var micStarted = false
 
     private func startMic() {
-        guard !engine.isRunning else { return }
-        let input = engine.inputNode
-        let hw = input.outputFormat(forBus: 0)
-        guard hw.sampleRate > 0 else { jarvisLog("listener: no input device"); return }
-        input.removeTap(onBus: 0)
-        input.installTap(onBus: 0, bufferSize: 4096, format: hw) { [weak self] buf, _ in self?.convert(buf) }
-        do { try engine.start(); jarvisLog("listener: mic started (\(hw.sampleRate) Hz, \(hw.channelCount) ch)") }
-        catch { jarvisLog("listener: mic failed (\(error.localizedDescription))") }
+        guard !micStarted else { return }
+        micStarted = true
+        AudioCore.shared.startMic { [weak self] buf in self?.convert(buf) }
     }
 
     private func stopMic() {
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
-        pending.removeAll()
+        guard micStarted else { return }
+        micStarted = false
+        AudioCore.shared.stopMic()
+        writeQueue.async { self.pending.removeAll() }
     }
 
     private var sentFrames = 0
@@ -112,6 +138,8 @@ final class Listener {
             pos += step
         }
         phase = pos - Double(n)
+        LiveCaptions.shared.feed(samples)      // no-op unless you're mid-sentence
+        Self.tapSink?(samples)
         writeQueue.async {
             self.pending += samples
             while self.pending.count >= 1280 {
@@ -141,12 +169,30 @@ final class Listener {
         guard p != paused else { return }
         jarvisLog("listener: \(p ? "paused" : "resumed")")
         paused = p
-        if p { stopMic() } else { startMic() }   // paused = the mic is really released
+        if p { stopMic(); speakingSent = false } else { startMic() }   // paused = the mic is really released
         send(p ? "pause" : "resume")
     }
 
     /// Open the follow-up window (speech counts without the wake word for ~8 s).
     func follow() { if !paused { send("follow") } }
+
+    /// Attention mode: speech in your voice counts without the wake word for `seconds` (0 ends it).
+    func attend(_ seconds: Double) { if !paused { send("attend \(Int(seconds))") } }
+
+    /// Jarvis is talking: watch for you talking over it. Only when that can't be Jarvis's own voice
+    /// leaking back (echo-cancelled or headphones), or when a voiceprint can tell you apart.
+    private var speakingSent = false
+    func setSpeaking(_ on: Bool) {
+        let want = on && !paused && (AudioCore.shared.echoSafe || Self.hasVoiceprint)
+        guard want != speakingSent else { return }
+        speakingSent = want
+        send("speaking \(want ? 1 : 0)")
+    }
+
+    /// Decline a talk-over the worker is capturing.
+    func drop() { send("drop") }
+
+    func enroll(_ what: String) { send("enroll \(what)") }
 
     private func send(_ cmd: String) {
         writeQueue.async {
@@ -161,16 +207,27 @@ final class Listener {
         while let nl = buffer.firstIndex(of: 0x0A) {
             let line = String(decoding: buffer.prefix(upTo: nl), as: UTF8.self)
             buffer.removeSubrange(...nl)
-            let parts = line.split(separator: " ", maxSplits: 1).map(String.init)
+            let parts = line.split(separator: " ").map(String.init)
             guard let kind = parts.first else { continue }
-            let arg = parts.count > 1 ? parts[1] : ""
+            func d(_ i: Int) -> Double { parts.count > i ? Double(parts[i]) ?? -1 : -1 }
+            func v(_ i: Int) -> Verdict { parts.count > i ? Verdict(rawValue: parts[i]) ?? .none : .none }
+            let rest = parts.dropFirst().joined(separator: " ")
             let ev: Event?
             switch kind {
-            case "wake": ev = .wake
-            case "level": ev = .level(CGFloat(Double(arg) ?? 0))
-            case "utterance": ev = .utterance(URL(fileURLWithPath: arg))
+            case "wake": ev = .wake(score: d(1), voice: d(2))
+            case "rejected": ev = .rejected(voice: d(1))
+            case "level": ev = .level(CGFloat(max(0, d(1))))
+            case "utterance" where parts.count > 1:
+                ev = .utterance(URL(fileURLWithPath: parts[1]), voice: d(2), source: parts.count > 3 ? parts[3] : "wake", verdict: v(4))
+            case "onset": ev = .onset
+            case "offset": ev = .offset
+            case "barge": ev = .barge(voice: d(1), verdict: v(2))
+            case "voice": ev = .voice(d(1), v(2))
+            case "enrolled": ev = .enrolled(kind: parts.count > 1 ? parts[1] : "", count: Int(d(2)))
+            case "enroll-failed": ev = .enrollFailed(rest)
+            case "voiceprint": ev = .voiceprint(clips: Int(d(1)), accept: d(2), verifier: d(3) == 1)
             case "nothing": ev = .nothing
-            case "error": ev = .error(arg)
+            case "error": ev = .error(rest)
             default: ev = nil
             }
             if let ev { DispatchQueue.main.async { self.onEvent(ev) } }

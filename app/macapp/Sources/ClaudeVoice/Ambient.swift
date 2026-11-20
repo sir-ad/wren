@@ -280,7 +280,8 @@ enum LockScreenSnapshot {
         var obj: [String: Any] = ["generated": ISO8601DateFormatter().string(from: Date()),
                                   "quote": q.text, "remaining": day.remaining]
         if let a = q.author { obj["author"] = a }
-        if let n = day.next { obj["next"] = tf.string(from: n.start) }
+        if let n = day.next { obj["next"] = tf.string(from: n.start); obj["nextStart"] = ISO8601DateFormatter().string(from: n.start) }
+        obj["listening"] = Listener.enabled
         if let c = Daylight.shared.coordinate { obj["lat"] = c.lat; obj["lon"] = c.lon }
         if let data = try? JSONSerialization.data(withJSONObject: obj) {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)

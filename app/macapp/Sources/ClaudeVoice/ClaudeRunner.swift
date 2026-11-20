@@ -1,9 +1,15 @@
-// ClaudeRunner — cancellable, streaming `claude -p` invocation.
+// ClaudeRunner — one long-lived, streaming Claude Code session.
 //
-// Uses --output-format stream-json --include-partial-messages so assistant
-// text arrives as deltas while Claude works; the app speaks sentences as
-// they complete instead of waiting for the full reply. cancel() terminates
-// the CLI process mid-turn (tap the hotkey while it's thinking).
+// v1 started a new `claude -p` per question (pre-warmed, but each still paid connector start-up,
+// a cold prompt cache and a ~3 s shutdown). v2 keeps ONE process with --input-format stream-json
+// open across questions: each question is a user message on stdin, each `result` line ends that
+// turn, and the process stays up for the next. The conversation, the prompt cache and the MCP
+// connections all stay hot.
+//
+// Cancel sends the SDK's interrupt control request; if the turn hasn't ended 1.5 s later the
+// process is killed and the next turn starts a fresh one with --continue (nothing is lost).
+// The session is replaced after 2 h, 60 turns, a model/args change or "new conversation".
+// If a session can't start, a turn falls back to a one-shot `claude -p` like v1.
 
 import Foundation
 
@@ -14,11 +20,36 @@ final class ClaudeRunner {
         let failed: Bool
     }
 
-    private var process: Process?
-    private var cancelledFlag = false
-    private let lock = NSLock()
+    private final class Session {
+        let p: Process
+        let input: FileHandle
+        let out: Pipe
+        let signature: String
+        let born = Date()
+        var turns = 0
+        var sink: ((Data) -> Void)?
+        let sinkLock = NSLock()
+        init(p: Process, input: FileHandle, out: Pipe, signature: String) {
+            self.p = p; self.input = input; self.out = out; self.signature = signature
+        }
+        var alive: Bool { p.isRunning }
+        func write(_ obj: [String: Any]) -> Bool {
+            guard var d = try? JSONSerialization.data(withJSONObject: obj) else { return false }
+            d.append(0x0A)
+            do { try input.write(contentsOf: d); return true } catch { return false }
+        }
+    }
 
-    var isRunning: Bool { process?.isRunning == true }
+    private var session: Session?
+    private var oneShot: Process?             // fallback path only
+    private var cancelledFlag = false
+    private var turnActive = false
+    private var turnId = 0
+    private let lock = NSLock()
+    static let maxAge: TimeInterval = 2 * 3600
+    static let maxTurns = 60
+
+    var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return turnActive }
 
     /// Call before run() for a new turn (a cancel tap after this still counts).
     func prepare() {
@@ -27,54 +58,29 @@ final class ClaudeRunner {
 
     func cancel() {
         lock.lock()
-        defer { lock.unlock() }
         cancelledFlag = true
-        process?.terminate()
-    }
-
-    // MARK: Pre-started process
-    //
-    // Starting the CLI and connecting its connectors takes ~3 s. Right after a turn (and at
-    // launch/unlock) we start the NEXT turn's process with --input-format stream-json; it waits on
-    // stdin, so the next question only pays for the model itself. Replaced after 30 min.
-
-    private struct Warm { let p: Process; let out: Pipe; let err: Pipe; let input: Pipe; let cont: Bool; let born: Date }
-    private var warm: Warm?
-
-    func prewarm(continueSession: Bool, claudePath: String, cwd: String, extraArgs: [String], systemPrompt: String) {
-        discardWarm()
-        var args = ["-p", "--input-format", "stream-json",
-                    "--append-system-prompt", systemPrompt,
-                    "--output-format", "stream-json", "--include-partial-messages", "--verbose"]
-        if continueSession { args.insert("--continue", at: 0) }
-        args.append(contentsOf: extraArgs)
-        let p = makeProcess(claudePath: claudePath, cwd: cwd, args: args)
-        let out = Pipe(), err = Pipe(), input = Pipe()
-        p.standardOutput = out; p.standardError = err; p.standardInput = input
-        err.fileHandleForReading.readabilityHandler = { _ = $0.availableData }
-        do { try p.run() } catch { return }
-        lock.lock(); warm = Warm(p: p, out: out, err: err, input: input, cont: continueSession, born: Date()); lock.unlock()
-    }
-
-    func discardWarm() {
-        lock.lock(); let w = warm; warm = nil; lock.unlock()
-        if let w, w.p.isRunning { w.p.terminate() }
-    }
-
-    var warmAge: TimeInterval? {
-        lock.lock(); defer { lock.unlock() }
-        return warm.map { Date().timeIntervalSince($0.born) }
-    }
-
-    private func takeWarm(continueSession: Bool) -> Warm? {
-        lock.lock(); defer { lock.unlock() }
-        guard let w = warm else { return nil }
-        warm = nil
-        guard w.p.isRunning, w.cont == continueSession, Date().timeIntervalSince(w.born) < 1800 else {
-            if w.p.isRunning { w.p.terminate() }
-            return nil
+        let s = session, one = oneShot, active = turnActive, id = turnId
+        lock.unlock()
+        one?.terminate()
+        guard active, let s else { return }
+        _ = s.write(["type": "control_request", "request_id": "jarvis-\(UUID().uuidString.prefix(8))",
+                     "request": ["subtype": "interrupt"]])
+        // Interrupt not honoured quickly: kill it; the next turn resumes with --continue.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stillThisTurn = self.turnActive && self.turnId == id && self.session === s
+            self.lock.unlock()
+            if stillThisTurn, s.alive { jarvisLog("claude: interrupt ignored, restarting session"); s.p.terminate() }
         }
-        return w
+    }
+
+    // MARK: Session lifecycle
+
+    private func signature(_ extraArgs: [String], _ systemPrompt: String) -> String {
+        // The system prompt carries recent-memory lines that change every turn; the live session
+        // already has that conversation, so only the stable part decides whether to restart.
+        extraArgs.joined(separator: "\u{1}") + "\u{2}" + String(systemPrompt.prefix(4000))
     }
 
     private func makeProcess(claudePath: String, cwd: String, args: [String]) -> Process {
@@ -90,136 +96,222 @@ final class ClaudeRunner {
         return p
     }
 
-    /// Blocking — call on a background queue. `onDelta` fires on that queue
-    /// with raw streamed text chunks of the assistant's reply.
+    /// Returns a live session, starting one if needed. Called off the main thread.
+    private func ensureSession(continueSession: Bool, claudePath: String, cwd: String,
+                               extraArgs: [String], systemPrompt: String) -> Session? {
+        let sig = signature(extraArgs, systemPrompt)
+        lock.lock()
+        if let s = session, s.alive, s.signature == sig, s.turns < Self.maxTurns,
+           Date().timeIntervalSince(s.born) < Self.maxAge {
+            lock.unlock(); return s
+        }
+        let old = session
+        session = nil
+        lock.unlock()
+        if let old, old.alive { old.p.terminate() }
+
+        var args = ["-p", "--input-format", "stream-json",
+                    "--append-system-prompt", systemPrompt,
+                    "--output-format", "stream-json", "--include-partial-messages", "--verbose"]
+        if continueSession { args.insert("--continue", at: 0) }
+        args.append(contentsOf: extraArgs)
+        let p = makeProcess(claudePath: claudePath, cwd: cwd, args: args)
+        let out = Pipe(), err = Pipe(), input = Pipe()
+        p.standardOutput = out; p.standardError = err; p.standardInput = input
+        err.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            let line = String(decoding: d.prefix(400), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("Error") { jarvisLog("claude stderr: " + line) }
+        }
+        let s = Session(p: p, input: input.fileHandleForWriting, out: out, signature: sig)
+        out.fileHandleForReading.readabilityHandler = { [weak s] h in
+            let d = h.availableData
+            guard let s else { return }
+            s.sinkLock.lock(); let sink = s.sink; s.sinkLock.unlock()
+            sink?(d.isEmpty ? Data() : d)
+            if d.isEmpty { h.readabilityHandler = nil }   // EOF: the process is gone
+        }
+        p.terminationHandler = { [weak self, weak s] _ in
+            guard let self, let s else { return }
+            s.sinkLock.lock(); let sink = s.sink; s.sinkLock.unlock()
+            sink?(Data())                                    // wake a waiting turn
+            self.lock.lock(); if self.session === s { self.session = nil }; self.lock.unlock()
+        }
+        do { try p.run() } catch { jarvisLog("claude: session failed to start (\(error.localizedDescription))"); return nil }
+        lock.lock(); session = s; lock.unlock()
+        jarvisLog("claude: session started\(continueSession ? " (continuing)" : "")")
+        return s
+    }
+
+    /// Start (or keep) the session now so the next question only waits for the model.
+    func prewarm(continueSession: Bool, claudePath: String, cwd: String, extraArgs: [String], systemPrompt: String) {
+        guard !isRunning else { return }
+        _ = ensureSession(continueSession: continueSession, claudePath: claudePath, cwd: cwd,
+                          extraArgs: extraArgs, systemPrompt: systemPrompt)
+    }
+
+    func discardWarm() {
+        lock.lock(); let s = session; session = nil; lock.unlock()
+        if let s, s.alive { s.input.closeFile(); s.p.terminate() }
+    }
+
+    /// Age of the live session (nil = none): used for logs and to retire it when you're away.
+    var warmAge: TimeInterval? {
+        lock.lock(); defer { lock.unlock() }
+        guard let s = session, s.alive else { return nil }
+        return Date().timeIntervalSince(s.born)
+    }
+
+    // MARK: A turn
+
+    /// Blocking — call on a background queue. `onDelta` fires with raw streamed text chunks.
     func run(prompt: String, firstTurn: Bool, claudePath: String, cwd: String,
              extraArgs: [String], systemPrompt: String,
              onTool: @escaping (String) -> Void = { _ in },
              onDelta: @escaping (String) -> Void) -> Outcome {
-        let p: Process
-        let outPipe: Pipe, errPipe: Pipe
-        var send: (() -> Void)?
-        if let w = takeWarm(continueSession: !firstTurn) {
-            p = w.p; outPipe = w.out; errPipe = w.err
-            send = {
-                let msg: [String: Any] = ["type": "user", "message": ["role": "user", "content": prompt]]
-                if var d = try? JSONSerialization.data(withJSONObject: msg) {
-                    d.append(0x0A)
-                    try? w.input.fileHandleForWriting.write(contentsOf: d)
-                }
-                try? w.input.fileHandleForWriting.close()
-            }
-        } else {
-            var args = ["-p", prompt,
-                        "--append-system-prompt", systemPrompt,
-                        "--output-format", "stream-json",
-                        "--include-partial-messages", "--verbose"]
-            if !firstTurn { args.insert("--continue", at: 0) }
-            args.append(contentsOf: extraArgs)
-            p = makeProcess(claudePath: claudePath, cwd: cwd, args: args)
-            outPipe = Pipe(); errPipe = Pipe()
-            p.standardOutput = outPipe
-            p.standardError = errPipe
+        if firstTurn {   // a new conversation never inherits a used session (a fresh pre-warmed one is fine)
+            lock.lock(); let used = (session?.turns ?? 0) > 0; lock.unlock()
+            if used { discardWarm() }
+        }
+        lock.lock(); turnActive = true; turnId += 1; let cancelledEarly = cancelledFlag; lock.unlock()
+        defer { lock.lock(); turnActive = false; lock.unlock() }
+        if cancelledEarly { return Outcome(text: "", cancelled: true, failed: false) }
+
+        guard let s = ensureSession(continueSession: !firstTurn, claudePath: claudePath, cwd: cwd,
+                                    extraArgs: extraArgs, systemPrompt: systemPrompt) else {
+            return runOneShot(prompt: prompt, firstTurn: firstTurn, claudePath: claudePath, cwd: cwd,
+                              extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
         }
 
-        var lineBuffer = Data()
-        var streamed = ""
-        var resultText: String?
-        let dataLock = NSLock()
-        let finished = DispatchSemaphore(value: 0)   // the result line, or the process exiting
-
-        let handleChunk: (Data) -> Void = { chunk in
-            guard !chunk.isEmpty else { return }
-            dataLock.lock()
-            lineBuffer.append(chunk)
-            while let nl = lineBuffer.firstIndex(of: 0x0A) {
-                let line = lineBuffer.prefix(upTo: nl)
-                lineBuffer.removeSubrange(...nl)
-                guard !line.isEmpty,
-                      let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any]
-                else { continue }
-                switch obj["type"] as? String {
-                case "stream_event":
-                    if let event = obj["event"] as? [String: Any],
-                       event["type"] as? String == "content_block_delta",
-                       let delta = event["delta"] as? [String: Any],
-                       delta["type"] as? String == "text_delta",
-                       let text = delta["text"] as? String {
-                        streamed += text
-                        onDelta(text)
-                    } else if let event = obj["event"] as? [String: Any],
-                              event["type"] as? String == "content_block_start",
-                              let block = event["content_block"] as? [String: Any] {
-                        // A new block after earlier text: break the line so a spoken lead-in
-                        // ("Let me check Jira.") is said now and doesn't run into the answer.
-                        if !streamed.isEmpty, !streamed.hasSuffix("\n") {
-                            streamed += "\n"
-                            onDelta("\n")
-                        }
-                        if block["type"] as? String == "tool_use", let name = block["name"] as? String {
-                            onTool(name)
-                        }
-                    }
-                case "result":
-                    resultText = obj["result"] as? String
-                    finished.signal()
-                default:
-                    break
-                }
-            }
-            dataLock.unlock()
+        let parser = StreamParser(onTool: onTool, onDelta: onDelta)
+        let finished = DispatchSemaphore(value: 0)
+        var ended = false
+        let endLock = NSLock()
+        func end() { endLock.lock(); if !ended { ended = true; finished.signal() }; endLock.unlock() }
+        s.sinkLock.lock()
+        s.sink = { chunk in
+            if chunk.isEmpty { end(); return }          // process gone
+            if parser.feed(chunk) { end() }              // `result` line
         }
-        outPipe.fileHandleForReading.readabilityHandler = { handleChunk($0.availableData) }
-        errPipe.fileHandleForReading.readabilityHandler = { _ = $0.availableData }
+        s.sinkLock.unlock()
+        s.turns += 1
+        let sent = s.write(["type": "user", "message": ["role": "user", "content": prompt]])
+        if !sent { end() }
+        let ok = finished.wait(timeout: .now() + 1800) == .success
+        s.sinkLock.lock(); s.sink = nil; s.sinkLock.unlock()
+        parser.flush()
 
+        lock.lock(); let wasCancelled = cancelledFlag; lock.unlock()
+        let died = !s.alive
+        if !ok, s.alive { s.p.terminate() }
+        let text = parser.result ?? parser.streamed
+        // The session died before answering anything: retry once as a one-shot (not after a cancel).
+        if !wasCancelled, text.isEmpty, (died || !sent) {
+            jarvisLog("claude: session ended mid-turn, retrying one-shot")
+            return runOneShot(prompt: prompt, firstTurn: false, claudePath: claudePath, cwd: cwd,
+                              extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
+        }
+        return Outcome(text: text, cancelled: wasCancelled, failed: !wasCancelled && (parser.isError || !ok) && text.isEmpty)
+    }
+
+    /// v1 path: a single `claude -p` process for this turn.
+    private func runOneShot(prompt: String, firstTurn: Bool, claudePath: String, cwd: String,
+                            extraArgs: [String], systemPrompt: String,
+                            onTool: @escaping (String) -> Void, onDelta: @escaping (String) -> Void) -> Outcome {
+        var args = ["-p", prompt, "--append-system-prompt", systemPrompt,
+                    "--output-format", "stream-json", "--include-partial-messages", "--verbose"]
+        if !firstTurn { args.insert("--continue", at: 0) }
+        args.append(contentsOf: extraArgs)
+        let p = makeProcess(claudePath: claudePath, cwd: cwd, args: args)
+        let out = Pipe(), err = Pipe()
+        p.standardOutput = out; p.standardError = err
+        let parser = StreamParser(onTool: onTool, onDelta: onDelta)
+        let finished = DispatchSemaphore(value: 0)
+        out.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            if parser.feed(d) { finished.signal() }
+        }
+        err.fileHandleForReading.readabilityHandler = { _ = $0.availableData }
         p.terminationHandler = { _ in finished.signal() }
-        if let send { send() } else {
-            do { try p.run() } catch {
-                return Outcome(text: "Could not start the claude CLI: \(error.localizedDescription)",
-                               cancelled: false, failed: true)
-            }
+        do { try p.run() } catch {
+            return Outcome(text: "Could not start the claude CLI: \(error.localizedDescription)", cancelled: false, failed: true)
         }
-        lock.lock()
-        process = p
-        let cancelledEarly = cancelledFlag
-        lock.unlock()
-        if cancelledEarly { p.terminate() } // tapped before the process existed
-
-        let killer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 1800, execute: killer)
-        // Finish the turn at Claude's result line: the CLI then takes ~3 s to shut down, which
-        // would hold up the follow-up mic. It exits on its own in the background.
-        finished.wait()
-        let exitedEarly = !p.isRunning
-        if exitedEarly {
-            killer.cancel()
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            // Drain what's left (the last sentence can arrive late), then flush a final line.
-            if let rest = try? outPipe.fileHandleForReading.readToEnd() { handleChunk(rest) }
+        lock.lock(); oneShot = p; let c = cancelledFlag; lock.unlock()
+        if c { p.terminate() }
+        let ok = finished.wait(timeout: .now() + 1800) == .success
+        if p.isRunning {   // result arrived; let the CLI shut down in the background
+            DispatchQueue.global(qos: .utility).async { p.waitUntilExit()
+                out.fileHandleForReading.readabilityHandler = nil; err.fileHandleForReading.readabilityHandler = nil }
+            if !ok { p.terminate() }
         } else {
-            DispatchQueue.global(qos: .utility).async {
-                p.waitUntilExit()
-                killer.cancel()
-                outPipe.fileHandleForReading.readabilityHandler = nil
-                errPipe.fileHandleForReading.readabilityHandler = nil
-            }
+            out.fileHandleForReading.readabilityHandler = nil
+            if let rest = try? out.fileHandleForReading.readToEnd() { _ = parser.feed(rest) }
         }
-        handleChunk(Data([0x0A]))
+        parser.flush()
+        lock.lock(); oneShot = nil; let wasCancelled = cancelledFlag; lock.unlock()
+        let text = parser.result ?? parser.streamed
+        let failed = !wasCancelled && text.isEmpty && (!p.isRunning ? p.terminationStatus != 0 : !ok)
+        return Outcome(text: text, cancelled: wasCancelled, failed: failed)
+    }
+}
 
-        lock.lock()
-        process = nil
-        let wasCancelled = cancelledFlag
-        lock.unlock()
+/// Parses stream-json lines: text deltas, tool starts and the `result` line.
+private final class StreamParser {
+    private var buffer = Data()
+    private let lock = NSLock()
+    private let onTool: (String) -> Void
+    private let onDelta: (String) -> Void
+    private(set) var streamed = ""
+    private(set) var result: String?
+    private(set) var isError = false
 
-        dataLock.lock()
-        let text = resultText ?? streamed
-        dataLock.unlock()
+    init(onTool: @escaping (String) -> Void, onDelta: @escaping (String) -> Void) {
+        self.onTool = onTool; self.onDelta = onDelta
+    }
 
-        return Outcome(
-            text: text,
-            cancelled: wasCancelled,
-            failed: !wasCancelled && (exitedEarly ? p.terminationStatus != 0 : false) && text.isEmpty
-        )
+    /// Returns true when this chunk completed the turn (a `result` line).
+    func feed(_ chunk: Data) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        buffer.append(chunk)
+        var done = false
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let line = buffer.prefix(upTo: nl)
+            buffer.removeSubrange(...nl)
+            if handle(line) { done = true }
+        }
+        return done
+    }
+
+    func flush() {
+        lock.lock(); defer { lock.unlock() }
+        if !buffer.isEmpty { _ = handle(buffer); buffer.removeAll() }
+    }
+
+    private func handle(_ line: Data) -> Bool {
+        guard !line.isEmpty, let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return false }
+        switch obj["type"] as? String {
+        case "stream_event":
+            guard let event = obj["event"] as? [String: Any] else { return false }
+            if event["type"] as? String == "content_block_delta",
+               let delta = event["delta"] as? [String: Any], delta["type"] as? String == "text_delta",
+               let text = delta["text"] as? String {
+                streamed += text
+                onDelta(text)
+            } else if event["type"] as? String == "content_block_start",
+                      let block = event["content_block"] as? [String: Any] {
+                // A new block after earlier text: break the line so a spoken lead-in is said now.
+                if !streamed.isEmpty, !streamed.hasSuffix("\n") { streamed += "\n"; onDelta("\n") }
+                if block["type"] as? String == "tool_use", let name = block["name"] as? String { onTool(name) }
+            }
+            return false
+        case "result":
+            result = obj["result"] as? String
+            isError = (obj["is_error"] as? Bool) ?? false
+            return true
+        default:
+            return false
+        }
     }
 }

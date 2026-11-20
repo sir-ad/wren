@@ -13,8 +13,31 @@ enum UIRender {
         try? data.write(to: URL(fileURLWithPath: path))
     }
 
+    static let sampleStage = """
+    {"title":"How a monthly payroll cycle runs","subtitle":"Acme · typical 30-day cycle","blocks":[
+     {"type":"steps","title":"The cycle","beat":0,"items":["Lock attendance and leave","Collect inputs: arrears, reimbursements","Process and verify payroll","Publish payslips, release bank file","File statutory returns, post to books"]},
+     {"type":"chart","title":"Where the days go","kind":"bar","beat":1,"labels":["Lock","Inputs","Process","Verify","Pay","File"],"series":[{"name":"Days","values":[2,5,3,2,1,4]}]},
+     {"type":"stat","label":"Payroll accuracy target","value":"99.8%","note":"Re-runs cost about a day each","beat":2},
+     {"type":"compare","title":"Manual vs Acme","beat":3,"columns":[{"title":"Manual","points":["Spreadsheet inputs","Late LOP corrections"]},{"title":"Acme","points":["Attendance auto-locked","One-click bank file"]}]}
+    ]}
+    """
+
     static func run(to dir: String, model: NotchModel) {
         MainActor.assumeIsolated {
+            let sm = StageModel()
+            if let o = try? JSONSerialization.jsonObject(with: Data(sampleStage.utf8)) as? [String: Any] {
+                sm.title = o["title"] as? String ?? ""; sm.subtitle = o["subtitle"] as? String
+                sm.blocks = ((o["blocks"] as? [Any]) ?? []).enumerated().compactMap { i, b in (b as? [String: Any]).flatMap { StageBlock.parse($0, index: i) } }
+                sm.beat = 1
+            }
+            StageView.rendering = true
+            png(StageView(model: sm, onClose: {}, onPin: {}, onExport: { _ in }), size: CGSize(width: 900, height: 600), to: dir + "/stage.png")
+            let cc = CommandCenterModel(); cc.reload(); print("command center: \(cc.exchanges.count) exchanges, \(cc.meetings.count) meetings, \(cc.radar.count) radar")
+            VoiceStatus.shared.listening = true; VoiceStatus.shared.echoCancelling = true; VoiceStatus.shared.hasVoiceprint = true
+            VoiceStatus.shared.lastMatch = 0.74
+            sm.revealAll = true
+            png(CommandCenterView(model: cc, stage: sm, voice: VoiceStatus.shared, accent: Color(red: 0.55, green: 0.62, blue: 1.0), ask: { _ in }),
+                size: CGSize(width: 1240, height: 780), to: dir + "/command-center.png")
             let b = Briefing.compose(inCall: false, drafts: 2, timers: [])
             let card = CardModel(title: "What's next today?", body: b.speech, widgets: b.widget.map { [$0] } ?? [], pinned: true)
             png(GlassCard(model: card, onClose: {}, onPin: {}), size: CGSize(width: 380, height: 520), to: dir + "/card.png")
@@ -34,6 +57,18 @@ enum UIRender {
             model.reply = ""
             let data = FocusData.load(model: model)
             png(FocusView(model: model, data: data, onAsk: { _ in }, onClose: {}), size: CGSize(width: 1680, height: 1050), to: dir + "/hud.png")
+            // The resting pill on a screen without a notch (what sits in the menu bar between turns).
+            let rest = NotchModel()
+            rest.noNotch = true; rest.barHeight = 30; rest.nextUp = "18:30 Standup"
+            png(Island(model: rest, onCopy: {}, onToggle: {}, onDismiss: {}, onCard: { _ in }, onCloseCard: { _ in },
+                       onDraft: { _, _ in }, onAsk: { _ in })
+                    .frame(width: 520, height: 44, alignment: .top).background(Color(white: 0.85)),
+                size: CGSize(width: 520, height: 44), to: dir + "/notch-rest.png")
+            rest.nextUp = nil
+            png(Island(model: rest, onCopy: {}, onToggle: {}, onDismiss: {}, onCard: { _ in }, onCloseCard: { _ in },
+                       onDraft: { _, _ in }, onAsk: { _ in })
+                    .frame(width: 520, height: 44, alignment: .top).background(Color(white: 0.85)),
+                size: CGSize(width: 520, height: 44), to: dir + "/notch-rest-empty.png")
         }
     }
 }
