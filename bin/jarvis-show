@@ -1,0 +1,678 @@
+#!/usr/bin/python3 -I
+"""jarvis-show: turn an answer into a real document you can keep.
+
+  jarvis-show notes   --spec '<json>'      new note in Notes, folder "Jarvis"
+  jarvis-show numbers --spec @answer.json  new Numbers sheet (one table per table/chart block)
+  jarvis-show pages   --spec -             new Pages document (spec read from stdin)
+  jarvis-show keynote --spec '<json>'      new Keynote deck (title slide + one slide per block)
+
+Options:
+  --title TEXT   override the spec's title
+  --no-open      save it but don't bring it to the front (the document is closed after saving)
+  --json         print {ok, app, path|note, tables, slides} instead of a sentence
+
+Spec (same shape as Jarvis's Stage scenes):
+  {"title": "...", "subtitle": "...", "blocks": [
+    {"type":"text","text":"..."}, {"type":"list","title":"...","items":["..."]},
+    {"type":"steps","title":"...","items":["..."]},
+    {"type":"table","title":"...","columns":["..."],"rows":[["..."]]},
+    {"type":"chart","title":"...","kind":"bar|line|pie","labels":["..."],"series":[{"name":"...","values":[1,2]}]},
+    {"type":"stat","label":"...","value":"...","note":"..."},
+    {"type":"compare","title":"...","columns":[{"title":"...","points":["..."]}]},
+    {"type":"timeline","title":"...","items":[{"when":"...","what":"..."}]},
+    {"type":"quote","text":"...","cite":"..."}]}
+Unknown block types are skipped. Files go to ~/Documents/Jarvis/<title> <date>.<ext>; nothing
+existing is ever overwritten (" 2", " 3"... is added). Charts can't be drawn by AppleScript, so
+Numbers gets their data as a table.
+
+Prints one short line (Jarvis may read it aloud). Exit 0 ok, 1 failed, 2 bad usage or spec,
+7 macOS blocked Automation access (allow it in System Settings > Privacy & Security > Automation).
+"""
+import argparse
+import datetime
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+OUT_DIR = os.path.join(HOME, "Documents", "Jarvis")
+TIMEOUT = 60
+APPS = {"notes": "Notes", "numbers": "Numbers", "pages": "Pages", "keynote": "Keynote"}
+EXT = {"numbers": "numbers", "pages": "pages", "keynote": "key"}
+MAX_ROWS, MAX_COLS = 500, 26          # keeps cell-by-cell Apple events inside the timeout
+NO_TOTAL = re.compile(r"\b(year|yr|id|rank|no\.?|#|%|percent|pct|rate|ratio|avg|average|mean|median|"
+                      r"score|age|date|month|day|week|quarter|q[1-4])\b", re.I)
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=1):
+        super().__init__(msg)
+        self.code = code
+
+
+# ---------------------------------------------------------------- spec helpers
+
+def s(x):
+    """Any JSON value as a one-line string."""
+    if x is None:
+        return ""
+    if isinstance(x, bool):
+        return "yes" if x else "no"
+    if isinstance(x, float) and x.is_integer():
+        x = int(x)
+    return re.sub(r"\s+", " ", str(x)).strip()
+
+
+def paras(x):
+    """Text split into paragraphs (keeps the author's line breaks)."""
+    return [p for p in (re.sub(r"[ \t]+", " ", l).strip() for l in str(x or "").splitlines()) if p]
+
+
+def strs(x):
+    return [s(i) for i in x] if isinstance(x, list) else ([s(x)] if x not in (None, "") else [])
+
+
+NUM_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?$|^[+-]?\.\d+$")
+PCT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?\s?%$")
+
+
+def as_number(v):
+    """(number, fmt) if the value looks numeric, else None. fmt is None or 'percent'."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return (int(v) if isinstance(v, float) and v.is_integer() else v), None
+    t = s(v)
+    if NUM_RE.match(t):
+        n = float(t.replace(",", ""))
+        return (int(n) if n.is_integer() and "." not in t else n), None
+    if PCT_RE.match(t):
+        return round(float(t.rstrip("% ")) / 100, 12), "percent"
+    return None
+
+
+def col_letter(i):
+    out = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def norm_blocks(spec):
+    blocks = spec.get("blocks") if isinstance(spec, dict) else spec
+    if not isinstance(blocks, list):
+        return []
+    return [b for b in blocks if isinstance(b, dict) and isinstance(b.get("type"), str)]
+
+
+def chart_grid(b):
+    labels = strs(b.get("labels"))
+    series = [x for x in (b.get("series") or []) if isinstance(x, dict)]
+    n = max([len(labels)] + [len(x.get("values") or []) for x in series]) if (labels or series) else 0
+    header = ["Label"] + [s(x.get("name")) or f"Series {i + 1}" for i, x in enumerate(series)]
+    rows = []
+    for r in range(n):
+        row = [labels[r] if r < len(labels) else ""]
+        for x in series:
+            vals = x.get("values") or []
+            row.append(vals[r] if r < len(vals) and vals[r] is not None else "")
+        rows.append(row)
+    return header, rows
+
+
+def table_grid(b):
+    cols = strs(b.get("columns"))
+    rows = [r if isinstance(r, list) else [r] for r in (b.get("rows") or [])]
+    width = max([len(cols)] + [len(r) for r in rows]) if (cols or rows) else 0
+    cols = cols + [""] * (width - len(cols))
+    rows = [list(r) + [""] * (width - len(r)) for r in rows]
+    return cols, rows
+
+
+# ---------------------------------------------------------------- Notes (HTML)
+
+def notes_html(title, subtitle, blocks):
+    e = html.escape
+    out = [f"<h1>{e(title)}</h1>"]
+    if subtitle:
+        out.append(f"<div><i>{e(subtitle)}</i></div>")
+
+    def head(t):
+        if t:
+            out.append(f"<h2>{e(t)}</h2>")
+
+    def table(cols, rows, caption=None):
+        h = ['<table border="1" cellpadding="4" style="border-collapse:collapse">']
+        if any(cols):
+            h.append("<tr>" + "".join(f"<td><b>{e(c)}</b></td>" for c in cols) + "</tr>")
+        for r in rows:
+            h.append("<tr>" + "".join(f"<td>{e(s(c))}</td>" for c in r) + "</tr>")
+        h.append("</table>")
+        out.append("".join(h))
+        if caption:
+            out.append(f"<div><i>{e(caption)}</i></div>")
+
+    for b in blocks:
+        t = b["type"]
+        out.append("<div><br></div>")
+        if t == "text":
+            head(s(b.get("title")))
+            out += [f"<div>{e(p)}</div>" for p in paras(b.get("text"))]
+        elif t in ("list", "steps"):
+            head(s(b.get("title")))
+            tag = "ol" if t == "steps" else "ul"
+            out.append(f"<{tag}>" + "".join(f"<li>{e(i)}</li>" for i in strs(b.get("items"))) + f"</{tag}>")
+        elif t == "table":
+            head(s(b.get("title")))
+            table(*table_grid(b))
+        elif t == "chart":
+            head(s(b.get("title")))
+            kind = s(b.get("kind")) or "chart"
+            table(*chart_grid(b), caption=f"({kind} chart data)")
+        elif t == "stat":
+            line = ": ".join(x for x in (s(b.get("label")), s(b.get("value"))) if x)
+            out.append(f"<div><b>{e(line)}</b></div>")
+            if s(b.get("note")):
+                out.append(f"<div>{e(s(b.get('note')))}</div>")
+        elif t == "compare":
+            head(s(b.get("title")))
+            for c in b.get("columns") or []:
+                if isinstance(c, dict):
+                    out.append(f"<h3>{e(s(c.get('title')))}</h3>")
+                    out.append("<ul>" + "".join(f"<li>{e(p)}</li>" for p in strs(c.get("points"))) + "</ul>")
+        elif t == "timeline":
+            head(s(b.get("title")))
+            items = [i for i in (b.get("items") or []) if isinstance(i, dict)]
+            out.append("<ul>" + "".join(f"<li><b>{e(s(i.get('when')))}</b> — {e(s(i.get('what')))}</li>"
+                                        for i in items) + "</ul>")
+        elif t == "quote":
+            out += [f"<div><i>“{e(p)}”</i></div>" for p in paras(b.get("text"))]
+            if s(b.get("cite")):
+                out.append(f"<div>— {e(s(b.get('cite')))}</div>")
+        else:
+            out.pop()  # unknown type: drop the spacer too
+    return "".join(out)
+
+
+# ---------------------------------------------------------------- Numbers (tables)
+
+def numbers_tables(title, blocks):
+    """Each table/chart block becomes a table; stats, timelines and comparisons become tables too.
+    Lists/steps only become tables when nothing else would."""
+    raw = []   # (name, header, rows, allow_total, is_chart)
+    stats = []
+    for b in blocks:
+        t = b["type"]
+        if t == "table":
+            cols, rows = table_grid(b)
+            raw.append((s(b.get("title")) or "Table", cols, rows, True, False))
+        elif t == "chart":
+            cols, rows = chart_grid(b)
+            name = f"{s(b.get('title')) or 'Chart'} (chart data)"
+            raw.append((name, cols, rows, s(b.get("kind")).lower() != "line", True))
+        elif t == "stat":
+            stats.append([s(b.get("label")), b.get("value"), s(b.get("note"))])
+        elif t == "timeline":
+            items = [i for i in (b.get("items") or []) if isinstance(i, dict)]
+            raw.append((s(b.get("title")) or "Timeline", ["When", "What"],
+                        [[s(i.get("when")), s(i.get("what"))] for i in items], False, False))
+        elif t == "compare":
+            cs = [c for c in (b.get("columns") or []) if isinstance(c, dict)]
+            pts = [strs(c.get("points")) for c in cs]
+            n = max([len(p) for p in pts] or [0])
+            raw.append((s(b.get("title")) or "Comparison", [s(c.get("title")) for c in cs],
+                        [[p[r] if r < len(p) else "" for p in pts] for r in range(n)], False, False))
+    if stats:
+        raw.append(("Key figures", ["Figure", "Value", "Note"], stats, False, False))
+    if not raw:
+        for b in blocks:
+            if b["type"] in ("list", "steps"):
+                items = strs(b.get("items"))
+                hdr = ["Step", "What"] if b["type"] == "steps" else [s(b.get("title")) or "Item"]
+                rows = [[i + 1, x] for i, x in enumerate(items)] if b["type"] == "steps" else [[x] for x in items]
+                raw.append((s(b.get("title")) or ("Steps" if b["type"] == "steps" else "List"), hdr, rows, False, False))
+    if not raw:
+        raise Fail("There's nothing tabular in that to put in Numbers.", 2)
+
+    tables, used = [], set()
+    for name, cols, rows, allow_total, is_chart in raw:
+        cols, rows = cols[:MAX_COLS], [r[:MAX_COLS] for r in rows[:MAX_ROWS]]
+        width = max(1, len(cols), *[len(r) for r in rows]) if rows else max(1, len(cols))
+        cols = [s(c) for c in cols] + [""] * (width - len(cols))
+        cells, kinds = [], [set() for _ in range(width)]
+        for r in rows:
+            out = []
+            for ci in range(width):
+                v = r[ci] if ci < len(r) else ""
+                num = as_number(v)
+                if num is not None:
+                    n, fmt = num
+                    out.append({"n": n, "fmt": fmt} if fmt else n)
+                    kinds[ci].add(fmt or "num")
+                else:
+                    t = s(v)
+                    if t:
+                        kinds[ci].add("text")
+                        # text that Numbers might reinterpret (formula, date, number) is pinned as text
+                        if t.startswith("=") or re.search(r"\d", t):
+                            out.append({"text": t})
+                        else:
+                            out.append(t)
+                    else:
+                        out.append("")
+            cells.append(out)
+        total_cols = []
+        if allow_total and width > 1 and rows:
+            total_cols = [ci for ci in range(1, width) if kinds[ci] == {"num"} and not NO_TOTAL.search(cols[ci])]
+        if total_cols:
+            first, last = 2, len(rows) + 1
+            trow = ["Total"] + [""] * (width - 1)
+            for ci in total_cols:
+                L = col_letter(ci)
+                trow[ci] = {"f": f"=SUM({L}{first}:{L}{last})"}
+            cells.append(trow)
+        base = (name or "Table")[:60].replace(":", "-")
+        uniq, k = base, 2
+        while uniq.lower() in used:
+            uniq, k = f"{base[:56]} {k}", k + 1
+        used.add(uniq.lower())
+        tables.append({"name": uniq, "header": cols, "rows": cells, "ncols": width,
+                       "footer": bool(total_cols), "headerCol": kinds[0] <= {"text"} and width > 1,
+                       "chart": is_chart})
+    return tables
+
+
+# ---------------------------------------------------------------- Pages / Keynote (text)
+
+def block_lines(b, for_slide=False):
+    """(heading, [(style, text)]) for one block. style: p, bullet, num, quote, table."""
+    t = b["type"]
+    title = s(b.get("title"))
+    L = []
+    if t == "text":
+        L = [("p", p) for p in paras(b.get("text"))]
+    elif t == "list":
+        L = [("bullet", i) for i in strs(b.get("items"))]
+    elif t == "steps":
+        L = [("num", f"{n}. {i}") for n, i in enumerate(strs(b.get("items")), 1)]
+    elif t in ("table", "chart"):
+        cols, rows = table_grid(b) if t == "table" else chart_grid(b)
+        if t == "chart":
+            title = title or "Chart"
+        if for_slide:
+            multi = len(cols) > 2
+            lim = 6
+            for r in rows[:lim]:
+                vals = [s(v) for v in r[1:]]
+                if multi:
+                    vals = [f"{cols[i + 1]} {v}" if cols[i + 1] else v for i, v in enumerate(vals) if v]
+                L.append(("bullet", f"{s(r[0])} — {', '.join(vals)}" if vals else s(r[0])))
+            if len(rows) > lim:
+                L.append(("bullet", f"…and {len(rows) - lim} more"))
+        else:
+            if any(cols):
+                L.append(("thead", "\t".join(cols)))
+            L += [("table", "\t".join(s(v) for v in r)) for r in rows]
+            if t == "chart":
+                L.append(("meta", f"({s(b.get('kind')) or 'chart'} chart data)"))
+    elif t == "stat":
+        title = s(b.get("label")) or "Key figure"
+        L = [("stat", s(b.get("value")))] if s(b.get("value")) else []
+        if s(b.get("note")):
+            L.append(("p", s(b.get("note"))))
+    elif t == "compare":
+        for c in b.get("columns") or []:
+            if isinstance(c, dict):
+                pts = strs(c.get("points"))
+                if for_slide:
+                    L.append(("bullet", f"{s(c.get('title'))}: {'; '.join(pts)}"))
+                else:
+                    L.append(("sub", s(c.get("title"))))
+                    L += [("bullet", p) for p in pts]
+    elif t == "timeline":
+        L = [("bullet", f"{s(i.get('when'))} — {s(i.get('what'))}")
+             for i in (b.get("items") or []) if isinstance(i, dict)]
+    elif t == "quote":
+        title = title or ("Quote" if for_slide else "")
+        L = [("quote", f"“{p}”") for p in paras(b.get("text"))]
+        if s(b.get("cite")):
+            L.append(("p", f"— {s(b.get('cite'))}"))
+    else:
+        return None
+    return title, L
+
+
+def pages_paragraphs(title, subtitle, blocks):
+    P = [("title", title)]
+    if subtitle:
+        P.append(("subtitle", subtitle))
+    for b in blocks:
+        r = block_lines(b)
+        if not r:
+            continue
+        head, lines = r
+        P.append(("blank", ""))
+        if head:
+            P.append(("h", head))
+        for st, txt in lines:
+            if st == "bullet":
+                txt = "•\t" + txt
+            P.append((st, txt))
+    return P
+
+
+def keynote_slides(blocks):
+    slides = []
+    for b in blocks:
+        r = block_lines(b, for_slide=True)
+        if not r:
+            continue
+        head, lines = r
+        body = [t for _, t in lines][:10]
+        notes = ""
+        if b["type"] in ("table", "chart"):
+            cols, rows = table_grid(b) if b["type"] == "table" else chart_grid(b)
+            notes = "\n".join(["\t".join(cols)] + ["\t".join(s(v) for v in rr) for rr in rows])
+        slides.append({"title": head or "Summary", "body": "\n".join(body), "notes": notes,
+                       "stat": b["type"] == "stat"})
+    return slides
+
+
+# ---------------------------------------------------------------- JXA
+
+PRELUDE = r"""
+ObjC.import('Foundation');
+function input() {
+  var d = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  return JSON.parse($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding).js);
+}
+function finish(app, doc, a, was) {
+  if (a.open) { app.activate(); }
+  else {
+    doc.close({saving: 'no'});
+    try { if (!was && app.documents.length === 0) app.quit(); } catch (e) {}
+  }
+}
+"""
+
+JXA_NOTES = PRELUDE + r"""
+function run() {
+  var a = input();
+  var N = Application('Notes');
+  var acct = N.defaultAccount();
+  var found = acct.folders.whose({name: 'Jarvis'})();
+  var folder = found.length ? found[0] : N.make({new: 'folder', at: acct, withProperties: {name: 'Jarvis'}});
+  var note = N.make({new: 'note', at: folder, withProperties: {body: a.html}});
+  var out = {id: note.id(), name: note.name(), folder: 'Jarvis', account: acct.name()};
+  if (a.open) { N.activate(); try { N.show(note); } catch (e) {} }
+  return JSON.stringify(out);
+}
+"""
+
+JXA_NUMBERS = PRELUDE + r"""
+function run() {
+  var a = input();
+  var app = Application('Numbers');
+  var was = app.running();
+  var doc = app.Document().make();
+  var names = [];
+  for (var i = 0; i < a.tables.length; i++) {
+    var T = a.tables[i];
+    var sheet;
+    if (i === 0) sheet = doc.sheets[0];
+    else { doc.sheets.push(app.Sheet({name: T.name})); sheet = doc.sheets[doc.sheets.length - 1]; }
+    sheet.name = T.name;
+    if (sheet.tables.length === 0) sheet.tables.push(app.Table());
+    var t = sheet.tables[0];
+    var nrows = Math.max(2, T.rows.length + 1);
+    t.name = T.name;
+    t.rowCount = nrows;
+    t.columnCount = T.ncols;
+    t.headerRowCount = 1;
+    t.headerColumnCount = T.headerCol ? 1 : 0;
+    t.footerRowCount = T.footer ? 1 : 0;
+    var all = [T.header].concat(T.rows);
+    for (var r = 0; r < all.length; r++) {
+      var row = t.rows[r];
+      for (var c = 0; c < all[r].length; c++) {
+        var v = all[r][c];
+        if (v === '' || v === null || v === undefined) continue;
+        var cell = row.cells[c];
+        if (typeof v === 'object') {
+          if ('f' in v) cell.value = v.f;
+          else if ('text' in v) { cell.format = 'text'; cell.value = v.text; }
+          else { if (v.fmt) cell.format = v.fmt; cell.value = v.n; }
+        } else cell.value = v;
+      }
+    }
+    names.push(T.name);
+  }
+  try { doc.sheets[0].active = true; } catch (e) {}
+  try { doc.activeSheet = doc.sheets[0]; } catch (e) {}
+  doc.save({in: Path(a.path)});
+  finish(app, doc, a, was);
+  return JSON.stringify({tables: names});
+}
+"""
+
+JXA_PAGES = PRELUDE + r"""
+function run() {
+  var a = input();
+  var app = Application('Pages');
+  var was = app.running();
+  var doc = app.Document().make();
+  var lines = a.paras.map(function (p) { return p[1]; });
+  doc.bodyText = lines.join('\n');
+  var ps = doc.bodyText.paragraphs;
+  var count = ps.length;
+  var direct = (count >= lines.length);
+  var k = -1;
+  var S = {title: [26, 'Helvetica Neue Bold'], subtitle: [15, 'Helvetica Neue Italic'],
+           h: [17, 'Helvetica Neue Bold'], sub: [13, 'Helvetica Neue Bold'], thead: [null, 'Helvetica Neue Bold'],
+           stat: [22, 'Helvetica Neue Bold'], quote: [null, 'Helvetica Neue Italic'], meta: [10, 'Helvetica Neue Italic']};
+  for (var i = 0; i < a.paras.length; i++) {
+    if (a.paras[i][1] !== '') k++;
+    var st = S[a.paras[i][0]];
+    if (!st) continue;
+    var p = ps[direct ? i : k];
+    try { if (st[0]) p.size = st[0]; } catch (e) {}
+    try { if (st[1]) p.font = st[1]; } catch (e) {}
+  }
+  doc.save({in: Path(a.path)});
+  finish(app, doc, a, was);
+  return JSON.stringify({paragraphs: count});
+}
+"""
+
+JXA_KEYNOTE = PRELUDE + r"""
+function pickMaster(doc, prefs) {
+  var names = doc.masterSlides.name();
+  for (var i = 0; i < prefs.length; i++) if (names.indexOf(prefs[i]) >= 0) return doc.masterSlides[prefs[i]];
+  return null;
+}
+function setText(item, text) { try { item.objectText = text; } catch (e) {} }
+function run() {
+  var a = input();
+  var app = Application('Keynote');
+  var was = app.running();
+  var themes = app.themes.name();
+  var wanted = ['Black', 'Basic Black', 'Gradient', 'Dark'];
+  var theme = null;
+  for (var i = 0; i < wanted.length && !theme; i++) if (themes.indexOf(wanted[i]) >= 0) theme = wanted[i];
+  var doc = theme ? app.Document({documentTheme: app.themes[theme]}).make() : app.Document().make();
+  var bullets = pickMaster(doc, ['Title & Bullets', 'Title, Bullets & Photo', 'Bullets', 'Title & Subtitle']);
+  var title = doc.slides[0];
+  setText(title.defaultTitleItem, a.title);
+  setText(title.defaultBodyItem, a.subtitle || '');
+  for (var j = 0; j < a.slides.length; j++) {
+    var S = a.slides[j];
+    doc.slides.push(bullets ? app.Slide({baseSlide: bullets}) : app.Slide());
+    var sl = doc.slides[doc.slides.length - 1];
+    setText(sl.defaultTitleItem, S.title);
+    setText(sl.defaultBodyItem, S.body);
+    if (S.notes) { try { sl.presenterNotes = S.notes; } catch (e) {} }
+  }
+  var n = doc.slides.length;
+  doc.save({in: Path(a.path)});
+  finish(app, doc, a, was);
+  return JSON.stringify({slides: n, theme: theme || 'default'});
+}
+"""
+
+
+def jxa(app_key, script, payload):
+    app = APPS[app_key]
+    try:
+        p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                           input=json.dumps(payload, ensure_ascii=False), capture_output=True,
+                           text=True, timeout=TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise Fail(f"{app} didn't finish in {TIMEOUT} seconds. If macOS is asking whether Jarvis may "
+                   f"control {app}, answer that and try again.")
+    err = (p.stderr or "").strip()
+    if p.returncode != 0:
+        if re.search(r"-174[34]\b|Not authorized to send Apple events|not allowed to send Apple events", err, re.I):
+            raise Fail(f"macOS isn't letting Jarvis control {app}. Allow it in System Settings > "
+                       f"Privacy & Security > Automation, then ask again.", 7)
+        if re.search(r"-1712\b|timed out", err, re.I):
+            raise Fail(f"{app} didn't answer in time. If macOS is asking whether Jarvis may control {app}, "
+                       f"answer that and try again.")
+        msg = re.sub(r"^.*?execution error:\s*", "", err.splitlines()[-1] if err else "")
+        msg = re.sub(r"^(Error:\s*)+", "", msg)
+        raise Fail(f"{app} couldn't make it: {msg[:160] or 'unknown error'}")
+    out = (p.stdout or "").strip().splitlines()
+    try:
+        return json.loads(out[-1]) if out else {}
+    except ValueError:
+        return {}
+
+
+# ---------------------------------------------------------------- main
+
+def load_spec(arg):
+    try:
+        if arg == "-":
+            raw = sys.stdin.read()
+        elif arg.startswith("@"):
+            with open(os.path.expanduser(arg[1:]), encoding="utf-8") as f:
+                raw = f.read()
+        else:
+            raw = arg
+        spec = json.loads(raw)
+    except OSError as e:
+        raise Fail(f"Couldn't read the spec file: {e.strerror}.", 2)
+    except ValueError as e:
+        raise Fail(f"The spec isn't valid JSON ({e.msg} at line {e.lineno}).", 2)
+    if isinstance(spec, list):
+        spec = {"blocks": spec}
+    if not isinstance(spec, dict):
+        raise Fail("The spec should be a JSON object with title and blocks.", 2)
+    return spec
+
+
+def safe_name(title):
+    t = re.sub(r"[/:\\\x00-\x1f\x7f]", "-", title)
+    t = re.sub(r"\s+", " ", t).strip(" .-")
+    return t[:80].rstrip(" .") or "Jarvis"
+
+
+def new_path(title, ext):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    stem = f"{safe_name(title)} {datetime.date.today().isoformat()}"
+    path, n = os.path.join(OUT_DIR, f"{stem}.{ext}"), 2
+    while os.path.lexists(path):
+        path, n = os.path.join(OUT_DIR, f"{stem} {n}.{ext}"), n + 1
+    return path
+
+
+def tilde(p):
+    return "~" + p[len(HOME):] if p.startswith(HOME + os.sep) else p
+
+
+def quoted_list(names):
+    q = [f'"{n}"' for n in names]
+    return q[0] if len(q) == 1 else ", ".join(q[:-1]) + " and " + q[-1]
+
+
+def make(target, spec, title, open_it):
+    subtitle = s(spec.get("subtitle"))
+    blocks = norm_blocks(spec)
+    res = {"ok": True, "app": target, "title": title}
+    if target == "notes":
+        body = notes_html(title, subtitle, blocks)
+        r = jxa(target, JXA_NOTES, {"html": body, "open": open_it})
+        res.update(note={"id": r.get("id"), "name": r.get("name"), "folder": "Jarvis"},
+                   tables=sum(b["type"] in ("table", "chart") for b in blocks), slides=None)
+        return res, f'Made a note "{title}" in Notes, in the Jarvis folder.'
+
+    if target == "numbers":
+        tables = numbers_tables(title, blocks)   # before new_path: a bad spec leaves nothing behind
+        path = new_path(title, EXT[target])
+        r = jxa(target, JXA_NUMBERS, {"tables": tables, "path": path, "open": open_it})
+        charts = [t["name"] for t in tables if t["chart"]]
+        res.update(path=path, tables=len(tables), slides=None, table_names=[t["name"] for t in tables])
+        n = len(tables)
+        line = f'Made a Numbers sheet "{title}" ({n} table{"s" if n != 1 else ""})'
+        if charts:
+            line += f"; chart data is in table {quoted_list(charts)}"
+    elif target == "pages":
+        P = pages_paragraphs(title, subtitle, blocks)
+        path = new_path(title, EXT[target])
+        jxa(target, JXA_PAGES, {"paras": P, "path": path, "open": open_it})
+        res.update(path=path, tables=None, slides=None)
+        line = f'Made a Pages document "{title}"'
+    else:
+        slides = keynote_slides(blocks)
+        path = new_path(title, EXT[target])
+        r = jxa(target, JXA_KEYNOTE, {"title": title, "subtitle": subtitle, "slides": slides,
+                                      "path": path, "open": open_it})
+        n = r.get("slides", len(slides) + 1)
+        res.update(path=path, tables=None, slides=n, theme=r.get("theme"))
+        line = f'Made a Keynote deck "{title}" ({n} slide{"s" if n != 1 else ""})'
+    if not os.path.exists(path):
+        raise Fail(f"{APPS[target]} said it saved, but I can't find {tilde(path)}.")
+    return res, f"{line} — {tilde(path)}"
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        sys.exit(2 if len(sys.argv) < 2 else 0)
+    ap = argparse.ArgumentParser(prog="jarvis-show", add_help=False)
+    ap.add_argument("target", type=str.lower)
+    ap.add_argument("--spec", required=False)
+    ap.add_argument("--title")
+    ap.add_argument("--no-open", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args, extra = ap.parse_known_args()
+    target = args.target
+    try:
+        if target not in APPS:
+            raise Fail(f"I can put things in notes, numbers, pages or keynote, not {target}.", 2)
+        if extra:
+            raise Fail(f"Unknown option {extra[0]}.", 2)
+        if not args.spec:
+            raise Fail("Give me the content with --spec '<json>', --spec @file.json or --spec -.", 2)
+        spec = load_spec(args.spec)
+        title = s(args.title) or s(spec.get("title")) or "Jarvis"
+        res, line = make(target, spec, title, not args.no_open)
+    except Fail as e:
+        if args.json:
+            print(json.dumps({"ok": False, "app": target, "error": str(e), "code": e.code}, ensure_ascii=False))
+        else:
+            print(str(e))
+        sys.exit(e.code)
+    except Exception as e:  # last resort: one readable line, never a traceback
+        msg = s(e) or "That didn't work."
+        print(json.dumps({"ok": False, "app": target, "error": msg, "code": 1}, ensure_ascii=False) if args.json else msg)
+        sys.exit(1)
+    print(json.dumps(res, ensure_ascii=False) if args.json else line)
+
+
+if __name__ == "__main__":
+    main()

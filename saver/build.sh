@@ -14,7 +14,7 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 
 swiftc -O -module-name $NAME -parse-as-library \
   -target "$(uname -m)-apple-macos13.0" \
-  -framework ScreenSaver -framework QuartzCore -framework AppKit \
+  -framework ScreenSaver -framework QuartzCore -framework AppKit -framework IOKit \
   -Xlinker -bundle -o "$OUT/Contents/MacOS/$NAME" JarvisGlow.swift
 
 cat > "$OUT/Contents/Info.plist" <<PLIST

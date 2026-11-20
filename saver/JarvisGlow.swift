@@ -11,6 +11,7 @@
 
 import ScreenSaver
 import QuartzCore
+import IOKit.ps
 
 @objc(JarvisGlowView)
 final class JarvisGlowView: ScreenSaverView {
@@ -27,6 +28,9 @@ final class JarvisGlowView: ScreenSaverView {
     private let quoteAuthor = NSTextField(labelWithString: "")
     private let dayLine = NSTextField(labelWithString: "")
     private let orb = CALayer()
+    private let reactor = CALayer()
+    private var reactorStrokes: [CAShapeLayer] = []
+    private let statusLine = NSTextField(labelWithString: "")
     private var snapshot: [String: Any] = [:]
     private var phase = ""
 
@@ -174,28 +178,85 @@ final class JarvisGlowView: ScreenSaverView {
         style(quoteAuthor, .systemFont(ofSize: 14 * scale, weight: .medium), 0.45)
         style(dayLine, .systemFont(ofSize: 15 * scale, weight: .medium), 0.5)
 
-        // Jarvis asleep: the notch orb, eyes closed, breathing slowly.
-        let d = 26 * scale
+        // Jarvis asleep, as a hologram: the reactor from the notch, large and slow. A breathing core with
+        // closed eyes, a 10-segment ring, 48 ticks, a hairline ring and two arcs turning opposite ways.
+        let R = 64 * scale
+        reactor.bounds = CGRect(x: 0, y: 0, width: R * 2, height: R * 2)
+        reactor.position = CGPoint(x: b.midX, y: b.height * 0.1 + R * 0.6)
+        root.addSublayer(reactor)
+        let c = CGPoint(x: R, y: R)
+        func ring(_ r: CGFloat, width w: CGFloat, alpha: Float, dash: [NSNumber]? = nil) -> CAShapeLayer {
+            let l = CAShapeLayer()
+            l.frame = reactor.bounds
+            l.path = CGPath(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2), transform: nil)
+            l.fillColor = nil
+            l.lineWidth = w
+            l.lineDashPattern = dash
+            l.opacity = alpha
+            reactor.addSublayer(l)
+            reactorStrokes.append(l)
+            return l
+        }
+        // 48 ticks
+        let ticks = ring(R * 0.98, width: 3 * scale, alpha: 0.35, dash: [NSNumber(value: Double(1.2 * scale)), NSNumber(value: Double(2 * .pi * R * 0.98 / 48 - 1.2 * scale))])
+        _ = ticks
+        // 10 segments
+        let seg = 2 * .pi * R * 0.8 / 10
+        _ = ring(R * 0.8, width: 4 * scale, alpha: 0.7, dash: [NSNumber(value: Double(seg * 0.78)), NSNumber(value: Double(seg * 0.22))])
+        _ = ring(R * 0.62, width: 0.8 * scale, alpha: 0.4)
+        // Two counter-rotating arcs
+        for (i, r) in [R * 0.9, R * 0.7].enumerated() {
+            let arc = CAShapeLayer()
+            arc.frame = reactor.bounds
+            let path = CGMutablePath()
+            path.addArc(center: c, radius: r, startAngle: 0, endAngle: .pi * (i == 0 ? 0.55 : 0.4), clockwise: false)
+            arc.path = path
+            arc.fillColor = nil
+            arc.lineWidth = 1.6 * scale
+            arc.lineCap = .round
+            arc.opacity = 0.85
+            reactor.addSublayer(arc)
+            reactorStrokes.append(arc)
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0
+            spin.toValue = (i == 0 ? 1 : -1) * 2 * Double.pi
+            spin.duration = i == 0 ? 38 : 27
+            spin.repeatCount = .infinity
+            arc.add(spin, forKey: "spin")
+        }
+        // The core: soft emitted light, eyes closed.
+        let d = R * 0.7
         orb.bounds = CGRect(x: 0, y: 0, width: d, height: d)
         orb.cornerRadius = d / 2
-        orb.position = CGPoint(x: b.midX, y: b.height * 0.1)
-        root.addSublayer(orb)
-        for dx in [-0.21, 0.21] {
+        orb.position = c
+        orb.shadowOpacity = 0.9
+        orb.shadowRadius = 18 * scale
+        orb.shadowOffset = .zero
+        reactor.addSublayer(orb)
+        for dx in [-0.19, 0.19] {
             let lid = CALayer()
-            lid.bounds = CGRect(x: 0, y: 0, width: d * 0.19, height: d * 0.07)
-            lid.cornerRadius = d * 0.035
+            lid.bounds = CGRect(x: 0, y: 0, width: d * 0.17, height: d * 0.055)
+            lid.cornerRadius = d * 0.027
             lid.backgroundColor = NSColor(srgbRed: 0.04, green: 0.06, blue: 0.12, alpha: 1).cgColor
-            lid.position = CGPoint(x: d / 2 + d * dx, y: d * 0.44)
+            lid.position = CGPoint(x: d / 2 + d * dx, y: d * 0.46)
             orb.addSublayer(lid)
         }
         let breathe = CABasicAnimation(keyPath: "transform.scale")
         breathe.fromValue = 1.0
-        breathe.toValue = 1.06
-        breathe.duration = 3.2
+        breathe.toValue = 1.07
+        breathe.duration = 3.6
         breathe.autoreverses = true
         breathe.repeatCount = .infinity
         breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         orb.add(breathe, forKey: "breathe")
+        let glow = CABasicAnimation(keyPath: "opacity")
+        glow.fromValue = 0.75
+        glow.toValue = 1.0
+        glow.duration = 3.6
+        glow.autoreverses = true
+        glow.repeatCount = .infinity
+        reactor.add(glow, forKey: "glow")
+        style(statusLine, .systemFont(ofSize: 13 * scale, weight: .medium), 0.42)
 
         layoutText()
     }
@@ -212,7 +273,8 @@ final class JarvisGlowView: ScreenSaverView {
         let quoteTop = b.height * 0.36
         quoteText.frame = CGRect(x: (b.width - width) / 2, y: quoteTop - qh, width: width, height: qh)
         quoteAuthor.frame = CGRect(x: 0, y: quoteTop - qh - 28 * scale, width: b.width, height: 20 * scale)
-        dayLine.frame = CGRect(x: 0, y: b.height * 0.16, width: b.width, height: 22 * scale)
+        dayLine.frame = CGRect(x: 0, y: quoteTop - qh - 66 * scale, width: b.width, height: 22 * scale)   // under the author
+        statusLine.frame = CGRect(x: 0, y: b.height * 0.03, width: b.width, height: 18 * scale)
     }
 
     // MARK: Ticking
@@ -267,6 +329,8 @@ final class JarvisGlowView: ScreenSaverView {
                 g.colors = [col.withAlphaComponent(1).cgColor, col.withAlphaComponent(0).cgColor]
             }
             orb.backgroundColor = pal[0].cgColor
+            orb.shadowColor = pal[0].cgColor
+            reactorStrokes.forEach { $0.strokeColor = pal[0].cgColor }
             aurora.opacity = photos.isEmpty ? (p == "night" ? 0.85 : 1) : 0.45
         }
 
@@ -283,13 +347,34 @@ final class JarvisGlowView: ScreenSaverView {
             layoutText()
         }
         if let remaining = snapshot["remaining"] as? Int {
+            // Privacy: counts and times only — never titles or names (anyone can see a lock screen).
+            var next = (snapshot["next"] as? String).map { " · next at \($0)" } ?? ""
+            if let iso = snapshot["nextStart"] as? String, let start = ISO8601DateFormatter().date(from: iso) {
+                let mins = Int(start.timeIntervalSince(now) / 60)
+                if mins >= 0 && mins < 120 { next += mins == 0 ? " · starting now" : " · in \(mins) min" }
+            }
             if remaining == 0 {
                 dayLine.stringValue = "Nothing else on the calendar today"
             } else {
-                let next = (snapshot["next"] as? String).map { " · next at \($0)" } ?? ""
                 dayLine.stringValue = "\(remaining) meeting\(remaining == 1 ? "" : "s") left today\(next)"
             }
         }
+        var bits: [String] = []
+        if let pct = Self.battery() { bits.append("Battery \(pct)%") }
+        if snapshot["listening"] as? Bool == true { bits.append("Say \u{201C}Hey Jarvis\u{201D}: the time and the date work while locked") }
+        statusLine.stringValue = bits.joined(separator: "   ·   ")
+    }
+
+    /// Internal battery percentage (nil on a desktop).
+    static func battery() -> Int? {
+        guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
+        for ps in list {
+            guard let d = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any],
+                  let cur = d[kIOPSCurrentCapacityKey] as? Int, let max = d[kIOPSMaxCapacityKey] as? Int, max > 0 else { continue }
+            return cur * 100 / max
+        }
+        return nil
     }
 
     override var hasConfigureSheet: Bool { false }
