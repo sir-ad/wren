@@ -258,11 +258,9 @@ def numbers_tables(title, blocks):
                     t = s(v)
                     if t:
                         kinds[ci].add("text")
-                        # text that Numbers might reinterpret (formula, date, number) is pinned as text
-                        if t.startswith("=") or re.search(r"\d", t):
-                            out.append({"text": t})
-                        else:
-                            out.append(t)
+                        # Pin all text as text: Numbers otherwise reinterprets it ("Jul" became the date
+                        # "July", "=…" a formula, "1-2" a date).
+                        out.append({"text": t})
                     else:
                         out.append("")
             cells.append(out)
@@ -490,9 +488,13 @@ function run() {
 """
 
 JXA_KEYNOTE = PRELUDE + r"""
-function pickMaster(doc, prefs) {
-  var names = doc.masterSlides.name();
-  for (var i = 0; i < prefs.length; i++) if (names.indexOf(prefs[i]) >= 0) return doc.masterSlides[prefs[i]];
+// Keynote 12+ calls master slides "slide layouts" (slideLayouts / baseLayout), and rejects a theme
+// passed while making the document, so: make a plain document, then set the theme.
+function pickLayout(doc, prefs) {
+  var names = [];
+  try { names = doc.slideLayouts.name(); } catch (e) { return null; }
+  for (var i = 0; i < prefs.length; i++) if (names.indexOf(prefs[i]) >= 0) return doc.slideLayouts[prefs[i]];
+  for (var j = 0; j < names.length; j++) if (/title/i.test(names[j]) && /bullet/i.test(names[j]) && !/photo/i.test(names[j])) return doc.slideLayouts[names[j]];
   return null;
 }
 function setText(item, text) { try { item.objectText = text; } catch (e) {} }
@@ -501,17 +503,18 @@ function run() {
   var app = Application('Keynote');
   var was = app.running();
   var themes = app.themes.name();
-  var wanted = ['Black', 'Basic Black', 'Gradient', 'Dark'];
+  var wanted = ['Black', 'Basic Black', 'Dynamic Dark', 'Gradient'];
   var theme = null;
   for (var i = 0; i < wanted.length && !theme; i++) if (themes.indexOf(wanted[i]) >= 0) theme = wanted[i];
-  var doc = theme ? app.Document({documentTheme: app.themes[theme]}).make() : app.Document().make();
-  var bullets = pickMaster(doc, ['Title & Bullets', 'Title, Bullets & Photo', 'Bullets', 'Title & Subtitle']);
+  var doc = app.Document().make();
+  if (theme) { try { doc.documentTheme = app.themes[theme]; } catch (e) { theme = null; } }
+  var bullets = pickLayout(doc, ['Title & Bullets', 'Bullets']);
   var title = doc.slides[0];
   setText(title.defaultTitleItem, a.title);
   setText(title.defaultBodyItem, a.subtitle || '');
   for (var j = 0; j < a.slides.length; j++) {
     var S = a.slides[j];
-    doc.slides.push(bullets ? app.Slide({baseSlide: bullets}) : app.Slide());
+    doc.slides.push(bullets ? app.Slide({baseLayout: bullets}) : app.Slide());
     var sl = doc.slides[doc.slides.length - 1];
     setText(sl.defaultTitleItem, S.title);
     setText(sl.defaultBodyItem, S.body);
