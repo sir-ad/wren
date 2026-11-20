@@ -361,10 +361,34 @@ final class FnMonitor {
         start()
     }
 
+    private var fnWasDown = false
+    private var loggedCodes = Set<UInt16>()
+
+    private var sawAnyFlags = false
+
     private func handleFlags(_ e: NSEvent) {
+        if !sawAnyFlags { sawAnyFlags = true; jarvisLog("dictation key: first modifier event (code \(e.keyCode))") }
         let key = Self.key
-        guard e.keyCode == key.code else { return }
-        let down = e.modifierFlags.contains(key.flag)
+        let down: Bool
+        if key == .fn {
+            // Follow the fn flag itself, not one key code: the Globe key can arrive as 63 or 179
+            // depending on keyboard and SDK, and a code-only match silently ignores it.
+            // Some keyboards/macOS builds deliver the fn press without the .function flag, so also ask
+            // the hardware whether fn (63) or Globe (179) is physically down right now.
+            let isDown = e.modifierFlags.contains(.function)
+                || CGEventSource.keyState(.combinedSessionState, key: 63)
+                || CGEventSource.keyState(.combinedSessionState, key: 179)
+            if !loggedCodes.contains(e.keyCode) {
+                loggedCodes.insert(e.keyCode)
+                jarvisLog("dictation key: code \(e.keyCode), flags 0x\(String(e.modifierFlags.rawValue, radix: 16)), fn down \(isDown)")
+            }
+            guard isDown != fnWasDown else { return }   // another modifier changed while fn was held
+            fnWasDown = isDown
+            down = isDown
+        } else {
+            guard e.keyCode == key.code else { return }
+            down = e.modifierFlags.contains(key.flag)
+        }
         DispatchQueue.main.async {
             if down {
                 self.downAt = Date()
@@ -378,6 +402,7 @@ final class FnMonitor {
                     return
                 }
                 if !self.active { self.active = true; self.onStart() }
+                else { jarvisLog("dictation key: down ignored (already active)") }
             } else {
                 guard self.active, !self.locked else { return }
                 let held = Date().timeIntervalSince(self.downAt ?? Date())
@@ -403,7 +428,7 @@ final class FnMonitor {
 
     private func finish() { active = false; onStop() }
     /// Dictation couldn't start (Jarvis busy): forget the key state so push-to-talk isn't locked out.
-    func reset() { active = false; locked = false; lastTapUp = nil }
+    func reset() { active = false; locked = false; lastTapUp = nil; fnWasDown = false }
     private func cancel() { active = false; locked = false; onCancel() }
     var isLocked: Bool { locked }
 }

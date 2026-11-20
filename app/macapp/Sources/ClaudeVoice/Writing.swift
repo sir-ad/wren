@@ -64,7 +64,6 @@ final class WritingAssist {
     }
 
     private func key() {
-        AmbientTouch.lastKeyAt = Date()          // hand gestures pause while you type
         guard Self.enabled else { return }
         let now = Date()
         stamps.append(now)
