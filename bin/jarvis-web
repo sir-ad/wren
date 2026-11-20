@@ -48,7 +48,9 @@ const GUARD =
   "would be one of those, stop instead.";
 
 function log(line) {
-  try { fs.appendFileSync(LOG, `${new Date().toISOString().slice(0, 19).replace("T", " ")}  web: ${line}\n`); } catch {}
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  try { fs.appendFileSync(LOG, `${stamp}  web: ${line}\n`); } catch {}
 }
 
 function help(code = 2) {
