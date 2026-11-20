@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "jarvis-hands": {
+      "type": "stdio",
+      "command": "__JARVIS_HOME__/.local/bin/peekaboo",
+      "args": [
+        "mcp",
+        "serve",
+        "--allow-foreground"
+      ],
+      "env": {}
+    }
+  }
+}

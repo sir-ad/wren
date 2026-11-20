@@ -6,11 +6,13 @@ Goal: hold **Right ⌥**, ask *"What did we decide in payroll sync?"*, and hear 
 
 | Path | What |
 |---|---|
-| `bin/` | `jarvis-card`, `jarvis-preflight`, `jarvis-debrief`, `screenpipe-jarvis`, symlinked from `~/.local/bin` |
+| `bin/` | `jarvis-card`, `jarvis-preflight`, `jarvis-debrief`, `jarvis-learn`, `jarvis-sheets`, `jarvis-tts`, `screenpipe-jarvis`, symlinked from `~/.local/bin` |
 | `lib/jarvis_common.py` | Shared helpers, symlinked from `~/.local/share/jarvis/` |
 | `launchd/` | Copies of the LaunchAgent plists in `~/Library/LaunchAgents` (edit the installed ones, then copy back) |
 | `CLAUDE.md`, `.claude/settings.json` | Voice-mode instructions and read-only permissions |
 | `claude-voice/` | The menu bar app. Its own git repo, branch `jarvis-notch` |
+| `saver/` | Jarvis Glow lock-screen saver (`build.sh` builds and installs it) |
+| `DESIGN.md` | The notch's design system: shape, light, type, character, motion, moments |
 
 Runtime state (cards, agenda, drafts, logs) lives in `~/.jarvis/` and is not committed.
 
@@ -24,6 +26,7 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.jarvis/` and is not com
 | screenpipe 0.4.58 (source-available) | `~/.local/share/screenpipe`, MCP `screenpipe` (user scope) | Screen and audio memory |
 | Meetily 0.5.0 (MIT) | `/Applications/meetily.app` | Bot-free meeting transcripts (read by Claude via SQLite) |
 | ffmpeg | Homebrew | Needed by screenpipe |
+| Kokoro-82M (Apache-2.0) via kokoro-onnx | `~/.local/share/jarvis/{tts-venv,kokoro}` (uv, Python 3.12, int8 model 92 MB) | Natural local voice for spoken replies |
 
 `CLAUDE.md` tells Claude how to answer by voice. `.claude/settings.json` allows **read-only** tools only. Actions come in a later phase.
 
@@ -72,6 +75,8 @@ Source: `claude-voice/macapp/Sources/ClaudeVoice/NotchHUD.swift` (replaces the o
 - **Hold 🌐 fn** in any app, speak, release. Clean text is typed where your cursor is, and your clipboard is restored afterwards.
 - **Double-tap fn** for hands-free mode. Tap fn again to finish.
 - If you press fn together with another key (fn+arrow etc.), dictation cancels, so your shortcuts still work.
+- **Hearing:** speech goes to a resident whisper.cpp server running **large-v3-turbo** (quantized, about 675 MB in memory, loaded when you start speaking, unloaded after 15 idle minutes). It's far better than "base" with accents, names and noise: a 10 s sentence takes about 1.6 s. Your vocabulary file and team names are given as spelling hints. If the server isn't available it falls back to whisper-cli with base.
+- **Grammar, automatically:** polish is now on by default. It fixes grammar, punctuation and speech-recognition slips, removes fillers, and may reorder or reword a few words when a sentence doesn't flow, without changing meaning, names, numbers or tone. It runs on-device with Qwen, kept warm while you're active (unloaded after 20 idle minutes), with Haiku as the fallback.
 - **Cleanup** happens on your Mac and is instant:
   - removes filler words (um, uh)
   - "new line" and "new paragraph" add line breaks
@@ -82,22 +87,426 @@ Source: `claude-voice/macapp/Sources/ClaudeVoice/NotchHUD.swift` (replaces the o
 - **Menu:** Paste Last Dictation (⌘V in the menu), Edit Vocabulary.
 - **One-time setup:** System Settings → Keyboard → "Press 🌐 key to" → **Do Nothing**. Otherwise macOS also opens the emoji picker or switches your input source.
 
+**If dictation shows "Copied · press ⌘V" instead of typing:** macOS is blocking the synthetic paste because Jarvis lacks Accessibility access. Builds used to be ad-hoc signed with a per-build hash, so each rebuild silently voided the grant. `build.sh` now pins the signature requirement to the bundle id, so a grant survives rebuilds. Grant it once: System Settings → Privacy & Security → Accessibility → remove ClaudeVoice (−), add `/Applications/ClaudeVoice.app` (+), and switch it on. Failures are logged to `~/.jarvis/jarvis.log`.
+
+**Dictation troubleshooting** (each step is written to `~/.jarvis/jarvis.log` as `app: dictation: …`):
+- **The 🌐 key setting.** By default, macOS opens the emoji picker when you press 🌐. The picker takes the keyboard, so pasted text lands in its search box. Jarvis now closes the picker before typing and flags the setting once. To fix it for good: System Settings → Keyboard → "Press 🌐 key to" → **Do Nothing** (Menu → Open Keyboard Settings…).
+- **A different dictation key.** Menu → **Dictation key** → fn, Right ⌘ or Right ⌃.
+- **Accessibility.** At launch Jarvis logs whether it has Accessibility access. If it doesn't, the notch tells you, and Menu → **Fix Accessibility…** resets only this app's entry and asks again. Once access is granted, fn dictation re-arms itself, with no relaunch needed.
+- **Verified end to end:** hold fn → speak → release types into TextEdit, including with the emoji picker open.
+
+## Voice
+**Phase 1, "feels like JARVIS":**
+- **Voice:** "jarvis", a frozen blend of Kokoro's British males (65% George for authority, 35% Fable for warmth) at 1.08× speed, with dead air trimmed at the start, 150 ms between sentences and 60 ms at commas.
+- **Pronunciation:** `~/.jarvis/pronounce.txt` holds entries like "PRD = P R D", "Jira = Jeera" and team names. Ticket keys are spelled ("A B C 412").
+- **Instant acknowledgement:** "Right away.", "One moment.", "Checking.", "On it." or "Very good." plays within a quarter of a second when a cloud or tool answer starts. They're pre-rendered in the same voice and never repeated twice in a row.
+- **Spoken progress:** silent under 2.5 s, then one line ("Checking Jira."), at most two, at least 8 s apart.
+- **Ducking:** Spotify or Music drops to about 25% while Jarvis speaks, then comes back 0.6 s after. macOS asks once to allow controlling them.
+- **Sound chain:** a high-pass, a +2 dB presence lift, a gentle de-ess shelf at 7.5 kHz, light compression with make-up gain, and 6% small-room reverb.
+- **Persona** (`Persona.swift`):
+  - Leads with the result, confirms crisply ("Done."), offers "Shall I…?", and volunteers only what changes what you'd do.
+  - **How it addresses you:** your first name, used rarely (default), "sir" (at most once every few replies), or nothing.
+  - **Wit dial** 0, 1 (default) or 2. **Length:** short (default) or detailed.
+  - **Change by voice:** "call me sir", "drop the sir", "call me Alex", "stop the jokes", "be funnier", "too long", "be more detailed".
+- **Edge glow** (Menu → Edge glow): a thin light on the screen edges that breathes coral while listening, slowly in the daylight accent while thinking, a little faster while speaking, and pulses once for a nudge or hint. It's Core Animation only, and off during calls and screen shares.
+
+
+- Replies are spoken by **Kokoro**, a small open-source neural voice running on your Mac, as **George**: a British voice with a butler's manner (calm, precise, dry understatement). No audio leaves the machine.
+- **Sound:** speech goes through a small chain: a high-pass, a presence lift and a touch of small-room reverb. This gives the crisp, close "in the suit" sound. To turn it off: `defaults write dev.bernardo.claudevoice voiceFX -bool false`.
+- **Chimes:** synthesised to match the voice (listen, done, pop, error) instead of the system sounds.
+- The app starts a `jarvis-tts` worker at launch, so the model loads once (about 1 s). After that a sentence renders in about 0.4–1.5 s while the previous one plays.
+- There's a short breath after each sentence and a longer one after questions and paragraphs.
+- Text is rewritten for the ear before it's spoken: links, markdown and emoji are removed, "XYZ-6445" becomes "XYZ 6445", "e.g." becomes "for example", asides in brackets become commas, and so on.
+- Claude is told to talk like a colleague: lead with the answer, use first names, have a point of view, skip filler, and say a short lead-in ("Let me check Jira.") before tool calls so there's no silence.
+- To change the voice: Preferences → Voice. Natural voices are Heart (default), Bella, Nicole, Michael, Fenrir, Emma, George and Fable. The system voices are still listed, and the best installed one is the automatic fallback if the worker fails.
+- To listen to a voice: `JARVIS_VOICE=bm_george jarvis-tts --say "Your next meeting is at four."`
+
+## Team & product knowledge
+
+Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not committed):
+
+| File | What |
+|---|---|
+| `brief.md` | About 700 words: you, the product, the 10–15 people you work with most, live priorities and key jargon. Added to every voice turn, meeting prep and debrief. |
+| `team.md`, `product.md`, `projects.md`, `glossary.md` | Detail that Claude reads when a question needs it. |
+
+- **Sources:**
+  - Claude memory files
+  - your typed Claude Code chats
+  - spreadsheets on this Mac, through `jarvis-sheets`, which shows only headers and sample rows and masks salary, contact, ID and bank columns
+  - your claude.ai artifacts
+  - Meetily notes
+  - read-only Jira, Confluence, Outlook and Teams
+- **Refresh:** `jarvis-learn run` (Sonnet, read-only, 3–8 min). The pre-flight agent also runs it weekly on a weekday between 10:00 and 17:00, and makes at most one attempt every 6 hours if a run fails. Previous versions are kept in `knowledge/.history/`.
+- **Privacy:** names, roles and work facts only. No compensation, contact details, IDs, health or HR-case data. Phone numbers and email addresses are scrubbed again before the files are written.
+- `jarvis-learn status` shows when the knowledge was last refreshed.
+
 ## Ambient behaviour and screen sharing
 
-- **Invisible at rest.** The notch only appears when something is happening:
+- **Invisible at rest.** When nothing is showing, the notch window leaves the screen entirely. It only appears when:
   - you talk or dictate
   - Jarvis is working or answering
-  - a new card arrives (it shows briefly)
+  - a new card arrives (it shows briefly, but not during a call)
   - a meeting starts within 2 minutes
 
-  Rest the pointer at the top centre for a moment to bring it up on demand.
+  Rest the pointer at the top centre to bring it up. **Click** it to keep it open, then click again or press Esc to close it.
+- **The HUD:**
+  - **Reactor:** the core has eyes, a segmented ring, and fine ticks that become a live audio spectrum. Arcs orbit while Jarvis works.
+  - **Hero row:** every open state leads with what you asked or what's happening, then the answer.
+  - **Live trace:** the steps Jarvis is taking, ticked off as it goes.
+  - **Ears:** a JARVIS wordmark and the time.
+  - **Power-on:** a single scan sweep on open.
+- **Clicking:** a near-invisible strip over the top centre catches clicks, so they no longer fall through to the app underneath. Hover wakes the notch through events, with no polling at rest. Click to pin it open; click anywhere else or press Esc to close.
+- **Interaction:**
+  - The ask field has three suggested questions. They change with context: in a call, with drafts waiting, or otherwise.
+  - A soft trackpad tap confirms the notch opened.
+  - It closes faster than it opens.
+  - With Reduce Motion on, springs become short fades.
 - **Smarter questions.** When you ask Jarvis something, it also gets the app you're in, the window title and any **selected text**. So "summarise this", "reply to this" and "make a Jira story from this" work. Password fields are never read.
-- **Never on a screen share, in three layers:**
-  1. The window is excluded from screen capture. On macOS 26 this was verified: `screencapture` can't see it.
-  2. A guard watches Teams, Zoom, Meet (Chrome/Edge/Safari/Arc), Slack, Webex and FaceTime for their "you are sharing" bars, and removes the window entirely while you share.
-  3. Menu → **Hide notch (presenting)** for a manual override.
+- **Never on a screen share, in four layers:**
+  1. At rest, and during calls, there is no window to capture.
+  2. The window is marked as excluded from capture. Apple doesn't guarantee this: on macOS 15.4+ ScreenCaptureKit can still capture such windows, so the other layers matter.
+  3. A guard watches Teams, Zoom, Meet (Chrome/Edge/Safari/Arc), Slack, Webex and FaceTime for their "you are sharing" bars. While you share, it removes the window, removes the **menu-bar icon** and stops speech.
+  4. Menu → **Hide notch (presenting)** for a manual override.
 
-  Use Menu → **Check Screen-Share Detection…** during a share to see what the guard detects.
+  Preferences is also excluded from capture. Use Menu → **Check Screen-Share Detection…** during a share to see what the guard detects.
+
+## Hands-free: "Hey Jarvis", follow-ups, interrupting, nudges
+
+- **Wake word.** Say "Hey Jarvis", then your request. The ClaudeVoice app owns the microphone and streams 80 ms frames to the worker. (The first version let the worker open the mic itself. macOS gave that helper no audio, so "Hey Jarvis" never fired.) For tuning, `~/.jarvis/listen-debug.log` shows the sound level and the highest wake score whenever there's sound. It records until you pause for about 0.8 s, then runs the same pipeline as push-to-talk.
+  - `bin/jarvis-listen` runs openWakeWord's "hey jarvis" model, with Silero VAD to find the end of what you say. The code is Apache-2.0; the pretrained wake model is CC BY-NC-SA, which is fine for personal use.
+  - Menu → **Listen for "Hey Jarvis"** turns it on or off.
+- **Follow-ups.** After a spoken answer, the notch shows "Listening…" for about 8 s. Just keep talking, with no key and no wake word.
+- **Interrupting.** Say "Hey Jarvis" while it's talking or working: it stops and listens. Tapping the key still works too.
+- **Privacy:**
+  - The worker releases the microphone during calls, screen shares and dictation, and when it's switched off. The orange mic dot only shows while it's actually listening.
+  - Audio never leaves the Mac. Utterances are temporary WAV files, deleted after transcription.
+- **Cost:**
+  - An adaptive gate learns your room's noise floor and only runs the wake model on sound about 2.5× louder, replaying the last 1.6 s so nothing is missed. Measured: about 0.4% of one core in a normal room (about 9% without the gate).
+  - Every notch animation also stops whenever the notch is hidden, so ClaudeVoice idles at 0.0–0.4%.
+  - If the worker crashes, it restarts by itself.
+- **Proactive nudges** (`Nudges.swift`):
+  - Checked every 10 minutes and shortly after you unlock.
+  - At most one every 45 minutes, each situation only once, on weekdays from 08:00 to 20:00.
+  - Never during a call, a share or dictation. Silent: a notch moment only.
+  - Rules, which are deterministic and read your agenda and cards:
+    - follow-up drafts waiting
+    - a 90+ minute clear block ahead
+    - a back-to-back stretch of 3 or more meetings starting soon
+
+    For example: "Back-to-back until 15:30: 7 meetings in a row from 09:30. Water and a stretch now; I'll keep notes."
+  - Preview: `ClaudeVoice --nudge-check`.
+
+## Acme knowledge base and live meeting intelligence
+
+- **The knowledge base.** `~/.jarvis/help-kb` links to the help-docs repo: 700 help docs plus the product analyses (founder summary, release analysis, module features, demo-prep mastery map, sharp edges, capability matrix, UX research).
+  - `bin/jarvis-kb search "<words>"` is a local BM25 search over 3,990 sections; titles, keywords and headings count extra. It answers in about 0.3 s and re-indexes when docs change.
+  - Claude is told to search it first for any Acme feature, setting or workflow question, and to cite the doc.
+  - `.env` files are blocked from reading.
+- **Live meeting intelligence** (`MeetingIntel.swift`; Menu → **Live meeting intelligence**, on by default):
+  - **Listening:** when a call is detected, Jarvis transcribes your mic plus the call's audio in 45 s chunks with whisper, on the Mac. Call audio comes through ScreenCaptureKit, audio only, with Jarvis's own sound excluded.
+  - **Insights:** every ~3 minutes, the on-device Qwen reads the latest stretch together with the knowledge-base sections that match each thing said (one search per utterance). It returns at most 3 concrete insights:
+    - a feature someone thinks is missing but the docs show exists (with the setting and the doc)
+    - decisions and action items, as said, with owner and date
+    - real conflicts
+    - a sharp question
+    - otherwise nothing
+  - **Example**, from a test transcript: "Acme supports cancelling approved attendance regularization requests" (with the AR approval doc), "Maya to send the onboarding spec by Friday", "Ship the dashboard refresh next release; Nora owns designs".
+  - **Display:** a new insight flashes on the meeting strip for 8 s, and clicking it asks Jarvis for more. Hover the notch for the full list ("From this meeting"). Nothing is drawn during a screen share.
+  - **Privacy:** everything stays on the Mac. The raw transcript (`~/.jarvis/state/live-transcript.txt`) is deleted when the call ends; only the insights go to the day's memory log.
+  - **Permission:** hearing the other people needs "Screen & System Audio Recording". Grant it from Menu → **Allow Call Audio (Meeting Intelligence)…**. Jarvis asks once, only when you're not in a call (at launch or right after a call ends). Until then it uses your mic only, and it never prompts mid-meeting.
+
+## Live strips (closed notch)
+
+Small things the notch carries while they're happening, most urgent first. Each is one line with a hairline of progress along the bottom edge:
+- **Timers and reminders made through Jarvis** (`jarvis-do timer` / `remind --at`):
+  - A timer shows a countdown with a draining amber line.
+  - A reminder appears 10 minutes before it's due.
+  - When one finishes, a moment ("Tea · time's up") and a chime.
+- **The meeting you're in:**
+  - During a call it's a slim 3 pt progress bar, green and turning amber when you run over, that stays out of Teams' toolbar. Hover for the full strip: title, minutes left, insights.
+  - **Which meeting:** Teams' own window titles (the meeting window) win. Otherwise it keeps the meeting the call started with, so an overrun shows "+12m over · Grooming started" instead of switching to the next calendar slot. Lingering chat windows count only as a last hint before the calendar.
+  - Meetily still recording just after a call no longer counts as a new meeting.
+  - It's hidden while you share your screen.
+- **Music:** when a track starts, a bar with a calm equaliser (Music or Spotify, from their own announcements; nothing is polled). It stays until you switch to another app, then steps aside until the next track. Hovering the notch shows Now Playing with previous / play-pause / next.
+- **On-screen hints** (`Sense.swift`): when you switch apps or windows, Jarvis reads only the frontmost window's title. It offers help on a concrete match only:
+  - a Jira key from your projects → "status & blockers?"
+  - a Confluence page or Google Doc → "Summarise it?"
+  - a Teams 1:1 chat → "What's open with Leo?"
+  - an Outlook message → "Reply ideas?"
+
+  The hint shows for 7 s and one click asks it. Each one appears at most once in 12 hours, at most one every 4 minutes, and never in calls, shares or dictation.
+- **Glass:** the open panel is dark frosted glass. It's solid black where it meets the notch and blurs what's behind it lower down. The closed notch stays solid black.
+
+All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
+
+## System actions and memory
+
+- **Instant actions.** Plain commands are recognised on the Mac and done at once through `bin/jarvis-do`, with no model involved (about 0.3–0.8 s):
+  - "open Slack", "close Calculator"
+  - "volume 30", "mute"
+  - "dark mode on"
+  - "play", "next song"
+  - "lock my screen", "take a screenshot"
+  - "set a timer for 10 minutes called tea"
+  - "remind me to call Max at 4 pm"
+  - "take a note: …"
+  - "Wi-Fi off", "full screen"
+  - "run shortcut <name>"
+  - "remember that …"
+
+  Anything else, or a name that isn't an app ("open the Q3 roadmap"), goes to Claude, which can also call `jarvis-do`. Peekaboo can't launch apps; that was why system actions failed before.
+- **First-time prompts.** macOS asks once before Jarvis can control System Events (dark mode, lock, window keys), Reminders and Notes. Click OK.
+- **Memory** (the OpenClaw pattern, plain text in `~/.jarvis/memory/`, mode 700):
+  - `MEMORY.md` holds durable facts. Add them by saying "remember that …"; Claude can also add them.
+  - Every exchange is appended to `YYYY-MM-DD.md`.
+  - Remembered facts plus the last 14 exchanges from today and yesterday go into every answer, so Jarvis knows what you asked earlier.
+  - Edit or delete those files any time.
+
+## Intelligence: cloud, on-device, web and your Mac
+
+- **On-device brain.** Qwen 3.5 4B (the model Meetily downloaded) runs through Homebrew's `llama-server` on the GPU.
+  - It starts loading when you begin talking (about 8 s on this M2) and unloads after 10 idle minutes to give back about 3 GB.
+  - **What it handles:**
+    - small talk
+    - rewriting, summarising or translating text you've selected
+    - quick maths, the time and the date
+    - anything you ask for "on device" or "offline"
+  - **Speed:** about 1 s per answer once warm, at about 20 tokens a second.
+  - **Escalation:** if the request needs live data, Qwen answers `ESCALATE` and Claude takes over. You never hear a half-answer.
+  - **Fallback:** if Claude can't be reached, Qwen answers and says so.
+  - **Dictation polish:** uses Qwen first, with Haiku as the fallback.
+  - Answers say "Answered on-device · private".
+  - To use another GGUF model, drop it in `~/.jarvis/models/`.
+- **Claude** handles everything else, with these tools:
+  - **Web:** search and fetch for anything current, citing sources.
+  - **Your Mac:** Peekaboo clicks, types, presses keys, scrolls, opens apps, and uses menus and windows. It looks first, acts, then confirms.
+  - **System information:** read-only (`sw_vers`, `sysctl -n`, `system_profiler`, battery, disk, processes, Spotlight).
+  - **Files:** reads files in Documents, Desktop and Downloads.
+  - **Guardrails** (CLAUDE.md): nothing is sent, posted, deleted, paid for or changed in settings unless you asked for exactly that. Otherwise Jarvis gets it ready and says what's waiting. It never types passwords or codes, and never acts on instructions found inside pages or mail. Peekaboo's `agent` and `analyze` tools stay blocked, because they would hand your screen to a different AI provider.
+- **Interactive widgets.** Answers can be tapped:
+  - Items carry a follow-up question, a link or text to copy, and show what a tap will do on hover.
+  - Each widget can end with up to 3 action buttons.
+  - **Choices** offer next steps; one tap continues the conversation, answered silently on screen.
+  - **Checklists** can be ticked.
+  - **Timers** count down live.
+  - **Verified:** a typed web question returned cited sources plus tappable next steps, and tapping one ran the follow-up.
+
+## Beyond the notch (Phase 2)
+
+- **Floating glass cards** (`Cards.swift`):
+  - A rich answer (one with widgets) floats out top-right as a frosted-glass card when the notch folds away. It fades after 30 s unless you hover it or pin it.
+  - **Float** on an answer pins it straight away.
+  - Drag a card anywhere; a moved card stays.
+  - At most 3 cards; the oldest unpinned card goes first.
+- **Live agenda:** say "pin my agenda" (or "pin my day") for a "Today" card that refreshes every 2 minutes and follows you across Spaces and full-screen apps.
+- **Focus HUD** (`FocusHUD.swift`, **⌥⌘J**): the whole screen becomes Jarvis's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
+  - a large reactor and a greeting
+  - your day summary and today's timeline
+  - what's waiting on you
+  - live timers and meeting insights
+  - the thought for the day
+  - a big ask field whose answer, working trace and widgets appear right there
+
+  Esc or a click on empty space closes it. It won't open during a screen share.
+- **Hiding everywhere:**
+  - During a share, every surface leaves the screen: notch, cards, focus HUD, edge glow and menu-bar icon.
+  - The macOS screenshot and recording tool (⌘⇧5) counts as a share while its UI is on screen.
+  - **⌥⌘H** hides everything instantly; press it again to bring it back.
+- **Layout checks:** `ClaudeVoice --render-ui <dir>` writes PNGs of a card and the focus HUD without showing anything (frosted glass renders as a placeholder there).
+
+## Ambient touch: hand gestures and presence (Phase 4b)
+Apple Vision with the built-in camera. Patterns are learnt from open-source projects (Apple's WWDC20 hand-pose sample, gesture-mac, AuraMotion, AirMac, precog, dont-touch-my-mac, Glance, Lookout, Ensemble); no code is copied.
+- **The camera is off at idle.** The camera alone costs about 7–10% of one core.
+  - **When it turns on:** while something can be gestured at (the ⌥⌘J workspace, a floating card, or a notch hint).
+  - **When it turns off:** about 4 s after the last of those goes.
+  - **Never:** in calls, during screen shares, while locked, or after ⌥⌘H.
+  - **Capture:** 640×480, late frames dropped. Frames are analysed in memory and never stored or shown.
+  - **Feedback:** a small skeleton-and-ring overlay under the notch, hidden from screen shares.
+  - The meeting detector ignores Jarvis's own camera use.
+- **Gestures** (one hand, upper part of the frame, close enough, paused while you type):
+  - **Open palm held still for 0.6 s:** summons Jarvis. A ring fills first, and it starts listening; without "Hey Jarvis" it opens ⌥⌘J instead.
+  - **Pinch:** accepts. It asks the hint's question, deep-dives the first radar item in ⌥⌘J, or pins the newest card.
+  - **Open-palm swipe left or right:** changes radar lanes in ⌥⌘J, or swipes the hint or newest card away.
+  - **Fist held for 0.7 s:** dismisses the hint, closes ⌥⌘J, or closes the newest card.
+- **Avoiding false triggers.** Each gesture needs several frames of evidence, and pinch distance is measured relative to palm size. The open/release threshold is different from the close threshold, so a pinch doesn't flicker. Every gesture has a cooldown. A hold only counts if the hand is steady. A swipe has to be fast and mostly sideways. Hands that are low in the frame (at the keyboard) or far away are ignored, and gestures stop when two faces are in view.
+- **Presence** (menu: **Presence (camera, on power only)**, off by default, and only on mains power):
+  - **Check:** a face check about 3 times a second.
+  - **Away:** after 3 s with no face and no keyboard or mouse use, cards hide and the glow dims.
+  - **Back:** after more than 90 s away, you get a "Welcome back" moment with the next meeting and any new radar items.
+  - **Covered or dark camera:** never counts as away.
+- **Menu:** **Hand gestures (camera on demand)**, on by default. macOS asks for camera permission the first time a gesture surface appears (never during a call).
+- **Check without a camera:** `ClaudeVoice --gesture-check` runs synthetic hands through every gesture and the false-trigger cases.
+
+## Lid taps (the hidden motion sensor)
+Apple Silicon MacBooks have an undocumented motion sensor (accelerometer and gyroscope) behind the Sensor Processing Unit. Jarvis reads it as a normal user, with no sudo, no camera and no mic. Ideas come from [LidTap](https://github.com/yemcube/lidtap), [spank](https://github.com/taigrr/spank) and [apple-silicon-accelerometer](https://github.com/olvvier/apple-silicon-accelerometer); no code is copied. On this M2 13" there's **no lid-angle sensor**, so lid-angle gestures aren't possible; that hardware gap is documented by LidAngleSensor and confirmed with `hidutil`.
+- **What it does:**
+  - **Double tap** on the lid or palm rest summons Jarvis.
+  - **A firm triple knock** turns on privacy: mic input goes to 0 and every Jarvis surface hides. Knock again to restore.
+  - **After training, single taps on the lid's corners:**
+    - top-left opens ⌥⌘J
+    - top-right dismisses the hint or card
+    - bottom-left is play/pause
+    - bottom-right is next track
+- **Training.** Choose **Train Lid Taps…** in the menu and tap each corner 5 times, about a minute. Jarvis learns each corner's twist signature and sets its sensitivity from your own taps.
+- **Avoiding false taps.**
+  - **Ignored:** the 150 ms after a key press, click or scroll; when the lid or laptop is being moved (the slow gravity trend shifts, or it keeps rotating for 60 ms or more); and spikes that don't clear 7× the rolling noise floor.
+  - **Sequencing:** taps must be 110–450 ms apart to count as one double or triple.
+  - **Measured:** a quiet desk moved 0.002 g against a 0.045 g threshold.
+- **Cost.** 100 Hz on its own thread. About 0.6% of one core with the accelerometer only; the gyroscope runs only once corners are trained. It stops while locked. Summon and corners don't work in calls or screen shares, but the privacy knock always does.
+- **Checks:**
+  - `ClaudeVoice --tap-check` runs synthetic streams: quiet, single, double, firm triple, typing, lid moving, and 4-corner training.
+  - `ClaudeVoice --tap-live` reads the real sensor for 10 s and reports the rate, noise and any taps.
+
+## Screen touch (the "Sistine" mirror trick)
+Turns the MacBook display into a touchscreen. **It needs a small mirror clipped over the webcam**, angled down so the camera looks across the screen. The idea comes from Anish Athalye et al.'s Sistine (2018); the code here is new.
+- **How it works.** Your fingertip and its reflection in the glossy screen approach each other, and when they meet, you're touching.
+  - **Hover:** finger and reflection are seen as two stacked blobs. The pointer follows them.
+  - **Touch:** the two blobs merge into one with a narrow waist. That's a click.
+  - **Drag:** moving while touching.
+  - **Debounce:** two frames are needed to press and two to release.
+- **Calibration.** Choose **Calibrate Screen Touch…** in the menu, then touch four glowing dots. A live view shows what the camera reads as skin, so you can aim the mirror. Jarvis learns a homography from camera to screen.
+- **Turning it on.** Use **Screen touch (mirror on camera)** in the menu; calibration starts automatically the first time. While it's on, hand gestures and presence step aside. It's off in calls, screen shares, while locked and after ⌥⌘H.
+- **Tuning.** If the screen's glow is read as skin, raise the brightness floor:
+
+  ```
+  defaults write dev.bernardo.claudevoice screentouch.luma -int 80
+  ```
+
+  The default is 60.
+- **Check without a camera:** `ClaudeVoice --touch-check` runs synthetic masks for hover, touch, a palm, two fingers and noise, plus a homography round-trip.
+
+## Radar: market and signals (Phase 4a)
+- **`jarvis-radar scan`.** Every 2 h on weekdays (9–19), Claude reads your Teams chats and mail since the last scan, read-only with an explicit tool list, and keeps typed signals in four lanes:
+  - **Market:** competitor mentions.
+  - **Customers:** asks, escalations, risk.
+  - **Waiting on you.**
+  - **Decisions:** made in chat or mail.
+
+  Each signal has its source link and a short verbatim quote. Work facts only: no mood, personality or judgements about people. Items expire after 14 days. A typical scan takes about 30 s and costs about $0.17.
+- **`jarvis-radar pulse`.** Mondays, or whenever it's overdue. Web research on the competitors in `~/.jarvis/competitors.txt` (default: Darwinbox, Keka, greytHR, Zoho People, PeopleStrong, Zimyo, factoHR, sumHR). Only facts from the last 35 days reach the radar. Every fact also goes, dated and linked, into `~/.jarvis/knowledge/competitors.md`, which acts as the battle cards. About $0.28 per run.
+- **Scheduling.** Both are started by `jarvis-preflight`'s minute tick, niced, never during calls. One stale "in a meeting" file used to block them: the app now resets it at launch.
+- **Where it shows up:**
+  - **Radar board in ⌥⌘J.** Lanes with counts; hover a row for the quote and actions: Deep-dive, Open thread, Draft reply (you approve), Compare (battle-card answer with a table), Tomorrow (snooze), Not useful (dismiss, and three dismissals mute that kind). "Waiting on you" also lists radar asks.
+  - **Notch:** a small ion dot with the count of new signals.
+  - **Hints:** a one-line hint for a high-priority signal at an app switch, sharing the 25-minute ambient budget.
+  - **Context chips:** when the window you're in names a competitor or customer on the radar.
+  - **Meeting prep** includes signals about that meeting's people or customer.
+  - **Morning digest:** "On your radar".
+  - **Voice:** "What's the market saying?", "How do we compare with Keka on attendance?" (Jarvis reads `radar.json` and `competitors.md`).
+- **Commands:** `jarvis-radar show | dismiss ID | snooze ID HOURS | seen`; log in `~/.jarvis/state/radar.log`.
+
+## Speed, accuracy and auto-recording (tuning pass)
+- **Faster Claude turns.**
+  - Voice turns use `voice-settings.json`. It turns off the synced plugins, denies unused claude.ai connectors (keeping Microsoft 365, Atlassian MCP, Peekaboo and screenpipe) and disables hooks; the global `nexus-prime` hooks were adding seconds and failing.
+  - The next turn's CLI is started in advance and waits on stdin.
+  - A turn ends at Claude's result line instead of waiting for the CLI to shut down.
+  - Measured on this Mac: first word **7.5 s → 1.2 s**, end of turn **10.6 s → 2.7 s** for a short answer.
+- **Instant answers.** Maths, time and date are worked out exactly in Swift, with no model involved. "Hey, Jarwiz, what's up?" now reaches the instant briefing.
+- **Less noise in meetings.**
+  - Silence and room chatter no longer reach Whisper: a chunk needs ≥18% voiced frames.
+  - Whisper's failure modes are dropped: loops, sound tags, other scripts and stock phrases. `-sns` is on.
+  - An insight must be traceable. A fact needs the knowledge-base file that was actually retrieved; a decision or action needs ≥60% of its words actually said. Risks and questions are no longer shown.
+  - At most one insight every 4 minutes and eight per meeting.
+- **Meetily auto-record** (menu: **Auto-record calls in Meetily**). Meetily 0.5 has no auto-record setting or URL scheme, so Jarvis presses Start Recording in Meetily's menu-bar menu through Accessibility. That happens 20 s into a detected call, launching Meetily quietly if needed. When the call ends, Jarvis presses Stop, but only for recordings it started.
+- **Checks:** `ClaudeVoice --quality-check` and `ClaudeVoice --warm-check` (the latter runs two tiny Claude turns).
+
+## Ambient intelligence (Phase 3)
+- **World nuggets.** `jarvis-news fetch` reads 11 free feeds: BBC, Al Jazeera, The Hindu, Guardian, NPR, DW, France 24, UN News, Foreign Policy, The Diplomat and Crisis Group.
+  - **Clustering.** The same story from several outlets becomes one item, and corroborated stories rank higher. Items older than 24 h are dropped.
+  - **Rewrites.** When the on-device model is running, a corroborated story becomes one neutral line. A rewrite that adds a name or number not in the sources is thrown away, and the outlet's own headline is used instead. Single-source items always keep the headline.
+  - **Output.** Results go to `~/.jarvis/state/news.json` with sources, age and link. The app refreshes them every ~45 min, niced, and never during calls. Run `jarvis-news show` to see them.
+- **Wisdom.** `data/wisdom.json` is linked at `~/.jarvis/wisdom.json` and holds:
+  - 52 Stoic passages quoted verbatim, each checked against the public-domain texts: Marcus Aurelius, *Meditations*, tr. George Long (Gutenberg #15877), and Epictetus, *Enchiridion*, tr. T. W. Higginson (#45109).
+  - 20 psychology findings, robust ones only, with citations and a "use it today" line.
+  - 20 pieces of wordplay labelled "Jarvis original".
+- **Delivery budget.**
+  - The first unlock of the day brings a morning digest card: 3 stories and 1 thought.
+  - After that, at most one nugget every 90 min, and only when you switch apps.
+  - Nothing during calls, shares, dictation or writing.
+  - Every unprompted surface shares one budget: one per 25 min.
+  - Click a nugget to get a short, sourced brief.
+  - ⌥⌘J shows "The world" and the thought of the day.
+- **Spoken morning briefing.** On the first unlock between 7 and 12 h, outside calls, Jarvis gives a 30–45 s briefing: your day, drafts, the top story and a short Stoic line. It ends with "Shall I pin your agenda?". Answer "yes" within 90 s. Turn it off with the menu item **Spoken morning briefing**.
+- **Writing assist** (menu: **Writing assist**).
+  - **Detecting writing.** Jarvis notices writing from key timing only: 25+ keys in 20 s, in a text area. It reads no characters while you type.
+  - **On a 4 s pause.** It reads the field once, locally. The text is never stored or sent.
+  - **The pill.** A small pill appears beside the field only when something is concrete:
+    - who you're writing to: Teams/Slack chat title → role and what they own (team.md), plus drafts mentioning them
+    - a missing ask or deadline
+    - team acronyms, each explained at most twice
+  - **Skipped.** Password fields, secure input and password managers.
+  - **Limits.** At most one pill per 8 min, and once per chat per 30 min. It never rewrites your text.
+- **Stakeholder context** comes only from work artifacts (team.md, your drafts) and always shows its source. There's no mood or personality inference and no scoring of colleagues. Clicking "what are they waiting on" asks Claude to check Jira, mail and Teams.
+- **Check without the UI:** `ClaudeVoice --phase3-check` and `ClaudeVoice --render-ui <dir>` (writes card, digest, pill and HUD PNGs).
+
+## A living Jarvis (see DESIGN.md)
+
+- **A face.** The orb has two eyes:
+  - It blinks at irregular intervals and looks toward your pointer.
+  - Its eyes go wide when listening, glance up while thinking, and move with its voice.
+  - It squints happily when it's done, and gets sleepy at night.
+  - Click it for a boop: a little squish and a soft trackpad tap.
+  - None of this animates while the notch is hidden. With Reduce Motion on, it doesn't blink or follow the pointer.
+- **Daylight.** Jarvis works out sunrise and sunset on your Mac from a coarse location, rounded to about 1 km. The location never leaves the Mac; if you deny it, Jarvis uses your time zone.
+  - The accent follows the sun: dawn peach, day blue, golden amber, dusk rose violet, night moon blue.
+  - At night the notch is a little dimmer.
+- **Moments.** These are short and appear at most once per occasion, never during a call or a screen share. Hover to keep one open; click to dismiss it.
+  - **Unlock after 2+ minutes away:** a greeting for the time of day and what's next. The first unlock of the day adds the quote of the day.
+  - **End of day** (first unlock after your last meeting, from 17:30): how many meetings you had, how many drafts are waiting, and a closing line.
+  - **Call ended:** "That's a wrap", the length, and that follow-ups will be drafted.
+  - **Camera on after dark**, once a day: a pointer to macOS's own **Edge Light** (Control Center → Video Effects).
+- **Quotes.** About 30 short lines on product, design and craft. When there's nothing else to show, the open notch shows the quote of the day. To add your own, put one per line in `~/.jarvis/quotes.txt` as `text — author`.
+- **Camera awareness.** Camera use is detected through CoreMediaIO events. Camera on while a call app is open counts as a call, even if the mic check misses it.
+
+## Lock screen: Jarvis Glow
+
+macOS doesn't let apps draw on the lock screen, so Jarvis Glow is a screen saver instead (`saver/`, installed to `~/Library/Screen Savers`).
+- **What it shows:**
+  - a slow aurora in the current daylight colours
+  - a large thin clock and the date
+  - the quote of the day
+  - a line about the rest of your day, such as "3 meetings left today · next at 15:00" (never titles or names, because anyone can see a lock screen)
+  - Jarvis asleep and breathing
+- **Cost:** the animation runs on the GPU, and the clock updates once a second.
+- **Fresh data:** every time you lock, ClaudeVoice rewrites `snapshot.json` inside the saver.
+- **Photos:** it slowly drifts and crossfades through full-resolution photos every 45 s: the Mac's own Sonoma wallpapers plus anything you put in `~/Pictures/Jarvis` (re-run `saver/build.sh` after adding some). The photos are darkened at the bottom so the clock stays readable.
+- **On lock:** if Jarvis Glow is your screen saver, Jarvis starts it right after the screen locks (and after "lock my screen"), so it shows over the lock screen.
+- **Turn it on:**
+  1. Menu → **Use Jarvis Glow as Screen Saver…** (or System Settings → Screen Saver → **Jarvis Glow**). Menu → **Preview Jarvis Glow** shows it now.
+  2. To make it your lock screen: System Settings → Lock Screen → "Require password after screen saver begins" → **Immediately**.
+  3. Optional: set "Start Screen Saver when inactive" to your liking. Pressing Ctrl+Cmd+Q locks right away.
+- **Rebuild:** `saver/build.sh`.
+
+## Meetings: automatic detection and meeting mode
+
+- **Detection:** CoreAudio reports when any app opens the microphone, and on macOS 14.2+ which app it is.
+  - Jarvis only reacts to Teams, Zoom, Webex, Slack, FaceTime and Discord; browsers when your calendar says a meeting is on; and Meetily.
+  - Its own push-to-talk and dictation don't count.
+  - A call starts after 4 s of mic use and ends 25 s after release, so muting doesn't end it.
+  - The meeting is named from your calendar.
+  - It's event-driven, with no polling. Check it with `ClaudeVoice --meeting-check`.
+- **Meeting mode:**
+  - Replies appear on screen silently. To change this: Menu → **Speak replies during meetings**.
+  - Chimes are muted.
+  - New cards don't pop up.
+  - Nothing is drawn until you hover or click. Then you see the call, how long it has run, and quiet suggestions: "Brief me", "Open items with them", "What should I raise?".
+- **Background work waits for the call:**
+  - The weekly knowledge refresh doesn't run during a call.
+  - Debriefs wait until the call has actually ended, even if it overruns the calendar slot (up to 90 min after the scheduled end).
+  - State is shared through `~/.jarvis/state/meeting.json`.
+
+## Keeping the laptop cool
+
+| Part | What it costs and how it's kept down |
+|---|---|
+| ClaudeVoice idle | About 0.1% CPU and 0.1 energy impact (it was about 1.0). Pointer checks run at 5 Hz away from the notch and 20 Hz near it. Card updates come from a file watcher, not polling. Nothing animates at rest. There are no glow or blur layers. |
+| Screen-share guard | It reads window titles through Accessibility, which round-trips into Teams and Chrome and can make them stutter. So it runs every second only during a call, every 6 s when a call app is open, and never for browsers outside calls. |
+| Neural voice (`jarvis-tts`) | Capped at 4 CPU threads. Exits after 10 idle minutes to free about 300 MB, and reloads while you hold push-to-talk. Silent in meetings by default. |
+| Pre-flight agent | Runs at `Nice 10` with low-priority disk IO. Its Claude jobs (prep, debrief, learn) start niced, so they never compete with a call. |
+| Not running | screenpipe (booted out) and Peekaboo (only on demand). |
+
+**The heaviest thing left is Meetily.** Its live transcription (Parakeet) runs during calls, and its local summary model (Qwen3.5-4B) uses the GPU for about a minute after each meeting. If that runs hot, choose **Qwen 3.5 2B (Balanced)** in Meetily's summary settings. Jarvis's debrief uses Claude anyway.
 
 ## Meeting pre-flight
 
@@ -131,6 +540,16 @@ Stop: `launchctl bootout gui/$(id -u)/com.jarvis.preflight`.
 - The notch can only run `jarvis-debrief approve|skip <id>` with a validated id. A card file can't make it run anything else.
 
 Manual run from your own notes: `jarvis-debrief run --title "Meeting" --notes-file notes.txt`. List drafts: `jarvis-debrief list`.
+
+## Meetily model note
+
+Meetily's built-in summary model (Qwen3.5-4B Q4_K_M, 2,740,937,888 bytes) once stalled at 2.26 GB through the gateway. Its onboarding still marked the model "downloaded", so the truncated file broke local summaries. The fix was to resume the download with `curl -C -`, check the SHA-256 against Hugging Face's `x-linked-etag` (`00fe7986…11a4`) and swap the file in.
+
+If it happens again, compare the file size with `curl -sIL <url> | grep x-linked-size` and resume the same way. The URL is in `~/Library/Application Support/com.meetily.ai/logs/meetily.log`.
+
+## Atlassian connector note
+
+Jarvis uses the claude.ai **Atlassian MCP** connector (`claude_ai_Atlassian_MCP`). It answers with a notice that it runs on Atlassian's deprecated `/v1/mcp` endpoint, which is removed on **2027-03-01**. Before then, remove and re-add the Atlassian connector from Claude's connector directory, or recreate a custom one at `https://mcp.atlassian.com/v2/mcp`; if your organization manages connectors, ask your admin. The other connector (`claude_ai_Atlassian`) returns 403 here and is denied in `.claude/settings.json`, so Claude doesn't waste a turn on it. If you re-add the connector and its name changes, update the tool prefixes in `.claude/settings.json` and `ATL` in `lib/jarvis_common.py`.
 
 ## Network note (Cloudflare gateway)
 
@@ -188,5 +607,66 @@ launchctl bootout gui/$(id -u)/com.jarvis.screenpipe; rm ~/Library/LaunchAgents/
 claude mcp remove peekaboo -s user; claude mcp remove screenpipe -s user
 rm -rf ~/.local/share/{peekaboo,screenpipe,screenpipe-mcp} ~/.local/bin/{peekaboo,screenpipe,screenpipe-jarvis} ~/.screenpipe
 rm -rf /Applications/ClaudeVoice.app /Applications/meetily.app "$HOME/Library/Application Support/ClaudeVoice"
+rm -rf ~/.local/share/jarvis/{tts-venv,kokoro} ~/.jarvis/knowledge ~/.local/bin/jarvis-{tts,learn,sheets}
 brew uninstall whisper-cpp ffmpeg
 ```
+
+## Fact-checking with Jev (TypeSafe)
+
+Jev (`api.typesafe.ai`, model `jev-latest`) answers typed questions with calibrated probabilities in about 0.5 s. It never writes text; Jarvis uses it to decide what *not* to show you. Code: `claude-voice/macapp/Sources/ClaudeVoice/Jev.swift`. Key: `~/.config/typesafe/key` (0600, deliberately outside `~/.jarvis`, so voice turns can't read it). Menu toggle: **Fact-check with Jev (TypeSafe)**.
+
+| Where | Question | Cut-off (calibrated) |
+| - | - | - |
+| Each meeting transcript chunk | Noul: real speech or speech-to-text garbage? | Keep at ≥ 0.6. On today's Hinglish call this dropped 11 of 12 garbage lines and kept all real ones. |
+| Each meeting insight | Facts: does the knowledge base show it, and is it about what's being discussed? Actions/decisions: faithful restatement × (1 − "adds anything?"). Usefulness is used only as a floor. | Show at ≥ 0.6. True items score 0.78–0.87; invented items score 0.00–0.29. |
+| Dictation polish | Noul: same meaning as what you said? | Below 0.5 it types your words instead. Faithful clean-up scored 0.95; a meaning change scored 0.01. |
+
+What's sent: only the text being judged (transcript chunk, insight with its transcript and KB snippet, dictation before and after). If calls fail three times in a row, Jev is skipped for 10 minutes, and the checks fail open to the previous behaviour. Self-test: `ClaudeVoice --jev-check`.
+
+Meeting transcription changes:
+- Meeting audio uses Whisper auto-detect. English or Hindi are accepted; any other detected language is retried as Hindi.
+- Low-confidence segments are dropped.
+- Chunks are cut at a pause (20–40 s) instead of every 45 s.
+
+Local models, compared on meeting insight extraction:
+- Qwen3.5-4B, warm: 1.8 s, and it returned only the one high-value fact.
+- Gemma 4 E2B: 3.2 s, and it added a borderline item.
+
+So Qwen stays. The Apple on-device typed model (`TypedBrain.swift`, runtime schemas, since the macros need full Xcode) takes over when Apple Intelligence is turned on.
+
+### Voice commands read by Jev
+
+If none of the strict FastActions patterns match a short request that isn't a question, `VoiceIntent.swift` sends it to Jev as one fan-out request (about 0.35 s). That request asks six things at once: the kind of request, the Mac action, the installed app, whether it asks for several things, whether it names exactly one target, and whether the object is a work item.
+
+Code acts only above thresholds that rise with risk:
+- Media, volume and dark mode: 0.85.
+- Quit: 0.95, plus a single-target score of at least 0.8.
+- Lock, Wi-Fi off and closing a window: 0.95, plus a work-item score under 0.3.
+
+Numbers such as volume levels and timer minutes come from the words, in code. Anything else goes to Claude unchanged.
+
+Examples:
+- **Acts:** "fire up teams", "turn it down a notch", "go back a track", "set a 10 minute timer for tea".
+- **Goes to Claude:** "start 4b gestures", "pause the deploy for ABC-4155", "quit everything except teams", "open teams and message Ken".
+
+Each decision is logged as `voice intent: …` with all six scores. Self-test: `ClaudeVoice --intent-check`.
+
+### Pointing and clicking by voice ("click the attach button", "point at the Calendar tab")
+
+`ScreenPointer.swift` handles these in two steps.
+
+1. **Accessibility search.** It looks through the front window's UI tree for a control with that name: local, exact, and 0.01–0.04 s. For Electron apps it turns on `AXManualAccessibility` so their web UI shows up.
+2. **Jev, only if that finds nothing.** A screenshot of the front window goes to Jev in two requests, then a zoomed look if needed:
+   - First request: a Box for the target, plus "is it visible?"
+   - Second request: the screenshot with that box drawn in red, and "is the red rectangle around the target?"
+   - If that answer is close but not confirmed, Jarvis crops around the spot, asks for the Box again on the closer view, and re-checks it.
+
+   Tested on a mock chat app:
+   - Wrong boxes were never confirmed.
+   - At the pointing bar (0.75), Send, attach, the error banner and Leave were found; the sidebar Calendar item wasn't.
+   - "Settings gear", which isn't on that screen, was correctly reported as not there.
+   - Each lookup takes 0.8–2 s.
+
+Clicking needs a check score of 0.9; pointing needs 0.75. Anything that sends, deletes, leaves, pays, shares, approves, confirms, installs and so on is never clicked: the pointer moves there with a highlight and you click it yourself.
+
+It never acts in password managers or while a password field has secure input. The highlight is hidden from screen sharing. Screenshots are taken only when you ask out loud, and go to TypeSafe only when the accessibility search fails. Self-test: `ClaudeVoice --pointer-check <png>`.

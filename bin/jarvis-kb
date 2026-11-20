@@ -1,0 +1,149 @@
+#!/usr/bin/python3 -I
+"""jarvis-kb: search the Acme knowledge base (help docs + product analyses), on the Mac.
+
+  jarvis-kb search "<words>" [-n 5]    best sections, with file, heading and a snippet
+  jarvis-kb show <file>[#heading]      print a doc (or one section of it)
+  jarvis-kb reindex                    rebuild the index (automatic when docs change)
+
+Source: ~/.jarvis/help-kb (a link to the help-docs repo). Indexed: docusauras/docs/**,
+the top-level analysis .md files, demo-prep/*.md. Never indexed: .env, node_modules, .git.
+BM25 over heading-level sections; title, keywords and headings count extra.
+"""
+import json
+import math
+import os
+import re
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+ROOT = os.path.join(HOME, ".jarvis", "help-kb")
+INDEX = os.path.join(HOME, ".jarvis", "kb-index.json")
+STOP = set("the a an and or of to in on for with is are be by as at it this that from how what can you your i we my "
+           "do does not no yes will which who when where why into about all any each more most other some such than "
+           "then there these they those was were has have had if but so also use using used".split())
+
+
+def files():
+    out = []
+    docs = os.path.join(ROOT, "docusauras", "docs")
+    for d, dirs, fs in os.walk(docs):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x != "node_modules"]
+        out += [os.path.join(d, f) for f in fs if f.endswith((".md", ".mdx"))]
+    for f in os.listdir(ROOT):
+        if f.endswith(".md") and not f.startswith("."):
+            out.append(os.path.join(ROOT, f))
+    dp = os.path.join(ROOT, "demo-prep")
+    if os.path.isdir(dp):
+        out += [os.path.join(dp, f) for f in os.listdir(dp) if f.endswith(".md")]
+    return sorted(out)
+
+
+def tokens(s):
+    return [t for t in re.findall(r"[a-z0-9]+", s.lower()) if len(t) > 1 and t not in STOP]
+
+
+def sections(path):
+    try:
+        text = open(path, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return []
+    meta = ""
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if m:
+        meta = " ".join(re.findall(r"(?:title|keywords|tags):\s*(.+)", m.group(1)))
+        text = text[m.end():]
+    title = (re.search(r"title:\s*(.+)", m.group(1)).group(1).strip() if m and re.search(r"title:\s*(.+)", m.group(1))
+             else os.path.basename(path).rsplit(".", 1)[0])
+    text = re.sub(r"<[^>]+>", " ", text)
+    parts = re.split(r"(?m)^(#{1,3} .+|\*\*[^*\n]{8,120}\?\*\*)$", text)
+    out = [(title, parts[0])] if parts[0].strip() else []
+    for i in range(1, len(parts) - 1, 2):
+        out.append((parts[i].strip("#* ").strip(), parts[i + 1]))
+    rel = os.path.relpath(path, ROOT)
+    return [{"file": rel, "title": title, "heading": h, "meta": meta, "text": re.sub(r"\s+", " ", body).strip()[:4000]}
+            for h, body in out if body.strip()]
+
+
+def build():
+    secs = []
+    for f in files():
+        secs += sections(f)
+    df = {}
+    for s in secs:
+        s["tf"] = {}
+        weighted = tokens(s["text"]) + tokens(s["heading"]) * 3 + tokens(s["title"]) * 2 + tokens(s["meta"]) * 2
+        for t in weighted:
+            s["tf"][t] = s["tf"].get(t, 0) + 1
+        s["len"] = len(weighted)
+        for t in s["tf"]:
+            df[t] = df.get(t, 0) + 1
+    idx = {"built": time.time(), "n": len(secs), "df": df, "avg": sum(s["len"] for s in secs) / max(1, len(secs)),
+           "sections": secs}
+    tmp = INDEX + ".tmp"
+    json.dump(idx, open(tmp, "w"))
+    os.replace(tmp, INDEX)
+    os.chmod(INDEX, 0o600)
+    return idx
+
+
+def load():
+    newest = max((os.path.getmtime(f) for f in files()), default=0)
+    if os.path.exists(INDEX) and os.path.getmtime(INDEX) > newest:
+        return json.load(open(INDEX))
+    return build()
+
+
+def search(q, n=5):
+    idx = load()
+    qt = tokens(q)
+    N, avg, df = idx["n"], idx["avg"], idx["df"]
+    scored = []
+    for s in idx["sections"]:
+        score = 0.0
+        for t in qt:
+            f = s["tf"].get(t)
+            if not f:
+                continue
+            idf = math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5))
+            score += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * s["len"] / avg))
+        if score > 0:
+            scored.append((score, s))
+    scored.sort(key=lambda x: -x[0])
+    out = []
+    for score, s in scored[:n]:
+        text = s["text"]
+        # snippet around the first query word
+        pos = min([text.lower().find(t) for t in qt if text.lower().find(t) >= 0] or [0])
+        snip = text[max(0, pos - 120): pos + 360]
+        out.append({"file": s["file"], "title": s["title"], "heading": s["heading"], "score": round(score, 2), "snippet": snip})
+    return out
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] not in ("search", "show", "reindex"):
+        print(__doc__); sys.exit(2)
+    if a[0] == "reindex":
+        print(f"indexed {build()['n']} sections")
+    elif a[0] == "show":
+        path, _, head = a[1].partition("#")
+        full = os.path.realpath(os.path.join(ROOT, path))
+        if not full.startswith(os.path.realpath(ROOT)) or ".env" in os.path.basename(full):
+            print("not in the knowledge base"); sys.exit(1)
+        if head:
+            for s in sections(full):
+                if s["heading"].lower().startswith(head.lower()):
+                    print(f"# {s['heading']}\n\n{s['text']}"); return
+        print(open(full, encoding="utf-8", errors="replace").read()[:20000])
+    else:
+        n = 5
+        if "-n" in a:
+            i = a.index("-n"); n = int(a[i + 1]); del a[i:i + 2]
+        q = " ".join(a[1:])
+        for r in search(q, n):
+            print(f"[{r['score']}] {r['file']} — {r['title']} › {r['heading']}\n    {r['snippet']}\n")
+
+
+if __name__ == "__main__":
+    main()

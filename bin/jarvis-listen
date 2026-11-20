@@ -1,0 +1,258 @@
+#!__JARVIS_HOME__/.local/share/jarvis/tts-venv/bin/python -I
+"""jarvis-listen: Jarvis's ears when no key is held.
+
+Long-lived worker started by ClaudeVoice. Listens to the microphone (16 kHz) with
+openWakeWord's "hey jarvis" model, and with Silero VAD to find the end of what you say.
+
+Two ways to get audio:
+  default    opens the microphone itself (handy for testing from a terminal)
+  --pipe     ClaudeVoice owns the microphone and streams frames on stdin as
+             b"A" + 2560 bytes (1280 int16 samples, 16 kHz mono); commands arrive as b"C" + text + b"\n".
+             (macOS gives the app's mic permission to the app, not reliably to a helper it launches.)
+
+stdin commands (one per line):  pause | resume | follow | quit
+stdout events  (one per line):  ready | wake <score> | level <0-1> | utterance <wav path> | nothing | error <msg>
+
+  wake       "Hey Jarvis" heard (also while Jarvis is speaking: that's how you interrupt it)
+  utterance  what you said after it, ended by ~0.8 s of silence (max 20 s)
+  nothing    the wake or follow-up window passed without speech
+  follow     open an 8 s window in which speech counts without the wake word
+  pause      release the microphone (calls, screen shares, dictation); resume reopens it
+
+Cost: one ONNX pass per 80 ms frame (~5 ms on an M2, single thread).
+"""
+import os
+import queue
+import select
+import sys
+import tempfile
+import threading
+import time
+import wave
+
+import numpy as np
+import sounddevice as sd
+from openwakeword.model import Model
+from openwakeword.vad import VAD
+
+RATE = 16000
+FRAME = 1280                    # 80 ms
+WAKE_THRESHOLD = float(os.environ.get("JARVIS_WAKE_THRESHOLD", "0.3"))   # tuned on the real voice: 0.5 missed it (scored 0.30)
+SPEECH_THRESHOLD = 0.5          # Silero probability
+END_SILENCE = 0.8               # seconds of quiet that end an utterance
+START_TIMEOUT_WAKE = 4.0        # after "hey jarvis", how long to wait for the request
+START_TIMEOUT_FOLLOW = 8.0      # follow-up window
+MAX_UTTERANCE = 20.0
+QUIET_RMS = 0.004               # minimum gate (about -48 dBFS)
+GATE_FACTOR = 2.5               # sound must be this much louder than the learned room noise
+HISTORY = 20                    # 1.6 s replayed into the model when sound starts
+
+os.umask(0o077)
+
+
+def say(msg):
+    sys.stdout.write(msg + "\n")
+    sys.stdout.flush()
+
+
+class Ears:
+    def __init__(self):
+        self.model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx", ncpu=1)
+        self.vad = VAD()
+        self.frames = queue.Queue(maxsize=200)
+        self.stream = None
+        self.mode = "wake"            # wake | capture
+        self.deadline = 0.0
+        self.capture = []
+        self.heard_speech = False
+        self.last_speech = 0.0
+        self.started = 0.0
+        self.recent = []
+        self.last_loud = 0.0
+        self.floor = QUIET_RMS          # learned room noise (fans, air con)
+        self.stats = {"frames": 0, "gated": 0, "rms_max": 0.0, "score_max": 0.0, "t": time.time()}
+        self.lock = threading.Lock()
+
+    # microphone -------------------------------------------------------------
+    def open(self):
+        if PIPE:
+            self.model.reset(); return
+        if self.stream:
+            return
+        self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME,
+                                     callback=lambda d, n, t, s: self._push(d))
+        self.stream.start()
+        self.model.reset()
+
+    def close(self):
+        if PIPE:
+            with self.lock:
+                self.mode = "wake"; self.capture = []
+            return
+        if self.stream:
+            self.stream.stop(); self.stream.close(); self.stream = None
+        with self.lock:
+            self.mode = "wake"; self.capture = []
+
+    def _push(self, data):
+        try:
+            self.frames.put_nowait(data[:, 0].copy())
+        except queue.Full:
+            pass
+
+    # modes --------------------------------------------------------------------
+    def begin_capture(self, timeout):
+        with self.lock:
+            self.mode = "capture"
+            self.capture = []
+            self.heard_speech = False
+            self.started = time.time()
+            self.deadline = self.started + timeout
+            self.last_speech = 0.0
+
+    def speech_prob(self, frame):
+        # Silero works on 30 ms chunks; take the max over the frame.
+        probs = [self.vad.predict(frame[i:i + 480]) for i in range(0, len(frame) - 479, 480)]
+        return max(probs) if probs else 0.0
+
+    def finish(self):
+        with self.lock:
+            audio = np.concatenate(self.capture) if self.capture else np.zeros(0, dtype=np.int16)
+            heard = self.heard_speech
+            self.mode = "wake"; self.capture = []
+        self.model.reset()
+        if not heard or len(audio) < RATE * 0.3:
+            say("nothing"); return
+        fd, path = tempfile.mkstemp(prefix="jarvis-utt-", suffix=".wav"); os.close(fd)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE); w.writeframes(audio.tobytes())
+        say(f"utterance {path}")
+
+    def step(self, frame):
+        now = time.time()
+        if self.mode == "wake":
+            rms = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768) ** 2)))
+            st = self.stats
+            st["frames"] += 1; st["rms_max"] = max(st["rms_max"], rms)
+            if time.time() - st["t"] > 10 and st["gated"] < st["frames"]:   # only when there was sound
+                dbg = os.path.expanduser("~/.jarvis/listen-debug.log")
+                if os.path.exists(dbg) and os.path.getsize(dbg) > 200_000:
+                    os.replace(dbg, dbg + ".1")
+                with open(dbg, "a") as f:
+                    f.write(time.strftime("%H:%M:%S") + f" frames={st['frames']} gated={st['gated']} floor={self.floor:.4f} "
+                            f"rms_max={st['rms_max']:.4f} wake_max={st['score_max']:.3f}\n")
+                self.stats = {"frames": 0, "gated": 0, "rms_max": 0.0, "score_max": 0.0, "t": time.time()}
+            self.recent = (self.recent + [frame])[-HISTORY:]
+            # Track the room's noise floor: follow it down quickly, up slowly.
+            self.floor = self.floor * 0.98 + rms * 0.02 if rms < self.floor * 2 else self.floor * 1.0005
+            gate = max(QUIET_RMS, self.floor * GATE_FACTOR)
+            if rms < gate and now - self.last_loud > HISTORY * 0.08:
+                self.stats["gated"] += 1
+                return                                   # quiet room: skip the model entirely
+            if now - self.last_loud > HISTORY * 0.08:    # sound after quiet: catch the model up
+                for f in self.recent[:-1]:
+                    self.model.predict(f)
+            if rms >= gate:
+                self.last_loud = now
+            score = self.model.predict(frame).get("hey_jarvis", 0.0)
+            self.stats["score_max"] = max(self.stats["score_max"], score)
+            if score >= WAKE_THRESHOLD:
+                say(f"wake {score:.2f}")
+                self.begin_capture(START_TIMEOUT_WAKE)
+            return
+        # capturing
+        p = self.speech_prob(frame)
+        level = float(min(1.0, np.sqrt(np.mean((frame.astype(np.float32) / 32768) ** 2)) * 8))
+        say(f"level {level:.2f}")
+        self.capture.append(frame)
+        if p >= SPEECH_THRESHOLD:
+            self.heard_speech = True
+            self.last_speech = now
+        if not self.heard_speech:
+            # keep a short pre-roll only
+            self.capture = self.capture[-4:]
+            if now > self.deadline:
+                self.finish()
+            return
+        if now - self.last_speech > END_SILENCE or now - self.started > MAX_UTTERANCE:
+            self.finish()
+
+    def command(self, cmd):
+        if cmd == "pause":
+            self.close()
+        elif cmd == "resume":
+            self.open()
+        elif cmd == "follow":
+            self.open()
+            self.begin_capture(START_TIMEOUT_FOLLOW)
+        elif cmd == "quit":
+            self.close(); sys.exit(0)
+
+
+PIPE = "--pipe" in sys.argv
+
+
+def pipe_reader(ears):
+    """Frames and commands from the app on stdin (binary framing)."""
+    inp = sys.stdin.buffer
+    while True:
+        kind = inp.read(1)
+        if not kind:
+            ears.frames.put(None); return
+        if kind == b"A":
+            data = inp.read(FRAME * 2)
+            if len(data) < FRAME * 2:
+                ears.frames.put(None); return
+            try:
+                ears.frames.put_nowait(np.frombuffer(data, dtype=np.int16).copy())
+            except queue.Full:
+                pass
+        elif kind == b"C":
+            ears.frames.put(("cmd", inp.readline().decode().strip()))
+
+
+def main_pipe():
+    ears = Ears()
+    threading.Thread(target=pipe_reader, args=(ears,), daemon=True).start()
+    say("ready")
+    while True:
+        item = ears.frames.get()
+        if item is None:
+            return
+        if isinstance(item, tuple):
+            ears.command(item[1]); continue
+        try:
+            ears.step(item)
+        except Exception as e:
+            say(f"error {str(e)[:150]}")
+
+
+def main():
+    if PIPE:
+        return main_pipe()
+    ears = Ears()
+    try:
+        ears.open()
+    except Exception as e:
+        say(f"error {str(e)[:150]}")
+    say("ready")
+    while True:
+        # commands from the app
+        r, _, _ = select.select([sys.stdin], [], [], 0)
+        if r:
+            line = sys.stdin.readline()
+            if not line:
+                ears.close(); return
+            ears.command(line.strip())
+        try:
+            frame = ears.frames.get(timeout=0.1)
+        except queue.Empty:
+            continue
+        try:
+            ears.step(frame)
+        except Exception as e:
+            say(f"error {str(e)[:150]}")
+
+
+if __name__ == "__main__":
+    main()

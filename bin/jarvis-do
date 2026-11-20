@@ -1,0 +1,291 @@
+#!/usr/bin/python3 -I
+"""jarvis-do: Jarvis's hands. A fixed, vetted set of macOS actions.
+
+  jarvis-do open <app name or https URL>     launch or focus an app (fuzzy match), or open a link
+  jarvis-do quit <app name>                  quit an app politely (it can still ask to save)
+  jarvis-do volume <0-100|up|down|mute|unmute>
+  jarvis-do dark <on|off|toggle>
+  jarvis-do media <play|pause|playpause|next|previous>   (Music or Spotify, whichever is running)
+  jarvis-do lock                             lock the screen
+  jarvis-do screenshot [window]              save to Desktop
+  jarvis-do timer <minutes> [label…]         notification and sound when done; a countdown card in the notch
+  jarvis-do remind <text> [--at HH:MM | --in MINUTES]   add to Reminders
+  jarvis-do note <text>                      new note in Notes
+  jarvis-do wifi <on|off>
+  jarvis-do window <fullscreen|minimize|close>   the frontmost window
+  jarvis-do shortcut <name>                  run one of your Shortcuts
+  jarvis-do remember <fact>                  keep a durable fact about the user (~/.jarvis/memory/MEMORY.md)
+  jarvis-do apps                             list installed apps
+
+Prints one short line describing what happened (Jarvis speaks it). Exit 0 on success.
+Never sends, deletes, buys or types secrets; those stay with the user.
+"""
+import datetime
+import difflib
+import os
+import re
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+            "/Applications/Utilities", os.path.join(HOME, "Applications")]
+ALIASES = {"teams": "Microsoft Teams", "outlook": "Microsoft Outlook", "word": "Microsoft Word",
+           "excel": "Microsoft Excel", "powerpoint": "Microsoft PowerPoint", "chrome": "Google Chrome",
+           "vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "code": "Visual Studio Code",
+           "settings": "System Settings", "system preferences": "System Settings", "meetily": "meetily",
+           "claude": "Claude", "terminal": "Terminal", "finder": "Finder", "music": "Music"}
+
+
+def osa(script, timeout=15):
+    p = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[:200] or "AppleScript failed")
+    return p.stdout.strip()
+
+
+def q(s):  # AppleScript string literal
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def installed_apps():
+    apps = {}
+    for d in APP_DIRS:
+        try:
+            for f in os.listdir(d):
+                if f.endswith(".app"):
+                    apps[f[:-4]] = os.path.join(d, f)
+        except OSError:
+            pass
+    return apps
+
+
+def find_app(name):
+    name = name.strip().strip(".").strip()
+    name = ALIASES.get(name.lower(), name)
+    apps = installed_apps()
+    low = {k.lower(): k for k in apps}
+    if name.lower() in low:
+        return low[name.lower()]
+    starts = [k for k in apps if k.lower().startswith(name.lower())]
+    if starts:
+        return sorted(starts, key=len)[0]
+    contains = [k for k in apps if name.lower() in k.lower()]
+    if contains:
+        return sorted(contains, key=len)[0]
+    close = difflib.get_close_matches(name.lower(), list(low), n=1, cutoff=0.6)
+    return low[close[0]] if close else None
+
+
+def do_open(arg):
+    if re.match(r"^https?://", arg) or re.match(r"^[\w-]+(\.[\w-]+)+(/\S*)?$", arg):
+        url = arg if arg.startswith("http") else "https://" + arg
+        if not url.startswith("https://") and not url.startswith("http://"):
+            raise RuntimeError("only web links")
+        subprocess.run(["/usr/bin/open", url], check=True)
+        return f"Opened {url.split('//', 1)[1].split('/')[0]}."
+    app = find_app(arg)
+    if not app:
+        raise RuntimeError(f"I couldn't find an app called {arg}.")
+    subprocess.run(["/usr/bin/open", "-a", app], check=True)
+    return f"Opening {app}."
+
+
+def do_quit(arg):
+    app = find_app(arg)
+    if not app:
+        raise RuntimeError(f"I couldn't find an app called {arg}.")
+    osa(f"tell application {q(app)} to quit")
+    return f"Closed {app}."
+
+
+def do_volume(arg):
+    a = arg.lower()
+    if a in ("mute", "off"):
+        osa("set volume output muted true"); return "Muted."
+    if a in ("unmute", "on"):
+        osa("set volume output muted false"); return "Sound's back on."
+    cur = int(osa("output volume of (get volume settings)") or 50)
+    if a == "up":
+        v = min(100, cur + 15)
+    elif a == "down":
+        v = max(0, cur - 15)
+    else:
+        v = max(0, min(100, int(re.sub(r"[^\d]", "", a) or cur)))
+    osa(f"set volume output volume {v} without output muted")
+    return f"Volume {v}."
+
+
+def do_dark(arg):
+    a = arg.lower()
+    val = {"on": "true", "off": "false"}.get(a, "not dark mode")
+    osa(f"tell application \"System Events\" to tell appearance preferences to set dark mode to {val}")
+    on = osa("tell application \"System Events\" to tell appearance preferences to get dark mode") == "true"
+    return "Dark mode on." if on else "Light mode on."
+
+
+def do_media(arg):
+    verb = {"play": "play", "pause": "pause", "playpause": "playpause", "toggle": "playpause",
+            "next": "next track", "skip": "next track", "previous": "previous track", "back": "previous track"}.get(arg.lower())
+    if not verb:
+        raise RuntimeError("Say play, pause, next or previous.")
+    running = osa('tell application "System Events" to get name of every process whose background only is false')
+    for app in ("Spotify", "Music"):
+        if app in running:
+            osa(f"tell application {q(app)} to {verb}")
+            return {"play": "Playing.", "pause": "Paused.", "playpause": "Done.",
+                    "next track": "Next track.", "previous track": "Previous track."}[verb]
+    if verb in ("play", "playpause"):
+        osa('tell application "Music" to play'); return "Playing Music."
+    raise RuntimeError("Nothing is playing.")
+
+
+def do_lock(_):
+    # Ctrl-Cmd-Q is the system "Lock Screen" shortcut.
+    osa('tell application "System Events" to keystroke "q" using {control down, command down}')
+    # If Jarvis Glow is the screen saver, show it over the lock screen.
+    p = subprocess.run(["/usr/bin/defaults", "-currentHost", "read", "com.apple.screensaver", "moduleDict"],
+                       capture_output=True, text=True)
+    if "JarvisGlow" in p.stdout:
+        subprocess.Popen(["/bin/sh", "-c", "sleep 1.2; open -a ScreenSaverEngine"], start_new_session=True)
+    return "Locking."
+
+
+def do_screenshot(arg):
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d at %H.%M.%S")
+    path = os.path.join(HOME, "Desktop", f"Jarvis screenshot {stamp}.png")
+    args = ["/usr/sbin/screencapture", "-x"] + (["-w"] if arg == "window" else []) + [path]
+    subprocess.run(args, check=True, timeout=60)
+    return "Screenshot saved to your Desktop."
+
+
+def live_add(kind, label, end):
+    """Record a timer/reminder so the notch can show it live (~/.jarvis/state/live.json)."""
+    import json, tempfile
+    d = os.path.join(HOME, ".jarvis", "state"); os.makedirs(d, mode=0o700, exist_ok=True)
+    path = os.path.join(d, "live.json")
+    try:
+        items = json.load(open(path))
+    except Exception:
+        items = []
+    now = datetime.datetime.now()
+    items = [i for i in items if datetime.datetime.fromisoformat(i["end"]) > now - datetime.timedelta(minutes=1)]
+    items.append({"kind": kind, "label": label, "start": now.isoformat(timespec="seconds"),
+                  "end": end.isoformat(timespec="seconds")})
+    fd, tmp = tempfile.mkstemp(dir=d); os.close(fd)
+    json.dump(items[-12:], open(tmp, "w")); os.replace(tmp, path)
+
+
+def do_timer(arg):
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?|m)?\s*(.*)$", arg)
+    if not m:
+        raise RuntimeError("Tell me how many minutes.")
+    mins = float(m.group(1)); label = (m.group(2) or "Timer").strip() or "Timer"
+    end = datetime.datetime.now() + datetime.timedelta(minutes=mins)
+    msg = q(f"{label} — {int(mins) if mins.is_integer() else mins} min is up")
+    script = (f"sleep {int(mins * 60)}; /usr/bin/osascript -e 'display notification {msg} with title \"Jarvis\" sound name \"Glass\"'; "
+              f"/usr/bin/afplay /System/Library/Sounds/Glass.aiff")
+    subprocess.Popen(["/bin/sh", "-c", script], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    live_add("timer", label, end)
+    pretty = f"{int(mins)} minute" + ("" if mins == 1 else "s") if mins.is_integer() else f"{mins} minutes"
+    return f"Timer set for {pretty}."
+
+
+def parse_when(argv):
+    at = None
+    if "--at" in argv:
+        i = argv.index("--at"); hh, mm = map(int, argv[i + 1].split(":")); del argv[i:i + 2]
+        at = datetime.datetime.now().replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if at < datetime.datetime.now():
+            at += datetime.timedelta(days=1)
+    if "--in" in argv:
+        i = argv.index("--in"); at = datetime.datetime.now() + datetime.timedelta(minutes=float(argv[i + 1])); del argv[i:i + 2]
+    return at, " ".join(argv).strip()
+
+
+def do_remind(argv):
+    at, text = parse_when(argv)
+    if not text:
+        raise RuntimeError("What should I remind you about?")
+    props = f"name:{q(text)}"
+    script = f'tell application "Reminders" to make new reminder with properties {{{props}}}'
+    if at:
+        script = (f'set d to (current date)\nset year of d to {at.year}\nset month of d to {at.month}\nset day of d to {at.day}\n'
+                  f'set time of d to {at.hour * 3600 + at.minute * 60}\n'
+                  f'tell application "Reminders" to make new reminder with properties {{{props}, remind me date:d}}')
+    osa(script)
+    if at:
+        live_add("reminder", text, at)
+    return f"Reminder added{' for ' + at.strftime('%H:%M') if at else ''}."
+
+
+def do_note(text):
+    if not text:
+        raise RuntimeError("What should the note say?")
+    osa(f'tell application "Notes" to make new note with properties {{body:{q(text)}}}')
+    return "Note saved in Notes."
+
+
+def do_wifi(arg):
+    dev = "en0"
+    on = arg.lower() in ("on", "enable")
+    subprocess.run(["/usr/sbin/networksetup", "-setairportpower", dev, "on" if on else "off"], check=True, timeout=15)
+    return f"Wi-Fi {'on' if on else 'off'}."
+
+
+def do_window(arg):
+    keys = {"fullscreen": 'keystroke "f" using {control down, command down}',
+            "minimize": 'keystroke "m" using {command down}',
+            "close": 'keystroke "w" using {command down}'}
+    if arg not in keys:
+        raise RuntimeError("fullscreen, minimize or close")
+    osa(f'tell application "System Events" to {keys[arg]}')
+    return {"fullscreen": "Full screen.", "minimize": "Minimised.", "close": "Closed the window."}[arg]
+
+
+def do_shortcut(name):
+    subprocess.run(["/usr/bin/shortcuts", "run", name], check=True, timeout=60)
+    return f"Ran {name}."
+
+
+def do_remember(text):
+    text = text.strip().rstrip(".")
+    if not text:
+        raise RuntimeError("What should I remember?")
+    d = os.path.join(HOME, ".jarvis", "memory")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    path = os.path.join(d, "MEMORY.md")
+    new = not os.path.exists(path)
+    with open(path, "a", encoding="utf-8") as f:
+        if new:
+            f.write("# What Jarvis remembers\n\nDurable facts and preferences. Edit freely.\n\n")
+        f.write(f"- {text} _(noted {datetime.date.today().isoformat()})_\n")
+    os.chmod(path, 0o600)
+    return "I'll remember that."
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__); sys.exit(2)
+    cmd, argv = sys.argv[1], sys.argv[2:]
+    rest = " ".join(argv).strip()
+    try:
+        out = {
+            "open": lambda: do_open(rest), "quit": lambda: do_quit(rest), "volume": lambda: do_volume(rest),
+            "dark": lambda: do_dark(rest or "toggle"), "media": lambda: do_media(rest or "playpause"),
+            "lock": lambda: do_lock(rest), "screenshot": lambda: do_screenshot(rest),
+            "timer": lambda: do_timer(rest), "remind": lambda: do_remind(list(argv)), "note": lambda: do_note(rest),
+            "wifi": lambda: do_wifi(rest), "window": lambda: do_window(rest), "shortcut": lambda: do_shortcut(rest),
+            "apps": lambda: ", ".join(sorted(installed_apps())),
+            "remember": lambda: do_remember(rest),
+        }[cmd]()
+        print(out)
+    except KeyError:
+        print(f"Unknown action {cmd}."); sys.exit(2)
+    except Exception as e:
+        print(str(e).strip() or "That didn't work."); sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
