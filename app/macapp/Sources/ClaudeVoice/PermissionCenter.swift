@@ -5,7 +5,7 @@
 // them once, together, while you're at the Mac. Everything Jarvis runs (Claude, jarvis-do, jarvis-show,
 // osascript, Peekaboo) runs as a child of ClaudeVoice, so a grant here covers all of them.
 //
-//   Microphone · Speech recognition · Accessibility · Screen recording
+//   Microphone · Accessibility · Screen recording   (live captions need no extra grant)
 //   Automation: System Events, Finder, Notes, Reminders, Music, Numbers, Pages, Keynote, Chrome, Outlook, Teams
 
 import AppKit
@@ -52,16 +52,13 @@ final class PermissionCenter: ObservableObject {
     func refresh() {
         var list: [Item] = [
             Item(id: "mic", name: "Microphone", why: "hearing \u{201C}Hey Jarvis\u{201D} and you", symbol: "mic.fill"),
-            Item(id: "speech", name: "Speech recognition", why: "live captions as you talk", symbol: "captions.bubble"),
             Item(id: "ax", name: "Accessibility", why: "typing dictation and clicking for you", symbol: "accessibility"),
             Item(id: "screen", name: "Screen recording", why: "seeing what's on screen when you ask", symbol: "rectangle.dashed.badge.record"),
         ]
         list[0].status = { switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized: return .granted; case .notDetermined: return .notAsked; default: return .denied } }()
-        list[1].status = { switch SFSpeechRecognizer.authorizationStatus() {
-            case .authorized: return .granted; case .notDetermined: return .notAsked; default: return .denied } }()
-        list[2].status = AXIsProcessTrusted() ? .granted : .denied
-        list[3].status = CGPreflightScreenCaptureAccess() ? .granted : .notAsked
+        list[1].status = AXIsProcessTrusted() ? .granted : .denied
+        list[2].status = CGPreflightScreenCaptureAccess() ? .granted : .notAsked
         for (bid, name, why) in Self.automationTargets {
             var it = Item(id: bid, name: name, why: why, symbol: "gearshape.2", bundleID: bid)
             it.status = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) == nil ? .notInstalled : Self.automation(bid, ask: false)
@@ -84,15 +81,28 @@ final class PermissionCenter: ObservableObject {
             let sem = DispatchSemaphore(value: 0)
             NSWorkspace.shared.openApplication(at: url, configuration: cfg) { app, _ in launched = app; sem.signal() }
             _ = sem.wait(timeout: .now() + 15)
-            Thread.sleep(forTimeInterval: 1.5)
+            Thread.sleep(forTimeInterval: 3)
         }
-        let err = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
+        var err: OSStatus = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, ask)
+        if ask {
+            // macOS can answer "granted" for an app that has only just launched without ever showing the
+            // prompt. Check again without asking; if it's still undecided, send the app a harmless event
+            // (its name), which reliably brings up the real prompt, then check once more.
+            err = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+            if err != OSStatus(0) && err != OSStatus(-1743) {
+                var info: NSDictionary?
+                _ = NSAppleScript(source: "tell application id \"\(bundleID)\" to get name")?.executeAndReturnError(&info)
+                err = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
+            }
+        }
         if let launched { launched.terminate() }
+        let key = "automation.granted." + bundleID
         switch Int(err) {
-        case Int(noErr): return .granted
-        case -1743: return .denied                     // errAEEventNotPermitted
+        case Int(noErr): UserDefaults.standard.set(true, forKey: key); return .granted
+        case -1743: UserDefaults.standard.set(false, forKey: key); return .denied   // errAEEventNotPermitted
         case -1744: return .notAsked                   // errAEEventWouldRequireUserConsent
-        case -600: return .notAsked                    // not running: can't tell until asked
+        case -600:                                     // not running: macOS can't say; use what we last saw
+            return UserDefaults.standard.bool(forKey: key) ? .granted : .notAsked
         default: return .unknown
         }
     }
@@ -109,12 +119,6 @@ final class PermissionCenter: ObservableObject {
                 step("Microphone…")
                 let sem = DispatchSemaphore(value: 0)
                 AVCaptureDevice.requestAccess(for: .audio) { _ in sem.signal() }
-                sem.wait()
-            }
-            if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
-                step("Speech recognition…")
-                let sem = DispatchSemaphore(value: 0)
-                SFSpeechRecognizer.requestAuthorization { _ in sem.signal() }
                 sem.wait()
             }
             if !AXIsProcessTrusted() {

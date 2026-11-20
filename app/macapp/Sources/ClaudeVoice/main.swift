@@ -9,6 +9,7 @@ import AppKit
 import SwiftUI
 import ImageIO
 import AVFoundation
+import Speech
 import ServiceManagement
 import Carbon.HIToolbox
 import Combine
@@ -523,6 +524,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let i = CommandLine.arguments.firstIndex(of: "--render-ui"), i + 1 < CommandLine.arguments.count {
             UIRender.run(to: CommandLine.arguments[i + 1], model: hud.model)
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--captions-check"), i + 1 < CommandLine.arguments.count {
+            // Feeds a 16 kHz mono WAV through the live captions engine as if it were the mic.
+            print("speech auth:", SFSpeechRecognizer.authorizationStatus().rawValue)
+            let lc = LiveCaptions.shared
+            lc.onText = { print("partial:", $0) }
+            lc.prepare()
+            let until = Date().addingTimeInterval(20)
+            while !lc.ready && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
+            print("ready:", lc.ready)
+            if let f = try? AVAudioFile(forReading: URL(fileURLWithPath: CommandLine.arguments[i + 1])),
+               let b = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: AVAudioFrameCount(f.length)) {
+                try? f.read(into: b)
+                let n = Int(b.frameLength)
+                var samples = [Int16](repeating: 0, count: n)
+                if let fl = b.floatChannelData?[0] { for k in 0..<n { samples[k] = Int16(max(-1, min(1, fl[k])) * 32767) } }
+                else if let iv = b.int16ChannelData?[0] { for k in 0..<n { samples[k] = iv[k] } }
+                lc.begin()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+                var k = 0
+                while k < n { let e = min(n, k + 1280); lc.feed(Array(samples[k..<e])); k = e; RunLoop.main.run(until: Date().addingTimeInterval(0.08)) }
+                lc.end()
+                print("final:", lc.finalText(wait: 6))
+            }
+            exit(0)
+        }
+        if CommandLine.arguments.contains("--permissions-probe") {
+            // Real automation status for every target: launch hidden if needed, check WITHOUT prompting.
+            for (bid, name, _) in PermissionCenter.automationTargets {
+                guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) else { print("\(name): not installed"); continue }
+                var launched: NSRunningApplication?
+                if NSRunningApplication.runningApplications(withBundleIdentifier: bid).isEmpty {
+                    let cfg = NSWorkspace.OpenConfiguration(); cfg.activates = false; cfg.hides = true; cfg.addsToRecentItems = false
+                    var done = false
+                    NSWorkspace.shared.openApplication(at: url, configuration: cfg) { a, _ in launched = a; done = true }
+                    let until = Date().addingTimeInterval(15)
+                    while !done && Date() < until { RunLoop.main.run(until: Date().addingTimeInterval(0.1)) }
+                    RunLoop.main.run(until: Date().addingTimeInterval(2))
+                }
+                let err: OSStatus = AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: bid).aeDesc, typeWildCard, typeWildCard, false)
+                let verdict: String
+                switch Int(err) { case 0: verdict = "ALLOWED"; case -1743: verdict = "DENIED"; case -1744: verdict = "not decided"; default: verdict = "code \(err)" }
+                let note = launched != nil ? " (launched for the check)" : ""
+                print(name + ": " + verdict + note)
+                launched?.terminate()
+            }
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--recipe-check") {
@@ -1619,8 +1667,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let text = WhisperServer.shared.transcribe(wav, prompt: Vocabulary.whisperPrompt()) {
             let clean = text.replacingOccurrences(of: #"\[(BLANK_AUDIO|blank_audio|Music|MUSIC)\]"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
-            let live = LiveCaptions.shared.finalText(wait: 0.25)
-            if !live.isEmpty { jarvisLog("stt compare · whisper: \"\(clean.prefix(120))\" · live: \"\(live.prefix(120))\"") }
+            // Compare with the live captions once they've finalised (in the background: never delays the turn).
+            DispatchQueue.global(qos: .utility).async {
+                let live = LiveCaptions.shared.finalText(wait: 4)
+                if !live.isEmpty { jarvisLog("stt compare · whisper: \"\(clean.prefix(120))\" · live: \"\(live.prefix(120))\"") }
+            }
             return clean
         }
         // Whisper failed: the live captions are a decent second opinion.

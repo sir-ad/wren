@@ -101,13 +101,14 @@ final class LiveCaptions {
                         let line = shown.trimmingCharacters(in: .whitespaces)
                         DispatchQueue.main.async { self.onText?(line) }
                     }
-                } catch {}
+                } catch { jarvisLog("captions: results ended (\(error.localizedDescription))") }
                 return finalized.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             do {
                 _ = try await analyzer.analyzeSequence(stream)
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
             } catch {
+                jarvisLog("captions: analysis failed (\(error.localizedDescription))")
                 await analyzer.cancelAndFinishNow()
             }
             let text = await reader.value
