@@ -264,6 +264,32 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
   - New lines: a next-meeting countdown ("2 meetings left today · next at 15:00 · in 42 min", counts and times only), the battery level, and a reminder that the time and date work by voice while locked.
 - **While locked:** Jarvis answers only the time, date, maths and small talk, and only for your verified voice once you've trained it. Anything else gets "Unlock and I'll tell you." The Stage stays hidden.
 
+## Autonomy and the rest of the roadmap (2026-11-21)
+
+- **Act without asking.** Voice turns run Claude Code with `--permission-mode auto`. A safety classifier approves routine actions (compound shell commands, reading the knowledge base, connector reads) and blocks risky ones; the project's deny list still applies.
+  - Before, anything outside the allowlist was simply refused, because a voice turn has nowhere to show a prompt. Measured: the formerly refused `bin/jarvis-debrief list 2>&1 | head -5` now runs with no denials.
+  - Menu → **Act without asking (auto mode)** turns it off.
+- **Approving by voice.** If something is still refused:
+  - Jarvis says "That step needs your OK. Say go ahead and I'll do it." and a hint appears in the notch.
+  - "Go ahead" within 2 minutes reruns that request with exactly those tools allowed, for that one turn.
+  - It only counts from you: the key, typing, or your verified voice once you've trained it.
+- **macOS permissions in one pass** (`PermissionCenter.swift`, menu → **Set Up Permissions…**).
+  - It shows every grant Jarvis needs, checked without prompting: microphone, speech recognition, Accessibility, screen recording, and Automation for System Events, Finder, Notes, Reminders, Music, Numbers, Pages, Keynote, Chrome, Outlook and Teams.
+  - **Grant everything** asks for the missing ones together. An app that isn't running is launched hidden just long enough to ask.
+  - It opens by itself once if anything is missing.
+  - Everything Jarvis runs (Claude, `jarvis-do`, `jarvis-show`, `osascript`, Peekaboo) is a child process of ClaudeVoice, so these grants cover all of it. `NSAppleEventsUsageDescription` is now in Info.plist.
+- **Plans and learned shortcuts: `bin/jarvis-run`.**
+  - A plan is `{"goal", "steps": [do | open | web | show | wait]}`. It runs across apps and the web in one call, with per-step timings.
+  - Every run is logged to `~/.jarvis/state/plans.jsonl`. When the same plan comes up a second time, it prints a tip and Claude offers to make it a shortcut.
+  - `--save <name> --phrase "…"` stores it in `~/.jarvis/recipes`. A phrase can hold one `{arg}`, e.g. "search jira for {arg}".
+  - The voice app matches saved phrases before anything else and runs them with no model in the loop. Measured: 0.2–0.7 s.
+  - `jarvis-run list`, `jarvis-run forget <name>`, `ClaudeVoice --recipe-check "<phrase>"`.
+- **Polish:**
+  - the Stage grows out of the notch and folds back into it (Reduce Motion: a fade);
+  - the first time each day Jarvis recognises your voice, a quiet "It's you, Alex. Voice matched (0.78)." hint and an edge-glow pulse;
+  - acknowledgements fit the request ("Checking your calendar.", "Pulling up Jira.", "Looking it up.", "Let me lay that out.", "Crunching that.", "Setting that up."), pre-rendered in Jarvis's voice.
+- **Tested and left alone:** switching off Claude Code's tool search (`ENABLE_TOOL_SEARCH=false`) made a calendar turn slower (13.2 s vs 12.5 s), because all 101 tool schemas then ride along every time. The persistent session already loads a tool only once per conversation.
+
 ## Acme knowledge base and live meeting intelligence
 
 - **The knowledge base.** `~/.jarvis/help-kb` links to the help-docs repo: 700 help docs plus the product analyses (founder summary, release analysis, module features, demo-prep mastery map, sharp edges, capability matrix, UX research).

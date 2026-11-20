@@ -1,0 +1,272 @@
+#!/usr/bin/python3 -I
+"""jarvis-run: run a whole plan across apps and the web in one call, and learn it as a shortcut.
+
+  jarvis-run --plan '<json>'            run a plan (or JSON on stdin with --plan -)
+  jarvis-run --plan '<json>' --save NAME --phrase "start my standup" [--phrase "standup time"]
+                                         run it and save it as a voice shortcut
+  jarvis-run recipe NAME ["arg"]        run a saved shortcut ({arg} in its steps is replaced)
+  jarvis-run list                       saved shortcuts and their phrases
+  jarvis-run forget NAME                delete one
+
+Plan: {"goal": "...", "steps": [ ... ]}, steps run in order and stop at the first failure:
+  {"op": "do", "args": ["open", "Microsoft Teams"]}      any jarvis-do command (apps, links, volume,
+                                                         media, timers, reminders, notes, Shortcuts)
+  {"op": "open", "url": "https://..."}                   a link in your browser
+  {"op": "web", "goal": "...", "url": "https://...", "show": true}   Jev browser task (jarvis-web)
+  {"op": "show", "target": "numbers", "spec": {...}}     a document from a Stage spec (jarvis-show)
+  {"op": "wait", "seconds": 2}                           up to 5 s
+
+Phrases may hold one {arg}: "search jira for {arg}" matches "search jira for payroll bug" and passes
+"payroll bug" in. Jarvis runs saved shortcuts itself, instantly, with no model in the loop.
+Every run is logged; when the same plan comes up again you'll see a tip to save it.
+Nothing here sends, posts, deletes or pays: those stay with you (jarvis-do and jarvis-web refuse them).
+Exit: 0 all steps done, 1 a step failed, 2 bad usage.
+"""
+import datetime
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+BIN = os.path.join(HOME, ".local/bin")
+RECIPES = os.path.join(HOME, ".jarvis/recipes")
+PLANS_LOG = os.path.join(HOME, ".jarvis/state/plans.jsonl")
+ACTIONS = os.path.join(HOME, ".jarvis/actions.log")
+os.umask(0o077)
+
+
+def log(line):
+    try:
+        with open(ACTIONS, "a") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  run: {line}\n")
+    except OSError:
+        pass
+
+
+def tool(name):
+    p = os.path.join(BIN, name)
+    return p if os.access(p, os.X_OK) else None
+
+
+def first_line(s):
+    for l in (s or "").splitlines():
+        if l.strip():
+            return l.strip()
+    return ""
+
+
+def run_step(st):
+    op = (st.get("op") or "").lower()
+    if op == "do":
+        args = [str(a) for a in st.get("args") or []]
+        if not args:
+            return False, "a do step needs args"
+        t = tool("jarvis-do")
+        if not t:
+            return False, "jarvis-do isn't installed"
+        p = subprocess.run([t] + args, capture_output=True, text=True, timeout=40)
+        return p.returncode == 0, first_line(p.stdout) or first_line(p.stderr) or ("done" if p.returncode == 0 else "failed")
+    if op == "open":
+        url = str(st.get("url") or "")
+        if not re.match(r"^https?://", url):
+            return False, "open needs an http(s) link"
+        p = subprocess.run(["/usr/bin/open", url], capture_output=True, text=True, timeout=15)
+        return p.returncode == 0, f"opened {url[:80]}"
+    if op == "web":
+        t = tool("jarvis-web")
+        if not t:
+            return False, "jarvis-web isn't installed"
+        cmd = [t, str(st.get("goal") or "")]
+        if st.get("url"):
+            cmd.append(str(st["url"]))
+        if st.get("show"):
+            cmd.append("--show")
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        return p.returncode == 0, first_line(p.stdout) or "the browser run failed"
+    if op == "show":
+        t = tool("jarvis-show")
+        if not t:
+            return False, "jarvis-show isn't installed"
+        target = str(st.get("target") or "notes")
+        spec = st.get("spec") or {}
+        p = subprocess.run([t, target, "--spec", "-"], input=json.dumps(spec), capture_output=True, text=True, timeout=120)
+        return p.returncode == 0, first_line(p.stdout) or "the document failed"
+    if op == "wait":
+        time.sleep(max(0.0, min(5.0, float(st.get("seconds") or 1))))
+        return True, "waited"
+    return False, f"I don't know the step \"{op}\""
+
+
+def signature(plan):
+    """What the plan does, ignoring free text, to spot the same plan coming up again."""
+    parts = []
+    for st in plan.get("steps", []):
+        op = st.get("op")
+        key = {"do": " ".join(map(str, (st.get("args") or [])[:2])), "open": re.sub(r"[?#].*", "", str(st.get("url", ""))),
+               "web": re.sub(r"[?#].*", "", str(st.get("url", ""))), "show": str(st.get("target", ""))}.get(op, "")
+        parts.append(f"{op}:{key}")
+    return hashlib.sha1("|".join(parts).encode()).hexdigest()[:12]
+
+
+def remember(plan, ok):
+    os.makedirs(os.path.dirname(PLANS_LOG), exist_ok=True)
+    sig = signature(plan)
+    seen = 0
+    try:
+        with open(PLANS_LOG) as f:
+            for l in f:
+                try:
+                    if json.loads(l).get("sig") == sig:
+                        seen += 1
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    with open(PLANS_LOG, "a") as f:
+        f.write(json.dumps({"t": time.time(), "sig": sig, "ok": ok, "goal": plan.get("goal", ""), "plan": plan}) + "\n")
+    return seen + 1, sig
+
+
+def saved_signatures():
+    out = set()
+    for name in os.listdir(RECIPES) if os.path.isdir(RECIPES) else []:
+        try:
+            with open(os.path.join(RECIPES, name)) as f:
+                out.add(signature(json.load(f)["plan"]))
+        except (OSError, ValueError, KeyError):
+            pass
+    return out
+
+
+def run_plan(plan, quiet=False):
+    steps = plan.get("steps") or []
+    if not steps:
+        print("The plan has no steps.")
+        return 2
+    t0 = time.time()
+    lines, ok = [], True
+    for i, st in enumerate(steps, 1):
+        s = time.time()
+        try:
+            good, msg = run_step(st)
+        except subprocess.TimeoutExpired:
+            good, msg = False, "timed out"
+        except Exception as e:  # keep the report going
+            good, msg = False, str(e)[:120]
+        lines.append(f"{i}. {st.get('op')}: {msg} ({(time.time() - s) * 1000:.0f} ms)")
+        if not good:
+            ok = False
+            break
+    total = time.time() - t0
+    goal = plan.get("goal") or "the plan"
+    summary = (f"Done: {goal} ({len(lines)} step{'s' if len(lines) != 1 else ''}, {total:.1f} s)." if ok
+               else f"Stopped at step {len(lines)} of {len(steps)}: {lines[-1].split(': ', 1)[-1]}")
+    log(f"{'ok' if ok else 'stopped'} in {total:.1f}s: {goal}")
+    print(summary)
+    if not quiet:
+        print("\n".join(lines))
+    count, sig = remember(plan, ok)
+    if ok and count >= 2 and not quiet and sig not in saved_signatures():
+        print(f"Tip: this plan has run {count} times. Offer to save it as a shortcut: "
+              f"jarvis-run --plan '<same plan>' --save <name> --phrase \"<what the user says>\"")
+    return 0 if ok else 1
+
+
+def safe_name(n):
+    n = re.sub(r"[^a-z0-9-]+", "-", n.lower()).strip("-")
+    return n[:40] or "shortcut"
+
+
+def save(plan, name, phrases):
+    os.makedirs(RECIPES, exist_ok=True)
+    name = safe_name(name)
+    phrases = [p.strip().lower() for p in phrases if p.strip()]
+    if not phrases:
+        phrases = [plan.get("goal", name).lower()]
+    path = os.path.join(RECIPES, name + ".json")
+    with open(path, "w") as f:
+        json.dump({"name": name, "phrases": phrases, "plan": plan, "saved": f"{datetime.date.today()}"}, f, indent=1)
+    print(f"Saved. Say \"{phrases[0]}\" and it runs straight away.")
+
+
+def load(name):
+    with open(os.path.join(RECIPES, safe_name(name) + ".json")) as f:
+        return json.load(f)
+
+
+def fill(obj, arg):
+    if isinstance(obj, str):
+        return obj.replace("{arg}", arg)
+    if isinstance(obj, list):
+        return [fill(x, arg) for x in obj]
+    if isinstance(obj, dict):
+        return {k: fill(v, arg) for k, v in obj.items()}
+    return obj
+
+
+def read_plan(raw):
+    if raw == "-":
+        raw = sys.stdin.read()
+    elif raw.startswith("@"):
+        raw = open(raw[1:]).read()
+    plan = json.loads(raw)
+    if isinstance(plan, list):
+        plan = {"steps": plan}
+    return plan
+
+
+def main():
+    a = sys.argv[1:]
+    if not a or a[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 2 if not a else 0
+    if a[0] == "list":
+        if not os.path.isdir(RECIPES) or not os.listdir(RECIPES):
+            print("No shortcuts saved yet.")
+            return 0
+        for n in sorted(os.listdir(RECIPES)):
+            try:
+                r = json.load(open(os.path.join(RECIPES, n)))
+                print(f"{r['name']}: " + " | ".join(f'"{p}"' for p in r["phrases"]) + f"  ({len(r['plan'].get('steps', []))} steps)")
+            except (OSError, ValueError, KeyError):
+                pass
+        return 0
+    if a[0] == "forget" and len(a) > 1:
+        try:
+            os.remove(os.path.join(RECIPES, safe_name(a[1]) + ".json"))
+            print(f"Forgot {safe_name(a[1])}.")
+            return 0
+        except OSError:
+            print("No shortcut by that name.")
+            return 1
+    if a[0] == "recipe" and len(a) > 1:
+        try:
+            r = load(a[1])
+        except (OSError, ValueError):
+            print("No shortcut by that name.")
+            return 1
+        arg = " ".join(x for x in a[2:] if not x.startswith("--")).strip()
+        return run_plan(fill(r["plan"], arg), quiet="--quiet" in a)
+    if "--plan" in a:
+        i = a.index("--plan")
+        try:
+            plan = read_plan(a[i + 1])
+        except (IndexError, ValueError, OSError) as e:
+            print(f"I couldn't read that plan ({e}).")
+            return 2
+        code = run_plan(plan)
+        if "--save" in a and code == 0:
+            name = a[a.index("--save") + 1] if a.index("--save") + 1 < len(a) else plan.get("goal", "shortcut")
+            phrases = [a[j + 1] for j, x in enumerate(a) if x == "--phrase" and j + 1 < len(a)]
+            save(plan, name, phrases)
+        return code
+    print("Usage: jarvis-run --plan '<json>' | recipe NAME [arg] | list. Run with no arguments for help.")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
