@@ -38,9 +38,34 @@ struct WidgetItem: Codable, Equatable, Identifiable {
     var value: FlexString?, delta: String?, tone: String?
     var url: String?, icon: String?, time: String?, note: String?, text: String?
     var now: Bool?, done: Bool?
+    var ask: String?        // tap → this follow-up goes to Jarvis (answered on screen)
+    var copy: String?       // tap → copied to the clipboard
+    var at: String?         // timer target: "HH:mm" today or ISO date-time
 
     enum CodingKeys: String, CodingKey {
-        case label, title, subtitle, meta, value, delta, tone, url, icon, time, note, text, now, done
+        case label, title, subtitle, meta, value, delta, tone, url, icon, time, note, text, now, done, ask, copy, at
+    }
+}
+
+struct WidgetAction: Codable, Equatable, Hashable {
+    var label: String
+    var ask: String?
+    var url: String?
+    var copy: String?
+    var icon: String?
+}
+
+/// Where taps on widgets go (set by the notch to "ask Jarvis silently").
+enum WidgetHub {
+    static var send: (String) -> Void = { _ in }
+    static func perform(ask: String?, url: String?, copy: String?) {
+        if let a = ask, !a.isEmpty { send(a); return }
+        if let c = copy, !c.isEmpty {
+            NSPasteboard.general.clearContents(); NSPasteboard.general.setString(c, forType: .string); return
+        }
+        if let u = url, let url = URL(string: u), ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+            NSWorkspace.shared.open(url)
+        }
     }
 }
 
@@ -54,8 +79,9 @@ struct JarvisWidget: Codable, Equatable, Identifiable {
     var rows: [[FlexString]]?
     var body: String?
     var unit: String?
+    var actions: [WidgetAction]?
 
-    enum CodingKeys: String, CodingKey { case type, title, subtitle, items, columns, rows, body, unit }
+    enum CodingKeys: String, CodingKey { case type, title, subtitle, items, columns, rows, body, unit, actions }
 
     static func parse(_ json: String) -> [JarvisWidget] {
         guard let data = json.data(using: .utf8) else { return [] }
@@ -72,6 +98,7 @@ struct JarvisWidget: Codable, Equatable, Identifiable {
         w.rows = rows.map { Array($0.prefix(8)).map { Array($0.prefix(5)) } }
         w.columns = columns.map { Array($0.prefix(5)) }
         w.body = body.map { String($0.prefix(1200)) }
+        w.actions = actions.map { Array($0.prefix(3)) }
         return w
     }
 }
@@ -183,8 +210,8 @@ struct WidgetView: View {
             if widget.title != nil || widget.subtitle != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if let t = widget.title {
-                        Text(t.uppercased()).font(.system(size: 9.5, weight: .bold)).tracking(1.1)
-                            .foregroundColor(.white.opacity(0.42))
+                        Text(t).font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.82))
                     }
                     if let s = widget.subtitle {
                         Text(s).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.32)).lineLimit(1)
@@ -193,8 +220,15 @@ struct WidgetView: View {
                 }
             }
             content
+            if let acts = widget.actions, !acts.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(acts, id: \.self) { a in ActionPill(action: a) }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
+            }
         }
-        .padding(12)
+        .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.055)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.06), lineWidth: 0.5))
@@ -216,7 +250,16 @@ struct WidgetView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .itemTap(it)
                 }
+            }
+        case "choices", "options", "next":
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(items) { it in ChoiceButton(item: it) }
+            }
+        case "timer", "countdown", "timers":
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(items) { it in TimerRow(item: it).itemTap(it) }
             }
         case "timeline", "agenda", "schedule":
             VStack(alignment: .leading, spacing: 0) {
@@ -238,8 +281,7 @@ struct WidgetView: View {
                         .padding(.bottom, 8)
                         Spacer(minLength: 0)
                     }
-                    .contentShape(Rectangle())
-                    .onTapGesture { open(it.url) }
+                    .itemTap(it)
                 }
             }
         case "progress":
@@ -260,6 +302,7 @@ struct WidgetView: View {
                         }
                         .frame(height: 5)
                     }
+                    .itemTap(it)
                 }
             }
         case "bars", "chart":
@@ -279,21 +322,12 @@ struct WidgetView: View {
                             .font(.system(size: 10.5).monospacedDigit()).foregroundColor(.white.opacity(0.55))
                             .frame(width: 54, alignment: .trailing).lineLimit(1)
                     }
+                    .itemTap(it)
                 }
             }
         case "checklist", "todo", "tasks":
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(items) { it in
-                    HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: it.done == true ? "checkmark.circle.fill" : "circle")
-                            .font(.system(size: 12)).foregroundColor(it.done == true ? wMint : .white.opacity(0.35))
-                        Text(it.text ?? it.title ?? it.label ?? "").font(.system(size: 12))
-                            .foregroundColor(.white.opacity(it.done == true ? 0.45 : 0.85))
-                            .strikethrough(it.done == true, color: .white.opacity(0.3))
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                }
+                ForEach(items) { it in ChecklistRow(item: it) }
             }
         case "table":
             let cols = widget.columns ?? []
@@ -301,8 +335,8 @@ struct WidgetView: View {
                 if !cols.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(Array(cols.enumerated()), id: \.offset) { _, c in
-                            Text(c.uppercased()).font(.system(size: 9, weight: .bold)).tracking(0.8)
-                                .foregroundColor(.white.opacity(0.38)).frame(maxWidth: .infinity, alignment: .leading)
+                            Text(c).font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(.white.opacity(0.45)).frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                     .padding(.bottom, 5)
@@ -343,7 +377,7 @@ private struct ListRow: View {
                 .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(toneColor(item.tone).opacity(0.14)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title ?? item.label ?? item.text ?? "").font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.9)).lineLimit(1)
+                    .foregroundColor(.white.opacity(0.9)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 if let s = item.subtitle { Text(s).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.45)).lineLimit(1) }
             }
             Spacer(minLength: 4)
@@ -352,14 +386,171 @@ private struct ListRow: View {
                     .padding(.horizontal, 6).padding(.vertical, 2)
                     .background(Capsule().fill(toneColor(item.tone).opacity(0.12))).lineLimit(1)
             }
-            if item.url != nil {
-                Image(systemName: "arrow.up.right").font(.system(size: 9, weight: .bold)).foregroundColor(.white.opacity(hover ? 0.7 : 0.3))
+            if item.url != nil || item.ask != nil {
+                Image(systemName: item.ask != nil ? "arrow.turn.down.right" : "arrow.up.right")
+                    .font(.system(size: 9, weight: .bold)).foregroundColor(wIon.opacity(hover ? 0.9 : 0.35))
             }
         }
         .padding(.vertical, 3).padding(.horizontal, 4)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hover && item.url != nil ? 0.06 : 0)))
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(hover && (item.url != nil || item.ask != nil) ? 0.06 : 0)))
         .contentShape(Rectangle())
-        .onTapGesture { open(item.url) }
+        .onTapGesture { WidgetHub.perform(ask: item.ask, url: item.url, copy: item.copy) }
         .onHover { hover = $0 }
+    }
+}
+
+
+// MARK: - Interactive pieces
+
+/// Makes an item tappable when it carries an ask, link or copy: hover lights it,
+/// a trailing glyph says what will happen, a tap does it.
+private struct ItemTap: ViewModifier {
+    var item: WidgetItem
+    @State private var hover = false
+    private var actionable: Bool { item.ask != nil || item.url != nil || item.copy != nil }
+    private var glyph: String {
+        item.ask != nil ? "arrow.turn.down.right" : (item.copy != nil ? "doc.on.doc" : "arrow.up.right")
+    }
+
+    func body(content: Content) -> some View {
+        if actionable {
+            content
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.white.opacity(hover ? 0.07 : 0)))
+                .overlay(alignment: .topTrailing) {
+                    Image(systemName: glyph).font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(wIon.opacity(hover ? 0.95 : 0.0)).padding(5)
+                }
+                .contentShape(Rectangle())
+                .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+                .onTapGesture { WidgetHub.perform(ask: item.ask, url: item.url, copy: item.copy) }
+                .padding(.horizontal, -6)
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    fileprivate func itemTap(_ item: WidgetItem) -> some View { modifier(ItemTap(item: item)) }
+}
+
+/// A next step Jarvis offers: one tap continues the conversation.
+private struct ChoiceButton: View {
+    var item: WidgetItem
+    @State private var hover = false
+
+    var body: some View {
+        Button { WidgetHub.perform(ask: item.ask ?? item.title ?? item.label, url: item.url, copy: item.copy) } label: {
+            HStack(spacing: 10) {
+                Image(systemName: item.icon ?? "sparkle")
+                    .font(.system(size: 11, weight: .semibold)).foregroundColor(toneColor(item.tone))
+                    .frame(width: 24, height: 24)
+                    .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(toneColor(item.tone).opacity(0.14)))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title ?? item.label ?? "").font(.system(size: 12.5, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.92)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    if let s = item.subtitle {
+                        Text(s).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.45)).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .bold))
+                    .foregroundColor(wIon.opacity(hover ? 1 : 0.4))
+                    .offset(x: hover ? 2 : 0)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(hover ? 0.09 : 0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(wIon.opacity(hover ? 0.35 : 0.08), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+    }
+}
+
+private struct ActionPill: View {
+    var action: WidgetAction
+    @State private var hover = false
+    @State private var done = false
+
+    var body: some View {
+        Button {
+            WidgetHub.perform(ask: action.ask, url: action.url, copy: action.copy)
+            if action.copy != nil {
+                withAnimation { done = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { withAnimation { done = false } }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: done ? "checkmark" : (action.icon ?? (action.ask != nil ? "arrow.turn.down.right"
+                                                                       : action.copy != nil ? "doc.on.doc" : "arrow.up.right")))
+                    .font(.system(size: 9.5, weight: .bold))
+                Text(done ? "Copied" : action.label).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundColor(hover ? .black : wIon)
+            .padding(.horizontal, 9).padding(.vertical, 4.5)
+            .background(Capsule().fill(hover ? wIon : wIon.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+    }
+}
+
+/// Tick items off locally (handy for a plan Jarvis just drafted).
+private struct ChecklistRow: View {
+    var item: WidgetItem
+    @State private var done: Bool?
+
+    var body: some View {
+        let isDone = done ?? (item.done == true)
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: isDone ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 13)).foregroundColor(isDone ? wMint : .white.opacity(0.35))
+            Text(item.text ?? item.title ?? item.label ?? "").font(.system(size: 12))
+                .foregroundColor(.white.opacity(isDone ? 0.45 : 0.85))
+                .strikethrough(isDone, color: .white.opacity(0.3))
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) { done = !isDone }
+        }
+    }
+}
+
+/// Live countdown to a time today ("16:30") or an ISO date.
+private struct TimerRow: View {
+    var item: WidgetItem
+
+    private var target: Date? {
+        guard let a = item.at ?? item.time else { return nil }
+        if let d = ISO8601DateFormatter().date(from: a) { return d }
+        let parts = a.split(separator: ":").compactMap { Int($0) }
+        guard parts.count == 2 else { return nil }
+        return Calendar.current.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Date())
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.icon ?? "timer").font(.system(size: 12, weight: .semibold)).foregroundColor(toneColor(item.tone))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(item.title ?? item.label ?? "").font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.9)).lineLimit(1)
+                if let s = item.subtitle { Text(s).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.45)).lineLimit(1) }
+            }
+            Spacer(minLength: 0)
+            if let t = target {
+                TimelineView(.periodic(from: .now, by: 1)) { tl in
+                    let left = Int(t.timeIntervalSince(tl.date))
+                    Text(left <= 0 ? "now" : left >= 3600 ? "\(left / 3600)h \(left % 3600 / 60)m"
+                         : String(format: "%d:%02d", left / 60, left % 60))
+                        .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundColor(left <= 300 ? wAmber : wIon)
+                }
+            }
+        }
     }
 }

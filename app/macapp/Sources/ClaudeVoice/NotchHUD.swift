@@ -46,9 +46,33 @@ struct NotchCard: Identifiable, Codable, Equatable {
 
 /// Mic/voice level lives in its own tiny object so 30 Hz updates redraw only the
 /// orb and bars, not the whole panel (reply markdown, widgets, cards).
+/// Whether the notch window is actually on screen. Every animation clock pauses when it
+/// isn't, whatever state the views think they're in (nothing ticks while hidden).
+final class NotchLive: ObservableObject {
+    static let shared = NotchLive()
+    @Published var on = false
+}
+
 final class LevelMeter: ObservableObject {
     static let shared = LevelMeter()
     @Published var level: CGFloat = 0
+}
+
+/// A short, earned moment: a greeting on unlock, a wrap after a call, a nudge.
+struct NotchMoment: Equatable {
+    var symbol: String
+    var title: String
+    var line: String?
+    var quote: Quote?
+}
+
+/// Where the pointer is relative to the orb (−1…1), in its own object so following
+/// the pointer redraws only the eyes.
+final class Gaze: ObservableObject {
+    static let shared = Gaze()
+    @Published var x: CGFloat = 0
+    @Published var y: CGFloat = 0
+    @Published var boop: Date = .distantPast
 }
 
 final class NotchModel: ObservableObject {
@@ -57,6 +81,7 @@ final class NotchModel: ObservableObject {
     @Published var heard = ""
     @Published var reply = ""
     @Published var activity: NotchActivity?
+    @Published var trace: [NotchActivity] = []   // every step this turn, for the live trace
     @Published var cards: [NotchCard] = []
     @Published var hovering = false
     @Published var peeking = false
@@ -71,15 +96,53 @@ final class NotchModel: ObservableObject {
     @Published var turnStart: Date?
     @Published var widgets: [JarvisWidget] = []
     @Published var askText = ""
+    @Published var meeting = MeetingState()
+    @Published var answeredOnDevice = false
+    @Published var followUp = false               // listening for a follow-up without the key
+    @Published var liveItems: [LiveItem] = []     // Jarvis timers and reminders
+    @Published var music: NowPlaying?
+    @Published var musicPeek = false
+    @Published var hint: NotchHint?
+    @Published var insights: [MeetingInsight] = []      // this call's live intelligence
+    @Published var meetingSpan: (start: Date, end: Date)?
+
+    /// The one live thing worth carrying in the closed notch, most urgent first.
+    var liveStrip: LiveStrip.Content? {
+        let now = Date()
+        if let h = hint, meeting.active { return .hint(h) }
+        if let t = liveItems.filter({ $0.end > now && ($0.kind == .timer || $0.end.timeIntervalSince(now) < 600) })
+            .min(by: { $0.end < $1.end }) { return .countdown(t) }
+        if meeting.active {
+            // Not on the calendar (an ad-hoc call): no end to count down to, so show elapsed time.
+            let span = meetingSpan ?? (meeting.since ?? now, meeting.since ?? now)
+            var name = meeting.title ?? meeting.app ?? "In a call"
+            if let sp = meetingSpan, now > sp.end,
+               let next = AgendaNow.meetings(now: now).filter({ $0.start >= sp.end.addingTimeInterval(-60) && $0.start <= now }).first {
+                name += " · \(next.title) started"     // you're overrunning into the next one
+            }
+            let n = insights.count
+            return .meeting(title: n > 0 ? "\(name) · \(n) insight\(n == 1 ? "" : "s")" : name, start: span.start, end: span.end)
+        }
+        if let h = hint { return .hint(h) }
+        if musicPeek, let m = music { return .music(m) }
+        return nil
+    }
+    @Published var actionDone: Bool?            // set when the turn was a system action
+    @Published var speakSilently = false   // typed question / in a call: answered on screen
+    @Published var moment: NotchMoment?
+    @Published var dayPhase: DayPhase = .day
+    @Published var daySummary = ""      // "Thu 19 Nov · 3 meetings left", refreshed when shown
 
     var pttName = "Right ⌥"
     var notchWidth: CGFloat = 0 // 0 = no physical notch
     var barHeight: CGFloat = 32
 
+    @Published var pinned = false           // clicked open: stays until clicked again / Esc
+
     var isOpen: Bool {
         switch phase {
         case .thinking, .speaking, .done, .attention: return true
-        case .rest: return hovering || peeking
+        case .rest: return hovering || peeking || pinned || moment != nil
         default: return false
         }
     }
@@ -93,7 +156,10 @@ final class NotchModel: ObservableObject {
     /// Ambient: nothing is drawn unless something is happening.
     var visible: Bool {
         if sharing { return false }
-        return phase != .rest || hovering || peeking || imminentCard != nil
+        // In a call, nothing is drawn unless you reach for it: on macOS 15.4+ screen capture
+        // can't be reliably blocked, so the only safe notch during a call is no window at all.
+        return phase != .rest || hovering || peeking || pinned || moment != nil
+            || (imminentCard != nil && !meeting.active) || liveStrip != nil
     }
 }
 
@@ -114,6 +180,7 @@ final class JarvisHUD {
     private var collapseWork: DispatchWorkItem?
     private var peekWork: DispatchWorkItem?
     private let cards = CardFeed()
+    let floating = FloatingCards()
 
     private let windowSize = CGSize(width: 700, height: 720)
 
@@ -121,10 +188,11 @@ final class JarvisHUD {
         DispatchQueue.main.async { self.setUp() }
     }
 
-    /// No sounds while a screen share is detected (they'd be heard in the call).
+    /// No sounds while sharing or in a call (they'd be heard by everyone).
     private func chime(_ name: String) {
-        guard !model.sharing else { return }
-        NSSound(named: name)?.play()
+        guard !model.sharing, !model.meeting.active else { return }
+        let map: [String: Earcon] = ["Tink": .listen, "Pop": .pop, "Glass": .done, "Basso": .error]
+        if let e = map[name] { e.play() } else { NSSound(named: name)?.play() }
     }
 
     // Old API ---------------------------------------------------------------
@@ -206,6 +274,7 @@ final class JarvisHUD {
             self.model.reply = ""
             self.model.widgets = []
             self.model.activity = nil
+            self.model.trace = []
         }
     }
 
@@ -215,7 +284,12 @@ final class JarvisHUD {
 
     func setActivity(_ activity: NotchActivity?) {
         DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.2)) { self.model.activity = activity }
+            withAnimation(.easeOut(duration: 0.2)) {
+                self.model.activity = activity
+                if let a = activity, self.model.trace.last?.text != a.text {
+                    self.model.trace = Array((self.model.trace + [a]).suffix(5))
+                }
+            }
         }
     }
 
@@ -223,6 +297,14 @@ final class JarvisHUD {
         DispatchQueue.main.async {
             self.setPhase(.attention(message))
             self.scheduleCollapse(after: 8)
+        }
+    }
+
+    /// The floor is open after a spoken answer: a quiet pulse in the ear, no panel change.
+    func followUp(_ on: Bool) {
+        DispatchQueue.main.async {
+            withAnimation(Motion.state) { self.model.followUp = on }
+            if on { self.ensureOnScreen() }
         }
     }
 
@@ -259,6 +341,13 @@ final class JarvisHUD {
         }
     }
 
+    /// Give the keyboard back to the app underneath (the notch's ask field may hold it).
+    func releaseKeyboard() {
+        DispatchQueue.main.async {
+            if self.panel?.isKeyWindow == true { self.panel?.resignKey() }
+        }
+    }
+
     func dictationCancelled() {
         DispatchQueue.main.async {
             if self.model.phase.isDictation { self.setPhase(.rest) }
@@ -271,14 +360,128 @@ final class JarvisHUD {
         DispatchQueue.main.async {
             guard let panel = self.panel else { return }
             self.model.sharing = on
+            self.floating.setHidden(on)
             if on {
+                self.catcher?.orderOut(nil)
                 panel.orderOut(nil)          // gone from the window list, not just transparent
+                NotchLive.shared.on = false
                 self.model.hovering = false
                 self.model.peeking = false
             } else {
-                panel.orderFrontRegardless()
+                self.catcher?.orderFrontRegardless()
+                if self.model.visible { self.ensureOnScreen() }
             }
         }
+    }
+
+    func setMeeting(_ st: MeetingState) {
+        DispatchQueue.main.async {
+            let started = st.active && !self.model.meeting.active
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) { self.model.meeting = st }
+            self.refreshMeetingSpan()
+            self.meetingTimer?.invalidate()
+            if st.active {
+                // Back-to-back meetings on one call: follow the calendar every minute.
+                let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.refreshMeetingSpan() }
+                t.tolerance = 10
+                RunLoop.main.add(t, forMode: .common)
+                self.meetingTimer = t
+            }
+            if st.active, !self.model.sharing { self.ensureOnScreen() }
+            // No automatic peek: during a call Jarvis only appears when you reach for it.
+            if started { self.model.peeking = false }
+        }
+    }
+
+    // Window lifetime ------------------------------------------------------------
+    // At rest nothing is drawn, so the window leaves the screen entirely: no
+    // compositing, no SwiftUI updates. It comes back the moment something shows.
+
+    private var hiddenSince: Date?
+
+    private func ensureOnScreen() {
+        hiddenSince = nil
+        refreshDaylight()
+        guard let panel, !model.sharing, !panel.isVisible else { return }
+        panel.orderFrontRegardless()
+        NotchLive.shared.on = true
+        setPollRate(fast: true)
+    }
+
+    private func retireIfIdle() {
+        guard let panel, panel.isVisible, !model.visible, !panel.isKeyWindow else { hiddenSince = nil; return }
+        if hiddenSince == nil { hiddenSince = Date(); return }
+        if Date().timeIntervalSince(hiddenSince!) > 0.8 { // after the collapse animation
+            panel.orderOut(nil)
+            NotchLive.shared.on = false
+            hiddenSince = nil
+        }
+    }
+
+    private func wakeZone(_ f: CGRect) -> CGRect {
+        CGRect(x: f.midX - 100, y: f.maxY - max(model.barHeight, 24), width: 200, height: max(model.barHeight, 24))
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+    }
+
+    // The catcher: a near-invisible window over the wake zone. It catches clicks there (so
+    // they don't fall through to whatever app is underneath) and reports hover by events,
+    // so nothing polls while Jarvis rests.
+    private var catcher: NSPanel?
+
+    private func setUpCatcher() {
+        let c = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        c.isOpaque = false
+        c.backgroundColor = .clear
+        c.hasShadow = false
+        c.level = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue + 2) // just under the notch panel
+        c.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        c.sharingType = .none
+        c.hidesOnDeactivate = false
+        let v = CatcherView()
+        v.onEnter = { [weak self] in self?.setPollRate(fast: true) }
+        v.onClick = { [weak self] in
+            guard let self else { return }
+            self.hoverSince = Date.distantPast // count as dwelled
+            if self.model.phase == .rest { self.togglePinned() } else { self.ensureOnScreen() }
+        }
+        c.contentView = v
+        catcher = c
+        placeCatcher()
+        c.orderFrontRegardless()
+    }
+
+    private func placeCatcher() {
+        guard let c = catcher, let panel else { return }
+        c.setFrame(wakeZone(panel.frame), display: false)
+    }
+
+    /// Clicking anywhere else closes a pinned notch or a moment (like other notch apps).
+    private var outsideMonitor: Any?
+    private func watchOutsideClicks() {
+        outsideMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            guard let self, self.model.pinned || self.model.moment != nil else { return }
+            DispatchQueue.main.async {
+                self.momentWork?.cancel()
+                withAnimation(Motion.close) { self.model.pinned = false; self.model.moment = nil }
+                self.panel?.resignKey()
+            }
+        }
+    }
+
+    private var fastPoll = true
+    private func setPollRate(fast: Bool) {
+        guard fast != fastPoll || pollTimer == nil else { return }
+        fastPoll = fast
+        pollTimer?.invalidate()
+        let interval = fast ? 0.05 : 0.2
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.pollPointer() }
+        t.tolerance = interval * 0.2
+        RunLoop.main.add(t, forMode: .common)
+        pollTimer = t
     }
 
     // Setup -------------------------------------------------------------------
@@ -301,8 +504,12 @@ final class JarvisHUD {
 
         let root = NotchRoot(
             model: model,
-            onRect: { [weak self] r in self?.islandRect = r },
+            onRect: { [weak self] r in
+                self?.islandRect = r
+                if JarvisHUD.debugPointer { jarvisLog("island rect: \(r)") }
+            },
             onCopy: { [weak self] in self?.copyReply() },
+            onToggle: { [weak self] in self?.togglePinned() },
             onDismiss: { [weak self] in self?.dismissNow() },
             onCard: { [weak self] c in self?.tap(c) },
             onCloseCard: { [weak self] c in self?.cards.remove(c.id) },
@@ -313,7 +520,20 @@ final class JarvisHUD {
                 self.onAsk?(q)
             }
         )
-        let host = NSHostingView(rootView: root)
+        WidgetHub.send = { [weak self] q in self?.onAsk?(q) } // widget taps continue the conversation
+        FloatHub.floatCurrent = { [weak self] in
+            guard let self else { return }
+            self.floatAnswer(pinned: true)
+            self.dismissNow()
+        }
+        p.onEscape = { [weak self] in
+            guard let self else { return }
+            switch self.model.phase {
+            case .rest, .done, .attention: self.dismissNow()
+            default: break
+            }
+        }
+        let host = FirstClickHostingView(rootView: root)
         host.frame = NSRect(origin: .zero, size: windowSize)
         p.contentView = host
         panel = p
@@ -322,19 +542,30 @@ final class JarvisHUD {
 
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil, queue: .main) { [weak self] _ in self?.place() }
+            object: nil, queue: .main) { [weak self] _ in self?.place(); self?.placeCatcher() }
 
         cards.onChange = { [weak self] list, added in
             guard let self else { return }
             withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { self.model.cards = list }
-            if added, self.model.phase == .rest, !self.model.sharing { self.peek() }
+            let inCall = self.model.meeting.active
+            if self.model.imminentCard != nil && !inCall { self.ensureOnScreen() }
+            // New cards wait quietly during a call (the right ear badge shows on hover).
+            if added, self.model.phase == .rest, !self.model.sharing, !inCall { self.peek() }
         }
         cards.start()
 
-        // 20 Hz pointer poll: hover-to-open and click-through outside the island.
-        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in self?.pollPointer() }
-        RunLoop.main.add(t, forMode: .common)
-        pollTimer = t
+        // Pointer poll for hover-to-open and click-through outside the island:
+        // 20 Hz near or over the notch, 5 Hz otherwise (fewer wake-ups, less heat).
+        pollTimer = nil
+        setPollRate(fast: false)
+        p.orderOut(nil) // starts invisible; ensureOnScreen() brings it back
+        setUpCatcher()
+        watchOutsideClicks()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, self.model.musicPeek else { return }
+            withAnimation(Motion.close) { self.model.musicPeek = false }
+        }
     }
 
     private func place() {
@@ -355,20 +586,43 @@ final class JarvisHUD {
                        display: true)
     }
 
+    static let debugPointer = ProcessInfo.processInfo.environment["JARVIS_DEBUG_POINTER"] == "1"
+    private var lastInside = false
+
     private func pollPointer() {
         guard let panel, !model.sharing else { return }
         let m = NSEvent.mouseLocation
         let f = panel.frame
         // islandRect is in SwiftUI (top-left) coords inside the window.
-        var r = CGRect(x: f.minX + islandRect.minX,
-                       y: f.maxY - islandRect.maxY,
-                       width: islandRect.width, height: islandRect.height)
-            .insetBy(dx: -4, dy: -4)
-        if !model.visible {
-            // Invisible at rest: a slim hot zone at the top centre wakes it.
-            r = CGRect(x: f.midX - 90, y: f.maxY - model.barHeight, width: 180, height: model.barHeight)
+        let wake = wakeZone(f)
+        var r = wake
+        if model.visible {
+            // The island as SwiftUI last measured it, always including the wake zone. Right after
+            // waking the measurement can still be empty: use a generous stand-in so it doesn't
+            // close under the pointer before it has even drawn.
+            let measured = islandRect.width > 24
+                ? CGRect(x: f.minX + islandRect.minX, y: f.maxY - islandRect.maxY,
+                         width: islandRect.width, height: islandRect.height).insetBy(dx: -6, dy: -6)
+                : CGRect(x: f.midX - 240, y: f.maxY - 140, width: 480, height: 140)
+            r = measured.union(wake)
         }
         let inside = r.contains(m)
+        if Self.debugPointer, inside != lastInside {
+            lastInside = inside
+            jarvisLog("pointer: inside=\(inside) visible=\(model.visible) m=\(m) zone=\(r) panelVisible=\(panel.isVisible) frame=\(f)")
+        }
+        let near = m.y > f.maxY - 90 && abs(m.x - f.midX) < 360
+        retireIfIdle()
+        // At rest with the pointer elsewhere: stop polling entirely (the catcher wakes us).
+        if !model.visible && !near && !(panel.isVisible) { stopPolling(); return }
+        setPollRate(fast: near || model.isOpen || model.phase != .rest)
+        if model.visible && !Motion.reduce {
+            // The orb sits at the island's left; look toward the pointer.
+            let orbX = f.minX + islandRect.minX + 36, orbY = f.maxY - model.barHeight / 2
+            let gx = max(-1, min(1, (m.x - orbX) / 260)), gy = max(-1, min(1, (orbY - m.y) / 160))
+            let g = Gaze.shared
+            if abs(g.x - gx) > 0.06 || abs(g.y - gy) > 0.06 { g.x = gx; g.y = gy }
+        }
         let interactive = inside && model.visible
         if panel.ignoresMouseEvents == interactive { panel.ignoresMouseEvents = !interactive }
 
@@ -376,14 +630,16 @@ final class JarvisHUD {
             if hoverSince == nil { hoverSince = Date() }
             let dwell = model.visible ? 0.12 : 0.35 // deliberate dwell before an invisible notch appears
             if !model.hovering, let s = hoverSince, Date().timeIntervalSince(s) > dwell {
-                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) { model.hovering = true }
+                ensureOnScreen()
+                NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+                withAnimation(Motion.open) { model.hovering = true }
                 collapseWork?.cancel()
             }
         } else {
             hoverSince = nil
-            if panel.isKeyWindow { return }   // typing in the ask field: stay open
+            if panel.isKeyWindow || model.pinned { return }   // typing, or pinned open: stay open
             if model.hovering {
-                withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { model.hovering = false }
+                withAnimation(Motion.close) { model.hovering = false }
                 switch model.phase {
                 case .done, .attention, .dictDone, .dictFailed: scheduleCollapse(after: 2.5)
                 default: break
@@ -396,7 +652,8 @@ final class JarvisHUD {
 
     private func setPhase(_ p: NotchPhase) {
         guard model.phase != p else { return }
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) {
+        if p != .rest { ensureOnScreen() }
+        withAnimation(p == .rest ? Motion.close : Motion.open) {
             model.phase = p
             model.peeking = false
         }
@@ -406,6 +663,7 @@ final class JarvisHUD {
         collapseWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self, !self.model.hovering else { return }
+            if self.model.phase == .done, !self.model.widgets.isEmpty, !self.model.sharing { self.floatAnswer(pinned: false) }
             switch self.model.phase {
             case .done, .attention, .dictDone, .dictFailed: self.setPhase(.rest)
             default: break
@@ -417,13 +675,168 @@ final class JarvisHUD {
 
     private func peek() {
         peekWork?.cancel()
-        withAnimation(.spring(response: 0.45, dampingFraction: 0.8)) { model.peeking = true }
+        ensureOnScreen()
+        withAnimation(Motion.open) { model.peeking = true }
         chime("Pop")
         let w = DispatchWorkItem { [weak self] in
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) { self?.model.peeking = false }
+            withAnimation(Motion.close) { self?.model.peeking = false }
         }
         peekWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
+    }
+
+    // Moments -----------------------------------------------------------------------
+
+    private var momentWork: DispatchWorkItem?
+
+    /// Shows a moment for `seconds` (held while hovered). Never during a share.
+    func showMoment(_ m: NotchMoment, seconds: Double = 7) {
+        DispatchQueue.main.async {
+            guard !self.model.sharing, self.model.phase == .rest else { return }
+            self.refreshDaylight()
+            self.ensureOnScreen()
+            withAnimation(Motion.open) { self.model.moment = m }
+            self.scheduleMomentEnd(after: seconds)
+        }
+    }
+
+    private func scheduleMomentEnd(after seconds: Double) {
+        momentWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            if self.model.hovering { self.scheduleMomentEnd(after: 2.5); return }
+            withAnimation(Motion.close) { self.model.moment = nil }
+        }
+        momentWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+    }
+
+    func refreshDaylight() {
+        let day = AgendaNow.today()
+        let df = DateFormatter(); df.dateFormat = "EEE d MMM"
+        var parts = [df.string(from: Date())]
+        if day.remaining > 0 { parts.append("\(day.remaining) meeting\(day.remaining == 1 ? "" : "s") left") }
+        else if day.total > 0 { parts.append("calendar clear") }
+        let drafts = model.cards.filter { $0.draft != nil }.count
+        if drafts > 0 { parts.append("\(drafts) draft\(drafts == 1 ? "" : "s") waiting") }
+        model.daySummary = parts.joined(separator: " · ")
+        let p = Daylight.shared.phase()
+        if model.dayPhase != p { withAnimation(.easeInOut(duration: 1.2)) { model.dayPhase = p } }
+    }
+
+    private var meetingTimer: Timer?
+
+    private func refreshMeetingSpan() {
+        guard model.meeting.active else { model.meetingSpan = nil; return }
+        let sticky = model.meeting.title
+        let found = DispatchQueue.global().sync { AgendaNow.resolve(sticky: sticky) }   // AX read off the main thread
+        guard let m = found else { model.meetingSpan = nil; return }
+        if model.meetingSpan?.start != m.start || model.meeting.title != m.title {
+            withAnimation(Motion.state) {
+                model.meetingSpan = (m.start, m.end)
+                model.meeting.title = m.title
+            }
+        }
+    }
+
+    // Live strips -------------------------------------------------------------------
+
+    private var musicWork: DispatchWorkItem?
+    private var hintWork: DispatchWorkItem?
+
+    /// New live insights from the meeting: keep them, and flash the newest on the strip.
+    func addInsights(_ new: [MeetingInsight]) {
+        DispatchQueue.main.async {
+            withAnimation(Motion.state) { self.model.insights = Array((new + self.model.insights).prefix(12)) }
+            if let top = new.first {
+                self.showHint(NotchHint(key: top.id.uuidString, symbol: top.symbol, text: top.text,
+                                        ask: "From the meeting I'm in: \(top.text) Tell me more, briefly."), allowInMeeting: true)
+            }
+        }
+    }
+
+    func clearInsights() { DispatchQueue.main.async { self.model.insights = [] } }
+
+    func showHint(_ h: NotchHint, allowInMeeting: Bool = false) {
+        DispatchQueue.main.async {
+            guard self.model.phase == .rest, !self.model.sharing, !self.model.isOpen,
+                  allowInMeeting || !self.model.meeting.active else { return }
+            self.ensureOnScreen()
+            withAnimation(Motion.state) { self.model.hint = h }
+            self.hintWork?.cancel()
+            let w = DispatchWorkItem { withAnimation(Motion.close) { self.model.hint = nil } }
+            self.hintWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + (allowInMeeting ? 8 : 7), execute: w)
+        }
+    }
+
+    func setLive(_ items: [LiveItem]) {
+        DispatchQueue.main.async {
+            withAnimation(Motion.state) { self.model.liveItems = items }
+            if self.model.liveStrip != nil, !self.model.sharing { self.ensureOnScreen() }
+        }
+    }
+
+    func setMusic(_ m: NowPlaying?) {
+        DispatchQueue.main.async {
+            let changed = m?.title != self.model.music?.title
+            self.model.music = m
+            if m == nil || m?.playing == false { withAnimation(Motion.close) { self.model.musicPeek = false } }
+            guard changed, let m, m.playing, self.model.phase == .rest, !self.model.sharing, !self.model.meeting.active else { return }
+            // The bar stays while the song plays and steps aside the moment you switch apps.
+            self.ensureOnScreen()
+            withAnimation(Motion.state) { self.model.musicPeek = true }
+        }
+    }
+
+    /// The current answer as a floating card (pinned = keep it).
+    func floatAnswer(pinned: Bool) {
+        let body = model.reply.count > 400 ? String(model.reply.prefix(400)) + "…" : model.reply
+        floating.spawn(title: model.heard.isEmpty ? "Jarvis" : model.heard, body: body,
+                       widgets: model.widgets, pinned: pinned)
+    }
+
+    /// Fold everything back to rest (demo and Esc).
+    func collapse() { DispatchQueue.main.async { self.dismissNow() } }
+
+    /// Gestures: a pinch asks the hint's question; a fist or swipe lets it go.
+    func acceptHint() {
+        DispatchQueue.main.async {
+            guard let h = self.model.hint else { return }
+            self.hintWork?.cancel()
+            withAnimation(Motion.close) { self.model.hint = nil }
+            self.onAsk?(h.ask)
+        }
+    }
+    func dismissHint() {
+        DispatchQueue.main.async {
+            self.hintWork?.cancel()
+            withAnimation(Motion.close) { self.model.hint = nil }
+        }
+    }
+
+    func setPinned(_ on: Bool) {
+        DispatchQueue.main.async { if self.model.pinned != on { self.togglePinned() } }
+    }
+
+    /// Click on the island: pin it open (or unpin). Esc and clicking again close it.
+    private func togglePinned() {
+        if let h = model.hint {          // a hint is showing: clicking it asks
+            hintWork?.cancel()
+            withAnimation(Motion.close) { model.hint = nil }
+            onAsk?(h.ask)
+            return
+        }
+        ensureOnScreen()
+        Gaze.shared.boop = Date()
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        if model.moment != nil {   // clicking a moment dismisses it
+            momentWork?.cancel()
+            withAnimation(Motion.close) { model.moment = nil }
+            return
+        }
+        withAnimation(model.pinned ? Motion.close : Motion.open) { model.pinned.toggle() }
+        if !model.pinned { panel?.resignKey() }
     }
 
     private func copyReply() {
@@ -437,11 +850,13 @@ final class JarvisHUD {
 
     private func dismissNow() {
         collapseWork?.cancel()
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.86)) {
+        withAnimation(Motion.close) {
             model.hovering = false
             model.peeking = false
+            model.pinned = false
             model.phase = .rest
         }
+        panel?.resignKey()
     }
 
     /// Approve/Skip a debrief draft. Only a fixed binary, a fixed verb and a
@@ -487,9 +902,24 @@ final class CardFeed {
         try? FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         load(initial: true)
-        let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in self?.load(initial: false) }
+        watch()
+        // Expiry sweep only (new cards arrive through the directory watcher).
+        let t = Timer(timeInterval: 20, repeats: true) { [weak self] _ in self?.load(initial: false) }
+        t.tolerance = 5
         RunLoop.main.add(t, forMode: .common)
         timer = t
+    }
+
+    /// jarvis-card writes atomically (temp file + rename), which is a write to the directory.
+    private var source: DispatchSourceFileSystemObject?
+    private func watch() {
+        let fd = open(url.deletingLastPathComponent().path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename], queue: .main)
+        src.setEventHandler { [weak self] in self?.load(initial: false) }
+        src.setCancelHandler { close(fd) }
+        src.resume()
+        source = src
     }
 
     private func decoder() -> JSONDecoder {
@@ -536,6 +966,18 @@ final class CardFeed {
     }
 }
 
+// MARK: - Motion
+// One authored moment (the island growing out of the notch); everything else is a
+// quick, quiet state change. Exits are faster than entrances. Reduce Motion swaps
+// springs for short fades.
+
+enum Motion {
+    static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    static var open: Animation { reduce ? .easeOut(duration: 0.18) : .spring(response: 0.44, dampingFraction: 0.86) }
+    static var close: Animation { reduce ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.95) }
+    static var state: Animation { reduce ? .easeOut(duration: 0.12) : .spring(response: 0.3, dampingFraction: 0.9) }
+}
+
 // MARK: - Views
 
 private let ion = Color(red: 0.42, green: 0.84, blue: 1.0)
@@ -544,10 +986,24 @@ private let amber = Color(red: 1.0, green: 0.74, blue: 0.30)
 private let violet = Color(red: 0.70, green: 0.58, blue: 1.0)
 private let mint = Color(red: 0.45, green: 0.90, blue: 0.62)
 
+extension DayPhase {
+    /// The light of the moment (see DESIGN.md).
+    var accent: Color {
+        switch self {
+        case .dawn: return Color(red: 1.0, green: 0.72, blue: 0.55)
+        case .day: return ion
+        case .golden: return Color(red: 1.0, green: 0.70, blue: 0.36)
+        case .dusk: return Color(red: 0.86, green: 0.55, blue: 0.95)
+        case .night: return Color(red: 0.55, green: 0.62, blue: 1.0)
+        }
+    }
+}
+
 struct NotchRoot: View {
     @ObservedObject var model: NotchModel
     var onRect: (CGRect) -> Void
     var onCopy: () -> Void
+    var onToggle: () -> Void
     var onDismiss: () -> Void
     var onCard: (NotchCard) -> Void
     var onCloseCard: (NotchCard) -> Void
@@ -556,16 +1012,19 @@ struct NotchRoot: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Island(model: model, onCopy: onCopy, onDismiss: onDismiss,
+            Island(model: model, onCopy: onCopy, onToggle: onToggle, onDismiss: onDismiss,
                    onCard: onCard, onCloseCard: onCloseCard, onDraft: onDraft, onAsk: onAsk)
                 .background(GeometryReader { g in
-                    Color.clear.preference(key: RectKey.self, value: g.frame(in: .named("root")))
+                    // Report the island's frame directly (preferences from here proved unreliable).
+                    let r = g.frame(in: .named("root"))
+                    Color.clear
+                        .onAppear { onRect(r) }
+                        .onChange(of: r) { onRect($0) }
                 })
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .coordinateSpace(name: "root")
-        .onPreferenceChange(RectKey.self) { onRect($0) }
     }
 }
 
@@ -582,21 +1041,36 @@ private struct RectKey: PreferenceKey {
 struct Island: View {
     @ObservedObject var model: NotchModel
     var onCopy: () -> Void
+    var onToggle: () -> Void
     var onDismiss: () -> Void
     var onCard: (NotchCard) -> Void
     var onCloseCard: (NotchCard) -> Void
     var onDraft: (String, NotchCard) -> Void
     var onAsk: (String) -> Void
 
+    /// In a call with nothing to say right now: a slim progress bar, out of Teams' way.
+    private var slimMeeting: Bool {
+        guard model.phase == .rest, !model.isOpen, model.hint == nil, model.meeting.active,
+              case .meeting = model.liveStrip else { return false }
+        return true
+    }
+
     private var width: CGFloat {
+        if slimMeeting { return model.notchWidth > 0 ? model.notchWidth + 40 : 200 }
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
         if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
         if model.phase.isDictation { return base + 190 }
         if model.isWide { return base + 150 }
-        return base + (restLabel == nil ? 0 : 168)
+        if model.phase == .rest, model.liveStrip != nil { return base + 230 }
+        if restLabel != nil { return base + 168 }
+        return base
     }
 
-    private var bottomRadius: CGFloat { model.isOpen ? 26 : model.barHeight * 0.45 }
+    // Closed, the shape copies the hardware notch (small concave ears at the top,
+    // tight bottom corners); open, both radii grow so it reads as a sheet.
+    // Values match the open-source notch apps' measured hardware fit (closed 6/14, open 19/24).
+    private var bottomRadius: CGFloat { model.isOpen ? 24 : (slimMeeting ? 4 : 14) }
+    private var topRadius: CGFloat { model.isOpen ? 19 : 6 }
 
     private var pendingDrafts: Int { model.cards.filter { $0.draft != nil }.count }
 
@@ -610,49 +1084,78 @@ struct Island: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if slimMeeting, case .meeting(_, let start, let end) = model.liveStrip {
+                SlimMeetingBar(start: start, end: end, notchHeight: model.notchWidth > 0 ? model.barHeight : 0)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onToggle() }
+            } else {
             header
+                .contentShape(Rectangle())
+                .onTapGesture { if model.phase == .rest { onToggle() } }
+            }
             if model.isOpen {
                 content
-                    .padding(.horizontal, 18)
-                    .padding(.top, 6)
-                    .padding(.bottom, 16)
+                    .padding(.horizontal, topRadius + 14)   // clear of the ears
+                    .padding(.top, 8)
+                    .padding(.bottom, 22)
                     .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .offset(y: -6)).animation(.easeOut(duration: 0.22).delay(0.06)),
-                        removal: .opacity.animation(.easeIn(duration: 0.12))))
+                        insertion: .opacity.combined(with: .offset(y: Motion.reduce ? 0 : -6))
+                            .animation(.easeOut(duration: 0.22).delay(Motion.reduce ? 0 : 0.07)),
+                        removal: .opacity.animation(.easeIn(duration: 0.1))))
             }
         }
         .frame(width: width, alignment: .top)
+        .overlay(ScanSweep(color: model.dayPhase.accent, trigger: model.isOpen))
+        .colorMultiply(model.dayPhase == .night ? Color(white: 0.84) : .white) // dimmer at night
         .background(
-            NotchShape(bottomRadius: bottomRadius, flare: 7)
-                .fill(Color.black)
-                .shadow(color: .black.opacity(model.isOpen ? 0.5 : 0), radius: 22, y: 10)
+            NotchSurface(open: model.isOpen)
+                .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+                // Real depth only when it's a sheet over your work; none when it's part of the notch.
+                .shadow(color: .black.opacity(model.isOpen ? 0.45 : 0), radius: 18, y: 8)
         )
         .overlay(
-            // hairline glass edge so the open panel reads on dark wallpapers
-            NotchShape(bottomRadius: bottomRadius, flare: 7)
-                .stroke(LinearGradient(colors: [.white.opacity(0), .white.opacity(model.isOpen ? 0.13 : 0.05)],
-                                       startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+            // A flat hairline so the open sheet still has an edge over dark wallpapers.
+            NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+                .stroke(LinearGradient(colors: [model.dayPhase.accent.opacity(model.isOpen ? 0.1 : 0),
+                                                Color.white.opacity(model.isOpen ? 0.16 : 0)],
+                                       startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         )
-        .clipShape(NotchShape(bottomRadius: bottomRadius, flare: 7))
+        .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
         .opacity(model.visible ? 1 : 0)
-        .scaleEffect(x: model.visible ? 1 : 0.6, y: model.visible ? 1 : 0.4, anchor: .top)
-        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: model.isOpen)
-        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: model.isWide)
-        .animation(.spring(response: 0.42, dampingFraction: 0.8), value: restLabel)
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: model.visible)
+        .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
+        .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)
+        .animation(Motion.state, value: model.isWide)
+        .animation(Motion.state, value: restLabel)
+        .animation(Motion.state, value: model.liveStrip)
+        .animation(Motion.state, value: slimMeeting)
+        .animation(model.visible ? Motion.open : Motion.close, value: model.visible)
         .environment(\.colorScheme, .dark)
     }
 
     // Header: left ear | (notch gap) | right ear, exactly menu-bar height.
     private var header: some View {
         HStack(spacing: 8) {
-            Orb(model: model)
-            leftLabel
+            if model.isOpen {
+                Wordmark(color: model.dayPhase.accent).transition(.opacity)
+                if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
+            } else if model.phase == .rest, let strip = model.liveStrip {
+                LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
+                    .transition(.opacity)
+            } else {
+                // Still when it's just showing a label (e.g. "In 2 min · Standup"): no idle ticking.
+                Reactor(mode: compactMode, color: compactColor, size: 24,
+                        running: model.visible && model.phase != .rest)
+                leftLabel
+            }
             Spacer(minLength: model.notchWidth > 0 ? model.notchWidth + 8 : 6)
-            rightAccessory
+            if model.isOpen && model.phase == .rest && !model.meeting.active && model.cards.isEmpty {
+                ClockReadout()
+            } else if !(model.phase == .rest && !model.isOpen && model.liveStrip != nil) {
+                rightAccessory
+            }
         }
-        .padding(.leading, 7 + 10)
-        .padding(.trailing, 7 + 12)
+        .padding(.leading, topRadius + 10)
+        .padding(.trailing, topRadius + 12)
         .frame(height: model.barHeight)
     }
 
@@ -677,8 +1180,14 @@ struct Island: View {
             if let t = restLabel {
                 Text(t).font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.85))
                     .lineLimit(1).transition(.opacity)
+            } else if model.moment != nil {
+                label("Jarvis")
             } else if model.isOpen {
-                label(model.cards.isEmpty ? "Jarvis" : "For you")
+                if model.meeting.active {
+                    label("In a call")
+                } else {
+                    label(model.cards.isEmpty ? "Jarvis" : "For you")
+                }
             }
         }
     }
@@ -708,10 +1217,19 @@ struct Island: View {
                 Elapsed(since: model.turnStart)
                 Spinner()
             }
+        case .done where model.followUp:
+            HStack(spacing: 5) {
+                Circle().fill(coral).frame(width: 6, height: 6)
+                Text("Listening…").font(.system(size: 10.5, weight: .semibold)).foregroundColor(coral.opacity(0.9))
+            }
         case .done:
             Text("⌥ to reply").font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.4))
         case .attention: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(amber)
+        case .rest where model.meeting.active && model.isOpen:
+            InCallDot()
         case .rest:
+            HStack(spacing: 6) {
+            RadarDot()
             if !model.cards.isEmpty {
                 Text("\(model.cards.count)")
                     .font(.system(size: 10.5, weight: .bold, design: .rounded))
@@ -720,28 +1238,62 @@ struct Island: View {
                     .background(Circle().fill(amber))
                     .transition(.scale.combined(with: .opacity))
             }
+            }
         }
     }
 
     // Body ---------------------------------------------------------------------
 
+    private var firstName: String { NSFullUserName().split(separator: " ").first.map(String.init) ?? "" }
+
+    /// What the hero row says for each state.
+    private var hero: (ReactorMode, String, String?) {
+        let heard = model.heard.isEmpty ? nil : model.heard
+        switch model.phase {
+        case .thinking:
+            return (.thinking, heard ?? "Working on it", (model.activity?.text ?? "Thinking") + "…")
+        case .speaking: return (.speaking, heard ?? "Jarvis", model.answeredOnDevice ? "Speaking · on-device" : "Speaking")
+        case .done:
+            let how = model.actionDone == true ? "Done on your Mac" : model.actionDone == false ? "Couldn't do that"
+                : model.answeredOnDevice ? "Answered on-device · private" : (model.speakSilently ? "Answered on screen" : "Answered")
+            return (.done, heard ?? "Done", how)
+        case .attention: return (.attention, "Needs you", nil)
+        default:
+            if let m = model.moment { return (model.dayPhase == .night ? .sleep : .idle, m.title, m.line) }
+            if model.meeting.active {
+                let tf = DateFormatter(); tf.dateFormat = "HH:mm"
+                let since = model.meeting.since.map { " · since " + tf.string(from: $0) } ?? ""
+                return (.idle, "In a call", "\(model.meeting.title ?? model.meeting.app ?? "Call")\(since)")
+            }
+            let name = firstName.isEmpty ? "" : ", \(firstName)"
+            return (.idle, model.dayPhase.greeting + name, model.daySummary.isEmpty ? nil : model.daySummary)
+        }
+    }
+
     @ViewBuilder private var content: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
+            let h = hero
+            HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
+                    titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
+                    quiet: model.phase == .speaking || model.phase == .done)
+            if !(model.phase == .rest && model.moment != nil && model.moment?.quote == nil) {
+                HUDRule(color: heroColor)
+            }
             switch model.phase {
             case .attention(let msg):
                 Text(msg).font(.system(size: 13)).foregroundColor(.white.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
             case .thinking:
-                heardLine
-                ActivityRow(activity: model.activity ?? NotchActivity(symbol: "sparkles", text: "Thinking"))
+                TraceList(steps: model.trace, color: heroColor)
             case .speaking, .done:
-                heardLine
                 ReplyText(text: model.reply)
                 if !model.widgets.isEmpty { FittedWidgets(widgets: model.widgets) }
                 if model.phase == .done {
                     actions
                     AskField(model: model, placeholder: "Reply to Jarvis…", onAsk: onAsk)
                 }
+            case .rest where model.moment != nil:
+                if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
             case .rest, .listening, .transcribing:
                 restPanel
             default:
@@ -767,36 +1319,97 @@ struct Island: View {
         HStack(spacing: 8) {
             PillButton(title: model.copied ? "Copied" : "Copy",
                        symbol: model.copied ? "checkmark" : "doc.on.doc", action: onCopy)
+            PillButton(title: "Float", symbol: "rectangle.on.rectangle", action: { FloatHub.floatCurrent() })
             PillButton(title: "Dismiss", symbol: "xmark", action: onDismiss)
             Spacer()
         }
         .padding(.top, 2)
     }
 
-    @ViewBuilder private var restPanel: some View {
-        AskField(model: model, placeholder: "Ask Jarvis anything…", onAsk: onAsk)
-        if model.cards.isEmpty {
-            HStack(spacing: 14) {
-                HStack(spacing: 7) {
-                    Keycap(text: model.pttName)
-                    Text("Ask Jarvis").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+    private var compactMode: ReactorMode {
+        switch model.phase {
+        case .listening, .dictating: return .listening
+        case .transcribing, .dictProcessing, .thinking: return .thinking
+        case .speaking: return .speaking
+        case .dictDone, .done: return .done
+        case .attention, .dictFailed: return .attention
+        case .rest: return model.dayPhase == .night ? .sleep : .idle
+        }
+    }
+
+    private var compactColor: Color {
+        switch model.phase {
+        case .listening: return coral
+        case .dictating, .dictProcessing, .dictDone: return mint
+        case .attention, .dictFailed: return amber
+        case .rest where model.cards.contains { $0.draft != nil }: return amber
+        default: return model.dayPhase.accent
+        }
+    }
+
+    private var heroColor: Color {
+        switch model.phase {
+        case .attention: return amber
+        default: return model.dayPhase.accent
+        }
+    }
+
+    @ViewBuilder private var insightList: some View {
+        if model.meeting.active && !model.insights.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("From this meeting").font(.system(size: 12, weight: .semibold)).foregroundColor(.white.opacity(0.7))
+                ForEach(model.insights.prefix(5)) { ins in
+                    Button { onAsk("From the meeting I'm in: \(ins.text) Tell me more, briefly.") } label: {
+                        HStack(alignment: .top, spacing: 9) {
+                            Image(systemName: ins.symbol).font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(ins.kind == "risk" ? amber : model.dayPhase.accent).frame(width: 16)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ins.text).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.88))
+                                    .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                                if let src = ins.source, !src.isEmpty, src != "null" {
+                                    Text((src as NSString).lastPathComponent).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.35))
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+                    .buttonStyle(.plain)
                 }
-                HStack(spacing: 7) {
-                    Keycap(text: "fn")
-                    Text("Dictate anywhere").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+            }
+        }
+    }
+
+    @ViewBuilder private var restPanel: some View {
+        insightList
+        if let m = model.music { NowPlayingRow(song: m, accent: model.dayPhase.accent) }
+        AskField(model: model, placeholder: model.meeting.active ? "Ask quietly…" : "Ask Jarvis anything…", onAsk: onAsk)
+        if model.askText.isEmpty { suggestions }
+        if model.cards.isEmpty {
+            if !model.meeting.active {
+                HStack(spacing: 14) {
+                    HStack(spacing: 7) {
+                        Keycap(text: model.pttName)
+                        Text("Ask Jarvis").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                    }
+                    HStack(spacing: 7) {
+                        Keycap(text: FnMonitor.key.name)
+                        Text("Dictate anywhere").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                    }
                 }
             }
             if !model.reply.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("LAST").font(.system(size: 9.5, weight: .semibold)).tracking(1.2)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.white.opacity(0.3))
-                    Text(model.reply).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.72))
+                    Text(model.reply).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
                         .lineLimit(3)
                 }
+            } else if !model.meeting.active {
+                QuoteView(quote: Quotes.ofTheDay(), size: 12.5, dim: true)
             }
         } else {
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 6) {
+                VStack(spacing: 8) {
                     ForEach(model.cards.prefix(8)) { c in
                         CardRow(card: c, open: model.openCard == c.id,
                                 busy: c.draft.map { model.busyDrafts.contains($0) } ?? false || c.state == "working",
@@ -807,112 +1420,232 @@ struct Island: View {
             }
             .frame(maxHeight: 336)
             .fixedSize(horizontal: false, vertical: model.cards.count <= 4)
-            HStack(spacing: 6) {
-                Keycap(text: model.pttName)
-                Text(pendingDrafts > 0 ? "\(pendingDrafts) draft\(pendingDrafts == 1 ? "" : "s") wait for you · nothing is sent until you approve"
-                                       : "Hold to ask about these")
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.4))
+            if pendingDrafts > 0 {
+                Text("\(pendingDrafts) draft\(pendingDrafts == 1 ? "" : "s") wait for you. Nothing is sent until you approve.")
+                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.45))
             }
+        }
+    }
+
+    /// The call you're in: what it is, how long it's run, and that Jarvis stays quiet.
+    private var meetingRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "phone.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(mint)
+                .frame(width: 26, height: 26)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(mint.opacity(0.14)))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(model.meeting.title ?? "Call in \(model.meeting.app ?? "progress")")
+                    .font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
+                Text("\(model.meeting.app ?? "Call") · answers stay on screen · hidden when you share")
+                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// Context-aware one-tap questions (answered silently, like typed ones).
+    private var suggestions: some View {
+        // Short labels; each sends a fuller question.
+        let items: [(String, String)] = model.meeting.active
+            ? [("Brief me", "Brief me on the meeting I'm in now: who's in it, what's open with them, and what I should push for."),
+               ("Open items with them", "What's open in Jira or waiting on the people in this meeting?"),
+               ("What should I raise?", "Given this meeting and my current priorities, what should I raise?")]
+            : (model.cards.contains { $0.draft != nil }
+                ? [("What's waiting on me?", "What's waiting on me right now?"),
+                   ("What's next today?", "What's next on my calendar today, and what should I prepare?"),
+                   ("Summarise my drafts", "Summarise the debrief drafts waiting for my approval.")]
+                : [("What's next today?", "What's next on my calendar today, and what should I prepare?"),
+                   ("What's waiting on me?", "What's waiting on me right now?"),
+                   ("Any risks this week?", "What are the biggest risks for my team this week?")])
+        return HStack(spacing: 6) {
+            ForEach(items, id: \.0) { item in
+                SuggestionChip(text: item.0) { onAsk(item.1) }
+            }
+            Spacer(minLength: 0)
         }
     }
 }
 
 // MARK: - Pieces
 
+/// The hardware notch's silhouette: flush top edge, concave "ears" where it meets the
+/// menu bar (topRadius), rounded bottom corners (bottomRadius). Both radii animate.
 struct NotchShape: Shape {
+    var topRadius: CGFloat
     var bottomRadius: CGFloat
-    var flare: CGFloat
 
-    var animatableData: CGFloat {
-        get { bottomRadius }
-        set { bottomRadius = newValue }
+    var animatableData: AnimatablePair<CGFloat, CGFloat> {
+        get { AnimatablePair(topRadius, bottomRadius) }
+        set { topRadius = newValue.first; bottomRadius = newValue.second }
     }
 
     func path(in rect: CGRect) -> Path {
-        // Top edge is flush with the screen; small outward flares at the top
-        // corners melt the island into the menu bar like a physical notch.
-        let r = min(bottomRadius, rect.height / 2, rect.width / 2 - flare)
+        let t = min(topRadius, rect.width / 4)
+        let b = min(bottomRadius, rect.height / 2, (rect.width - 2 * t) / 2)
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-        p.addQuadCurve(to: CGPoint(x: rect.minX + flare, y: rect.minY + flare),
-                       control: CGPoint(x: rect.minX + flare, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.minX + flare, y: rect.maxY - r))
-        p.addQuadCurve(to: CGPoint(x: rect.minX + flare + r, y: rect.maxY),
-                       control: CGPoint(x: rect.minX + flare, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.maxX - flare - r, y: rect.maxY))
-        p.addQuadCurve(to: CGPoint(x: rect.maxX - flare, y: rect.maxY - r),
-                       control: CGPoint(x: rect.maxX - flare, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.maxX - flare, y: rect.minY + flare))
+        // left ear: curves inward from the menu bar line
+        p.addQuadCurve(to: CGPoint(x: rect.minX + t, y: rect.minY + t),
+                       control: CGPoint(x: rect.minX + t, y: rect.minY))
+        p.addLine(to: CGPoint(x: rect.minX + t, y: rect.maxY - b))
+        p.addQuadCurve(to: CGPoint(x: rect.minX + t + b, y: rect.maxY),
+                       control: CGPoint(x: rect.minX + t, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.maxX - t - b, y: rect.maxY))
+        p.addQuadCurve(to: CGPoint(x: rect.maxX - t, y: rect.maxY - b),
+                       control: CGPoint(x: rect.maxX - t, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.maxX - t, y: rect.minY + t))
         p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
-                       control: CGPoint(x: rect.maxX - flare, y: rect.minY))
+                       control: CGPoint(x: rect.maxX - t, y: rect.minY))
         p.closeSubpath()
         return p
     }
 }
 
+/// Jarvis's face: an orb with two eyes. It blinks, looks toward your pointer, widens
+/// when listening, glances up while thinking, squints happily when done, and gets
+/// sleepy at night. Nothing animates unless the notch is visible. No blur layers.
 struct Orb: View {
     @ObservedObject var model: NotchModel
     @ObservedObject private var meter = LevelMeter.shared
+    @ObservedObject private var gaze = Gaze.shared
 
     private var color: Color {
         switch model.phase {
         case .listening: return coral
         case .dictating, .dictProcessing, .dictDone: return mint
         case .attention, .dictFailed: return amber
-        case .rest: return model.cards.isEmpty ? ion : amber
-        default: return ion
+        case .rest: return model.cards.contains { $0.draft != nil } ? amber : model.dayPhase.accent
+        default: return model.dayPhase.accent
         }
     }
 
+    private var working: Bool {
+        model.phase == .thinking || model.phase == .transcribing || model.phase == .dictProcessing
+    }
+    private var live: Bool {
+        model.phase == .listening || model.phase == .speaking || model.phase == .dictating
+    }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !model.visible)) { tl in
+        let fps: Double = (working || live) ? 30 : 15
+        TimelineView(.animation(minimumInterval: 1 / fps, paused: !model.visible)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
-            let breathe = 0.5 + 0.5 * sin(t * 1.6)
-            let live = model.phase == .listening || model.phase == .speaking || model.phase == .dictating
-            let size: CGFloat = 10 + (live ? meter.level * 5 : CGFloat(breathe) * 1.2)
+            let boopAge = tl.date.timeIntervalSince(gaze.boop)
+            let squish: CGFloat = boopAge < 0.35 && !Motion.reduce ? 1 - 0.14 * CGFloat(sin(boopAge / 0.35 * .pi)) : 1
+            let size: CGFloat = (model.isOpen ? 15 : 13) + (live ? meter.level * 3 : 0)
             ZStack {
-                Circle().fill(color.opacity(0.35)).frame(width: size + 8, height: size + 8).blur(radius: 5)
+                Circle().fill(color.opacity(0.2)).frame(width: size + 6, height: size + 6)
                 Circle()
-                    .fill(RadialGradient(colors: [.white, color, color.opacity(0.6)],
-                                         center: UnitPoint(x: 0.35, y: 0.3), startRadius: 0, endRadius: size * 0.7))
+                    .fill(RadialGradient(colors: [.white.opacity(0.95), color, color.opacity(0.8)],
+                                         center: UnitPoint(x: 0.3, y: 0.25), startRadius: 0, endRadius: size * 0.75))
                     .frame(width: size, height: size)
-                if model.phase == .thinking || model.phase == .transcribing || model.phase == .dictProcessing {
+                Eyes(expression: expression(t: t, boopAge: boopAge), size: size)
+                if working {
                     Circle()
-                        .trim(from: 0, to: 0.32)
-                        .stroke(AngularGradient(colors: [color.opacity(0), color], center: .center),
-                                style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+                        .trim(from: 0, to: 0.28)
+                        .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                         .frame(width: size + 7, height: size + 7)
-                        .rotationEffect(.radians(t * 4.2))
+                        .rotationEffect(.radians(Motion.reduce ? 0 : t * 4.2))
                 }
             }
-            .frame(width: 20, height: 20)
-            .opacity(model.phase == .rest && model.cards.isEmpty && !model.isOpen ? 0.75 : 1)
+            .scaleEffect(x: 2 - squish, y: squish)
+            .frame(width: 22, height: 22)
+        }
+        .accessibilityLabel("Jarvis")
+    }
+
+    private func expression(t: Double, boopAge: Double) -> Eyes.Expression {
+        if boopAge < 0.9 { return .happy }
+        let calm = Motion.reduce
+        // Two incommensurate cycles give an irregular, natural blink.
+        let blink = !calm && ((t.truncatingRemainder(dividingBy: 4.7) < 0.12)
+                              || (t.truncatingRemainder(dividingBy: 11.3) < 0.1))
+        let gx = calm ? 0 : gaze.x, gy = calm ? 0 : gaze.y
+        switch model.phase {
+        case .listening: return .open(height: 1.25, dx: gx * 0.5, dy: -0.4, blink: false)
+        case .dictating: return .open(height: 1.0, dx: 0, dy: 0.6, blink: blink)
+        case .transcribing, .dictProcessing: return .open(height: 0.9, dx: -0.4, dy: 0.5, blink: false)
+        case .thinking:
+            let side: CGFloat = calm ? 0.5 : (sin(t * 1.4) > 0 ? 0.7 : -0.3)
+            return .open(height: 1.0, dx: side, dy: -0.7, blink: blink)
+        case .speaking: return .open(height: 0.85 + meter.level * 0.4, dx: gx * 0.6, dy: gy * 0.4, blink: blink)
+        case .done, .dictDone: return .happy
+        case .attention, .dictFailed: return .open(height: 1.3, dx: 0, dy: -0.2, blink: false)
+        case .rest:
+            if model.dayPhase == .night && !model.isOpen { return .sleepy }
+            return .open(height: 1.0, dx: gx, dy: gy, blink: blink)
         }
     }
 }
 
+struct Eyes: View {
+    enum Expression: Equatable {
+        case open(height: CGFloat, dx: CGFloat, dy: CGFloat, blink: Bool)
+        case happy, sleepy
+    }
+    var expression: Expression
+    var size: CGFloat
+    private let ink = Color(red: 0.04, green: 0.06, blue: 0.12)
+
+    var body: some View {
+        let w = size * 0.15, gap = size * 0.21
+        HStack(spacing: gap) {
+            eye(w: w); eye(w: w)
+        }
+        .offset(x: offset.dx * size * 0.09, y: offset.dy * size * 0.07 - size * 0.02)
+        .animation(Motion.reduce ? nil : .spring(response: 0.18, dampingFraction: 0.8), value: expression)
+    }
+
+    private var offset: (dx: CGFloat, dy: CGFloat) {
+        if case let .open(_, dx, dy, _) = expression { return (dx, dy) }
+        return (0, 0)
+    }
+
+    @ViewBuilder private func eye(w: CGFloat) -> some View {
+        switch expression {
+        case let .open(height, _, _, blink):
+            Capsule().fill(ink).frame(width: w, height: blink ? w * 0.35 : size * 0.3 * height)
+        case .happy:  // ^ ^
+            HappyArc().stroke(ink, style: StrokeStyle(lineWidth: w * 0.75, lineCap: .round))
+                .frame(width: w * 1.6, height: w * 0.9)
+        case .sleepy: // half-closed lids
+            Capsule().fill(ink).frame(width: w * 1.25, height: w * 0.4).offset(y: size * 0.04)
+        }
+    }
+}
+
+private struct HappyArc: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.maxY))
+        p.addQuadCurve(to: CGPoint(x: r.maxX, y: r.maxY), control: CGPoint(x: r.midX, y: r.minY - r.height * 0.6))
+        return p
+    }
+}
+
+/// Audio level as four bars. Height follows the real level (smoothed upstream),
+/// with a little per-bar phase so it reads as voice; no glow, no shadow.
 struct Bars: View {
     @ObservedObject private var meter = LevelMeter.shared
+    @ObservedObject private var live = NotchLive.shared
     var color: Color
-    private var level: CGFloat { meter.level }
 
     private func barHeight(_ i: Int, _ t: Double) -> CGFloat {
         let di = Double(i)
-        let speed: Double = 7.0 + di * 1.7
-        let wobble: Double = 0.55 + 0.45 * sin(t * speed + di * 1.3)
-        let center: Double = 1.0 - abs(di - 2.0) * 0.22
-        let lv = Double(level)
-        let h: Double = 3.0 + lv * 13.0 * wobble * center + 1.5 * wobble
-        return CGFloat(h)
+        let wobble: Double = 0.6 + 0.4 * sin(t * (6.5 + di * 1.9) + di * 1.4)
+        let center: Double = (i == 1 || i == 2) ? 1.0 : 0.72
+        let level = Double(meter.level)
+        return CGFloat(3.0 + level * 13.0 * wobble * center)
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { tl in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: Motion.reduce || !live.on)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             HStack(spacing: 2.5) {
-                ForEach(0..<5, id: \.self) { i in
-                    Capsule().fill(color).frame(width: 2.6, height: barHeight(i, t))
-                        .shadow(color: color.opacity(0.7), radius: 3)
+                ForEach(0..<4, id: \.self) { i in
+                    Capsule().fill(color).frame(width: 2.5, height: barHeight(i, t))
                 }
             }
             .frame(height: 18)
@@ -920,9 +1653,82 @@ struct Bars: View {
     }
 }
 
-struct Spinner: View {
+/// Static "you're in a call" mark for the right ear. No animation: zero cost once drawn.
+struct InCallDot: View {
+    private let green = Color(red: 0.15, green: 0.80, blue: 0.25) // macOS's own in-use green
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { tl in
+        Circle().fill(green).frame(width: 6, height: 6)
+            .overlay(Circle().stroke(green.opacity(0.3), lineWidth: 3).frame(width: 10, height: 10))
+            .accessibilityLabel("In a call")
+    }
+}
+
+/// A greeting, a wrap-up or a nudge: one clear line of purpose, optional quote.
+struct MomentView: View {
+    var moment: NotchMoment
+    var accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: moment.symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
+                Text(moment.title).font(.system(size: 15.5, weight: .semibold)).foregroundColor(.white.opacity(0.95))
+                    .lineLimit(1)
+            }
+            if let line = moment.line {
+                Text(line).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.66))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let q = moment.quote { QuoteView(quote: q, size: 14, dim: false).padding(.top, 2) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Quotes get their own voice (New York italic) so they read as words, not interface.
+struct QuoteView: View {
+    var quote: Quote
+    var size: CGFloat
+    var dim: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("“\(quote.text)”")
+                .font(.system(size: size, weight: .regular, design: .serif).italic())
+                .foregroundColor(.white.opacity(dim ? 0.55 : 0.86))
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+            if let a = quote.author {
+                Text(a).font(.system(size: size - 2.5, weight: .medium))
+                    .foregroundColor(.white.opacity(dim ? 0.35 : 0.5))
+            }
+        }
+    }
+}
+
+struct SuggestionChip: View {
+    var text: String
+    var action: () -> Void
+    @State private var hover = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white.opacity(hover ? 0.92 : 0.62))
+                .lineLimit(1)
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .background(Capsule().fill(Color.white.opacity(hover ? 0.12 : 0.06)))
+        }
+        .buttonStyle(.plain)
+        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+    }
+}
+
+struct Spinner: View {
+    @ObservedObject private var live = NotchLive.shared
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !live.on)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             HStack(spacing: 3) {
                 ForEach(0..<3, id: \.self) { i in
@@ -936,12 +1742,13 @@ struct Spinner: View {
 }
 
 struct Shimmer: View {
+    @ObservedObject private var live = NotchLive.shared
     var text: String
     var base: Color
     var size: CGFloat = 12
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { tl in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !live.on)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             let x = CGFloat((t * 0.7).truncatingRemainder(dividingBy: 1.6)) - 0.3
             Text(text).font(.system(size: size, weight: .semibold)).foregroundColor(base)
@@ -990,8 +1797,8 @@ struct ReplyText: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 Text(rendered)
-                    .font(.system(size: 14.5, weight: .regular))
-                    .lineSpacing(3)
+                    .font(.system(size: 15.5, weight: .regular))
+                    .lineSpacing(4.5)
                     .foregroundColor(.white.opacity(0.93))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1187,10 +1994,36 @@ struct CardRow: View {
 
 /// A non-activating panel that can still take keyboard focus for the ask field,
 /// without bringing ClaudeVoice to the front or stealing your app's activation.
+/// SwiftUI host that acts on the first click even though the panel isn't key.
+final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// Invisible to the eye (alpha 0.004 so macOS still routes clicks to it), visible to the pointer.
+final class CatcherView: NSView {
+    var onEnter: () -> Void = {}
+    var onClick: () -> Void = {}
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+    override func mouseEntered(with event: NSEvent) { onEnter() }
+    override func mouseDown(with event: NSEvent) { onClick() }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.black.withAlphaComponent(0.004).setFill()
+        dirtyRect.fill()
+    }
+}
+
 final class KeyablePanel: NSPanel {
+    var onEscape: () -> Void = {}
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
-    override func cancelOperation(_ sender: Any?) { resignKey() } // Esc
+    override func cancelOperation(_ sender: Any?) { resignKey(); onEscape() } // Esc
 }
 
 struct AskField: View {
@@ -1229,6 +2062,7 @@ struct AskField: View {
         let q = model.askText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         model.askText = ""
+        DispatchQueue.main.async { model.askText = "" } // the field editor can re-sync after commit
         onAsk(q)
     }
 }

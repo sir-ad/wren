@@ -69,6 +69,14 @@ enum ContextReader {
         return v as? T
     }
 
+    /// The window you're actually in (z-order's first window can be a floating reminder popup).
+    static func focusedWindowTitle(pid: pid_t) -> String? {
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.2)
+        guard let win: AXUIElement = copy(axApp, kAXFocusedWindowAttribute) else { return nil }
+        return copy(win, kAXTitleAttribute)
+    }
+
     static func windowTitles(pid: pid_t) -> [String] {
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.2)
@@ -189,10 +197,13 @@ enum DictationCleanup {
 
     static func polishPrompt(_ text: String, app: String?) -> String {
         """
-        Rewrite this dictated text so it reads as if typed\(app.map { " into \($0)" } ?? ""). \
-        Fix grammar, punctuation and capitalisation, remove filler words, false starts and repetitions. \
-        Keep the speaker's wording, meaning, tone and language; do not add, answer or summarise anything. \
-        Keep line breaks. Output ONLY the rewritten text, nothing else.
+        You clean up dictated text so it reads as if the speaker typed it carefully\(app.map { " into \($0)" } ?? "").
+        - Fix grammar, punctuation, capitalisation and obvious speech-recognition slips (wrong homophones, split words).
+        - Remove filler words, false starts and repetitions.
+        - If a sentence doesn't flow, you may reorder or reword a few words, but never change the meaning, \
+        intent, facts, names, numbers or tone, and never add anything.
+        - Keep the speaker's language and line breaks. Don't answer questions in the text; just clean them up.
+        Output ONLY the cleaned text.
 
         \(text)
         """
@@ -205,9 +216,47 @@ enum TextInserter {
     static let concealed = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
     static let transient = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
 
+    enum Result { case typed, copied, needsAccess }
+
     /// Bring the app you were dictating into back to the front (up to 0.5 s), then paste.
-    /// If it never comes forward, leave the text on the clipboard instead of typing into the wrong app.
-    static func insertWhenFrontmost(_ text: String, target: NSRunningApplication?, done: @escaping (Bool) -> Void) {
+    /// Without Accessibility access macOS silently drops the synthetic ⌘V, so in that case
+    /// (and if the app never comes forward) the text is left on the clipboard instead.
+    static func insertWhenFrontmost(_ text: String, target: NSRunningApplication?, done: @escaping (Result) -> Void) {
+        guard AXIsProcessTrusted() else {
+            let pb = NSPasteboard.general
+            pb.clearContents(); pb.setString(text, forType: .string)
+            done(.needsAccess); return
+        }
+        insertWhenFrontmost(text, target: target) { done($0 ? .typed : .copied) }
+    }
+
+    /// macOS's Globe action (emoji picker / Character Viewer) can open when fn is pressed and
+    /// steal the keyboard: the paste would land in its search field. Close it first.
+    static func emojiPickerOpen() -> Bool {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return false }
+        return list.contains { w in
+            let owner = (w[kCGWindowOwnerName as String] as? String ?? "").lowercased()
+            return owner.contains("characterpalette") || owner.contains("emoji") || owner.contains("character viewer")
+        }
+    }
+
+    private static func pressEscape() {
+        let src = CGEventSource(stateID: .combinedSessionState)
+        CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Escape), keyDown: true)?.post(tap: .cghidEventTap)
+        CGEvent(keyboardEventSource: src, virtualKey: CGKeyCode(kVK_Escape), keyDown: false)?.post(tap: .cghidEventTap)
+    }
+
+    private static func insertWhenFrontmost(_ text: String, target: NSRunningApplication?, escapes: Int = 0,
+                                            done: @escaping (Bool) -> Void) {
+        if escapes < 4, emojiPickerOpen() {
+            if escapes == 0 { jarvisLog("dictation: emoji picker was open (🌐 key setting); closing it before typing") }
+            pressEscape()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                insertWhenFrontmost(text, target: target, escapes: escapes + 1, done: done)
+            }
+            return
+        }
         guard let target else { insert(text); done(true); return }
         if NSWorkspace.shared.frontmostApplication?.processIdentifier != target.processIdentifier { target.activate() }
         var tries = 0
@@ -279,6 +328,23 @@ final class FnMonitor {
 
     static let fnKeyCode: UInt16 = 63
 
+    /// Hold-to-dictate key. fn (Globe) by default; Right ⌘ / Right ⌃ for keyboards
+    /// without fn, or when macOS's own Globe action gets in the way.
+    struct Key: Equatable {
+        var code: UInt16
+        var flag: NSEvent.ModifierFlags
+        var name: String
+        static let fn = Key(code: 63, flag: .function, name: "fn")
+        static let rightCommand = Key(code: 54, flag: .command, name: "Right ⌘")
+        static let rightControl = Key(code: 62, flag: .control, name: "Right ⌃")
+        static let all = [fn, rightCommand, rightControl]
+        static func == (a: Key, b: Key) -> Bool { a.code == b.code }
+    }
+    static var key: Key {
+        get { Key.all.first { $0.name == UserDefaults.standard.string(forKey: "dictKey") } ?? .fn }
+        set { UserDefaults.standard.set(newValue.name, forKey: "dictKey") }
+    }
+
     func start() {
         let flags: (NSEvent) -> Void = { [weak self] e in self?.handleFlags(e) }
         if let g = NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: flags) { monitors.append(g) }
@@ -288,9 +354,17 @@ final class FnMonitor {
         if let g = NSEvent.addGlobalMonitorForEvents(matching: .keyDown, handler: keys) { monitors.append(g) }
     }
 
+    func restart() {
+        for m in monitors { NSEvent.removeMonitor(m) }
+        monitors.removeAll()
+        reset()
+        start()
+    }
+
     private func handleFlags(_ e: NSEvent) {
-        guard e.keyCode == Self.fnKeyCode else { return }
-        let down = e.modifierFlags.contains(.function)
+        let key = Self.key
+        guard e.keyCode == key.code else { return }
+        let down = e.modifierFlags.contains(key.flag)
         DispatchQueue.main.async {
             if down {
                 self.downAt = Date()
@@ -338,18 +412,32 @@ final class FnMonitor {
 
 /// Watches meeting/browser apps for their "you are sharing" bars and windows.
 /// When one is up, the notch is removed from the screen entirely.
+///
+/// Cost control: reading window titles is an Accessibility round-trip into each app,
+/// and doing that every second to Teams/Chrome all day can make them stutter. So the
+/// check runs every second only while a call is live (MeetingMonitor), every 6 s when a
+/// dedicated call app is open but idle, and not at all otherwise. Browsers are only
+/// asked during a call. The panel is also excluded from capture (sharingType = .none),
+/// so this guard is the second layer, not the only one.
 final class ScreenShareGuard {
     var onChange: (Bool) -> Void = { _ in }
     private(set) var sharing = false
     var manualHide = false { didSet { evaluate() } }
+    var inMeeting = false { didSet { if inMeeting != oldValue { reschedule(); evaluate() } } }
     private var timer: Timer?
 
-    private let watched: Set<String> = [
-        "com.microsoft.teams2", "com.microsoft.teams", "us.zoom.xos", "com.google.Chrome",
-        "com.microsoft.edgemac", "com.apple.Safari", "company.thebrowser.Browser", "com.brave.Browser",
-        "org.mozilla.firefox", "com.tinyspeck.slackmacgap", "com.cisco.webexmeetingsapp",
-        "Cisco-Systems.Spark", "com.hnc.Discord", "com.apple.FaceTime",
+    private let callApps: Set<String> = [
+        "com.microsoft.teams2", "com.microsoft.teams", "us.zoom.xos", "com.tinyspeck.slackmacgap",
+        "com.cisco.webexmeetingsapp", "Cisco-Systems.Spark", "com.hnc.Discord", "com.apple.FaceTime",
     ]
+    private let browsers: Set<String> = [
+        "com.google.Chrome", "com.microsoft.edgemac", "com.apple.Safari", "company.thebrowser.Browser",
+        "com.brave.Browser", "org.mozilla.firefox",
+    ]
+    private lazy var watched: Set<String> = callApps.union(browsers)       // built once
+    private lazy var watchedPrefixes: [String] = watched.map { $0 + ".app." }
+    /// Set by the meeting monitor: only a browser call needs browsers checked.
+    var browserCall = false
     private let patterns = [
         "is sharing your screen", "is sharing a window", "is sharing a tab", "is sharing this tab",
         "sharing your screen", "you're sharing", "you are sharing", "you are screen sharing",
@@ -357,11 +445,15 @@ final class ScreenShareGuard {
         "zoom share", "share toolbar", "you're presenting", "you are presenting", "presenting to",
     ]
 
-    func start() {
-        let t = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in self?.evaluate() }
+    func start() { reschedule(); evaluate() }
+
+    private func reschedule() {
+        timer?.invalidate()
+        let interval: TimeInterval = inMeeting ? 1.5 : 6.0
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in self?.evaluate() }
+        t.tolerance = interval * 0.25 // let macOS coalesce wake-ups
         RunLoop.main.add(t, forMode: .common)
         timer = t
-        evaluate()
     }
 
     private let queue = DispatchQueue(label: "jarvis.shareguard", qos: .utility)
@@ -384,18 +476,32 @@ final class ScreenShareGuard {
         }
     }
 
-    private func detect() -> Bool { !matches().isEmpty }
+    // In a Teams/Zoom call only that kind of app is asked; browsers only for a browser call.
+    private func detect() -> Bool {
+        // The system screenshot / screen-recording tool (⌘⇧5, screencapture) is running: hide.
+        // Only while its UI is actually on screen (the process can linger after use).
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
+           list.contains(where: { ($0[kCGWindowOwnerName as String] as? String ?? "").lowercased().contains("screencapture") }) {
+            return true
+        }
+        return !matches(includeBrowsers: inMeeting && browserCall, onlyWhenNeeded: true).isEmpty
+    }
 
     /// Exact apps plus their web-app variants (e.g. com.google.Chrome.app.<id> for an installed Meet PWA).
     private func isWatched(_ bundle: String) -> Bool {
-        watched.contains(bundle) || watched.contains { bundle.hasPrefix($0 + ".app.") }
+        watched.contains(bundle) || watchedPrefixes.contains { bundle.hasPrefix($0) }
     }
 
-    /// Window titles that look like an active share.
-    func matches() -> [String] {
+    private func isCallApp(_ b: String) -> Bool { callApps.contains(b) || callApps.contains { b.hasPrefix($0 + ".app.") } }
+
+    /// Window titles that look like an active share. Outside a call only dedicated call apps
+    /// are asked (a share there can start before the mic does); browsers only during a call.
+    func matches(includeBrowsers: Bool = true, onlyWhenNeeded: Bool = false) -> [String] {
         var hits: [String] = []
         for app in NSWorkspace.shared.runningApplications {
             guard let b = app.bundleIdentifier, isWatched(b) else { continue }
+            if !includeBrowsers && !isCallApp(b) { continue }
+            if onlyWhenNeeded && app.isHidden { continue }
             for title in ContextReader.windowTitles(pid: app.processIdentifier) {
                 let t = title.lowercased()
                 if patterns.contains(where: { t.contains($0) }) { hits.append("\(app.localizedName ?? b): \(title)") }
@@ -440,11 +546,18 @@ enum AmbientContext {
         lines.append("Now: \(df.string(from: now))")
 
         if let a = json("~/.jarvis/preflight/agenda.json") as? [String: Any],
-           let ms = a["meetings"] as? [[String: Any]], !ms.isEmpty {
+           let ms = a["meetings"] as? [[String: Any]] {
             var markedNext = false
             var rows: [String] = []
-            for m in ms.prefix(12) {
-                guard let s = date(m["start"]), let e = date(m["end"]) else { continue }
+            // Only today's meetings (an old file must never pass as today's), and no cap that drops
+            // the afternoon: finished ones are summarised as a count instead.
+            let todays = ms.compactMap { m -> ([String: Any], Date, Date)? in
+                guard let s = date(m["start"]), let e = date(m["end"]), Calendar.current.isDate(s, inSameDayAs: now) else { return nil }
+                return (m, s, e)
+            }.sorted { $0.1 < $1.1 }
+            let done = todays.filter { $0.2 <= now }
+            if !done.isEmpty { rows.append("  \(done.count) earlier meeting\(done.count == 1 ? "" : "s") already done (last: \(done.last?.0["title"] as? String ?? ""))") }
+            for (m, s, e) in todays where e > now {
                 var tag = ""
                 if e <= now { tag = " (done)" } else if s <= now { tag = " (NOW)" }
                 else if !markedNext { tag = " (next)"; markedNext = true }
@@ -453,7 +566,10 @@ enum AmbientContext {
                     .filter { !$0.isEmpty }.joined(separator: ", ")
                 rows.append("  \(tf.string(from: s))–\(tf.string(from: e)) \(m["title"] as? String ?? "")\(tag)\(who.isEmpty ? "" : " — " + who)")
             }
-            if !rows.isEmpty { lines.append("Today's meetings (Outlook):"); lines += rows }
+            if todays.isEmpty { lines.append("Today's meetings (Outlook): none") }
+            else { lines.append("Today's meetings (Outlook; overlapping slots are alternatives, not back-to-back):"); lines += rows }
+        } else {
+            lines.append("Today's meetings: not synced yet (use the calendar tool if asked)")
         }
 
         if let cards = json("~/.jarvis/cards.json") as? [[String: Any]], !cards.isEmpty {
@@ -467,6 +583,6 @@ enum AmbientContext {
             }
         }
         let body = lines.joined(separator: "\n")
-        return "[Ambient context, for reference only]\n" + String(body.prefix(1400)) + "\n\n"
+        return "[Ambient context, for reference only]\n" + String(body.prefix(2400)) + "\n\n"
     }
 }

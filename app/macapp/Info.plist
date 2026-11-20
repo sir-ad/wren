@@ -2,27 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleIdentifier</key>
-    <string>dev.bernardo.claudevoice</string>
-    <key>CFBundleName</key>
-    <string>ClaudeVoice</string>
-    <key>CFBundleDisplayName</key>
-    <string>ClaudeVoice</string>
-    <key>CFBundleExecutable</key>
-    <string>ClaudeVoice</string>
-    <key>CFBundleVersion</key>
-    <string>1.0.0</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
-    <key>LSUIElement</key>
-    <true/>
-    <key>NSMicrophoneUsageDescription</key>
-    <string>ClaudeVoice records your voice while you hold the push-to-talk key, to transcribe it for Claude Code.</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
+	<key>CFBundleDisplayName</key>
+	<string>ClaudeVoice</string>
+	<key>CFBundleExecutable</key>
+	<string>ClaudeVoice</string>
+	<key>CFBundleIdentifier</key>
+	<string>dev.bernardo.claudevoice</string>
+	<key>CFBundleName</key>
+	<string>ClaudeVoice</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1.0.0</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>Jarvis uses the camera only for hand gestures while a card or the workspace is open, and for presence if you turn it on. Frames are analysed on this Mac and never stored.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocationUsageDescription</key>
+	<string>Jarvis uses your approximate location only to work out sunrise and sunset on this Mac, so its light follows your day. It never leaves your Mac.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Jarvis uses your approximate location only to work out sunrise and sunset on this Mac, so its light follows your day. It never leaves your Mac.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>ClaudeVoice records your voice while you hold the push-to-talk key, to transcribe it for Claude Code.</string>
 </dict>
 </plist>

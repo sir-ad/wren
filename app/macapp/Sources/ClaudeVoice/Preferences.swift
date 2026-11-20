@@ -85,6 +85,7 @@ final class PreferencesController: NSObject, NSWindowDelegate {
         let w = NSWindow(contentRect: .zero, styleMask: [.titled, .closable],
                          backing: .buffered, defer: false)
         w.title = "ClaudeVoice Preferences"
+        w.sharingType = .none // never visible in a screen share
         w.contentView = content
         w.isReleasedWhenClosed = false
         w.delegate = self
@@ -107,8 +108,13 @@ final class PreferencesController: NSObject, NSWindowDelegate {
         keyPopup.selectItem(at: Config.pttIndex)
 
         voicePopup.removeAllItems()
-        voicePopup.addItem(withTitle: "System Default")
+        voicePopup.addItem(withTitle: "Natural · George, British (default)")
         voicePopup.lastItem?.representedObject = ""
+        for v in NeuralVoice.voices.dropFirst() {
+            voicePopup.addItem(withTitle: "Natural · \(v.label)")
+            voicePopup.lastItem?.representedObject = "kokoro:" + v.id
+        }
+        voicePopup.menu?.addItem(.separator())
         let voices = AVSpeechSynthesisVoice.speechVoices()
             .filter { $0.language.hasPrefix("en") || $0.language.hasPrefix("pt") }
             .sorted { $0.name < $1.name }
