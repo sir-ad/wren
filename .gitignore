@@ -3,3 +3,4 @@ claude-voice/
 __pycache__/
 *.pyc
 saver/build/
+dist/
