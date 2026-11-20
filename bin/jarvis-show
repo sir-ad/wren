@@ -535,6 +535,10 @@ def jxa(app_key, script, payload):
                            input=json.dumps(payload, ensure_ascii=False), capture_output=True,
                            text=True, timeout=TIMEOUT)
     except subprocess.TimeoutExpired:
+        # Saved, then stuck closing (e.g. Keynote's first-run Welcome window): the document is fine.
+        out = payload.get("path")
+        if out and os.path.exists(out) and os.path.getsize(out) > 0:
+            return {"stalled_after_save": True}
         raise Fail(f"{app} didn't finish in {TIMEOUT} seconds. If macOS is asking whether Jarvis may "
                    f"control {app}, answer that and try again.")
     err = (p.stderr or "").strip()
