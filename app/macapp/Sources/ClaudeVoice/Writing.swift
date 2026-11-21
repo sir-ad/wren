@@ -70,6 +70,7 @@ final class WritingAssist {
         stamps.removeAll { now.timeIntervalSince($0) > 20 }
         if stamps.count >= 25 { writing = true }
         if panel?.isVisible == true { hidePill() }        // typing again: get out of the way
+        Muse.shared.typingResumed()
         pauseWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.paused() }
         pauseWork = w
@@ -81,7 +82,6 @@ final class WritingAssist {
         writing = false
         stamps.removeAll()
         guard wasWriting, Self.enabled, allowed(), !IsSecureEventInputEnabled(),
-              Date().timeIntervalSince(lastPill) > 8 * 60,
               let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
               !ContextReader.sensitive.contains(where: { bundle.hasPrefix($0) }),
               bundle != Bundle.main.bundleIdentifier else { return }
@@ -89,6 +89,8 @@ final class WritingAssist {
         DispatchQueue.global(qos: .utility).async {
             guard let field = Self.focusedField(pid: pid) else { return }
             let title = ContextReader.windowTitles(pid: pid).first ?? ""
+            DispatchQueue.main.async { Muse.shared.paused(text: field.text, bundle: bundle, title: title, field: field.frame) }
+            guard Date().timeIntervalSince(self.lastPill) > 8 * 60 else { return }   // the pill stays rare
             let lines = Self.compose(text: field.text, windowTitle: title, appName: app.localizedName ?? "")
             DispatchQueue.main.async {
                 guard !lines.isEmpty, self.allowed() else { return }

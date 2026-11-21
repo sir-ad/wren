@@ -68,13 +68,34 @@ final class WhisperServer {
         process?.terminate(); process = nil
     }
 
+    /// Speak Hindi or Hinglish as well as English: auto-detect, limited to English/Hindi. Measured: forcing
+    /// English turned "मुझे आज की खबरें बताओ" (tell me today's news) into "Please tell me today's story";
+    /// auto-detect kept it, and left English and Indian-English speech exactly as before.
+    static var vernacular: Bool {
+        get { UserDefaults.standard.object(forKey: "vernacular") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "vernacular") }
+    }
+    private(set) var lastLanguage = "en"
+
     /// Blocking. nil = not available or failed (caller falls back).
     func transcribe(_ wav: URL, prompt: String) -> String? {
         guard isAvailable, ensureRunning(wait: 6), let data = try? Data(contentsOf: wav) else { return nil }
         touch()
-        guard let d = post(data, ["response_format": "text", "temperature": "0.0", "prompt": prompt]) else { return nil }
-        return String(decoding: d, as: UTF8.self).components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }.joined(separator: " ")
+        func clean(_ s: String) -> String { s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ") }
+        if Self.vernacular {
+            if let d = post(data, ["response_format": "verbose_json", "temperature": "0.0", "prompt": prompt, "language": "auto"]),
+               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+                let lang = (j["language"] as? String ?? "").lowercased()
+                if ["english", "en", "hindi", "hi"].contains(lang) {
+                    lastLanguage = lang.hasPrefix("hi") ? "hi" : "en"
+                    return clean(j["text"] as? String ?? "")
+                }
+                // Anything else is a mis-detection: English it is.
+            }
+        }
+        lastLanguage = "en"
+        guard let d = post(data, ["response_format": "text", "temperature": "0.0", "prompt": prompt, "language": "en"]) else { return nil }
+        return clean(String(decoding: d, as: UTF8.self))
     }
 
     /// Meetings are Hinglish: forcing English makes Whisper paraphrase Hindi into fluent nonsense.

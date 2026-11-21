@@ -233,10 +233,19 @@ final class Stage {
                              })
         p.contentView = NSHostingView(rootView: view)
         panel = p
+        NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: p, queue: .main) { [weak p] _ in
+            guard let p, p.isVisible, p.alphaValue > 0.9, p.frame.width > 300 else { return }
+            UserDefaults.standard.set(NSStringFromRect(p.frame), forKey: "stage.frame")
+        }
     }
 
     private func place() {
         guard let panel, let s = NSScreen.main ?? NSScreen.screens.first else { return }
+        // Where you last dragged it (UX audit: a big panel over your work should go where you want it).
+        if let saved = UserDefaults.standard.string(forKey: "stage.frame").map(NSRectFromString), saved.width > 300,
+           NSScreen.screens.contains(where: { $0.visibleFrame.intersects(saved) }) {
+            panel.setFrame(saved, display: true); return
+        }
         let w: CGFloat = min(900, s.visibleFrame.width - 80)
         let h: CGFloat = min(600, s.visibleFrame.height - 120)
         panel.setFrame(NSRect(x: s.visibleFrame.midX - w / 2, y: s.visibleFrame.maxY - h - 36, width: w, height: h), display: true)

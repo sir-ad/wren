@@ -20,7 +20,10 @@ final class ClaudeRunner {
         let failed: Bool
         /// Tools the permission layer refused this turn (tool name, short input), for voice approval.
         var denials: [(tool: String, detail: String)] = []
+        /// Tokens and cost reported by Claude Code for this turn.
+        var usage: Usage? = nil
     }
+    struct Usage { var input = 0, cacheRead = 0, cacheWrite = 0, output = 0, costUSD = 0.0 }
 
     private final class Session {
         let p: Process
@@ -224,7 +227,7 @@ final class ClaudeRunner {
                               extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
         }
         return Outcome(text: text, cancelled: wasCancelled, failed: !wasCancelled && (parser.isError || !ok) && text.isEmpty,
-                       denials: parser.denials)
+                       denials: parser.denials, usage: parser.usage)
     }
 
     /// v1 path: a single `claude -p` process for this turn.
@@ -265,7 +268,7 @@ final class ClaudeRunner {
         lock.lock(); oneShot = nil; let wasCancelled = cancelledFlag; lock.unlock()
         let text = parser.result ?? parser.streamed
         let failed = !wasCancelled && text.isEmpty && (!p.isRunning ? p.terminationStatus != 0 : !ok)
-        return Outcome(text: text, cancelled: wasCancelled, failed: failed, denials: parser.denials)
+        return Outcome(text: text, cancelled: wasCancelled, failed: failed, denials: parser.denials, usage: parser.usage)
     }
 }
 
@@ -279,6 +282,7 @@ private final class StreamParser {
     private(set) var result: String?
     private(set) var isError = false
     private(set) var denials: [(tool: String, detail: String)] = []
+    private(set) var usage: ClaudeRunner.Usage?
 
     init(onTool: @escaping (String) -> Void, onDelta: @escaping (String) -> Void) {
         self.onTool = onTool; self.onDelta = onDelta
@@ -322,6 +326,15 @@ private final class StreamParser {
         case "result":
             result = obj["result"] as? String
             isError = (obj["is_error"] as? Bool) ?? false
+            if let u = obj["usage"] as? [String: Any] {
+                var x = ClaudeRunner.Usage()
+                x.input = u["input_tokens"] as? Int ?? 0
+                x.cacheRead = u["cache_read_input_tokens"] as? Int ?? 0
+                x.cacheWrite = u["cache_creation_input_tokens"] as? Int ?? 0
+                x.output = u["output_tokens"] as? Int ?? 0
+                x.costUSD = obj["total_cost_usd"] as? Double ?? 0
+                usage = x
+            }
             for d in (obj["permission_denials"] as? [[String: Any]]) ?? [] {
                 guard let name = d["tool_name"] as? String else { continue }
                 let input = d["tool_input"] as? [String: Any]

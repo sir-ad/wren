@@ -66,7 +66,8 @@ final class Speaker: NSObject {
     func unduck() { fx.unduck() }
 
     /// A new answer starts: forget what the last one said.
-    func resetTranscript() { spokenSoFar = []; currentText = "" }
+    func resetTranscript() { spokenSoFar = []; currentText = ""; sentenceIndex = 0 }
+    private var sentenceIndex = 0
 
     func stop() {
         let wasActive = isActive
@@ -93,7 +94,12 @@ final class Speaker: NSObject {
         if !playing, let url = readyURL {
             readyURL = nil
             currentText = readyText
-            if !readyText.isEmpty { spokenSoFar.append(readyText); onSentence?(spokenSoFar.count - 1) }
+            if !readyText.isEmpty {
+                spokenSoFar.append(readyText)
+                // The Stage follows SENTENCES (Claude's beats), not chunks: an early first clause isn't a new beat.
+                onSentence?(sentenceIndex)
+                if let last = readyText.trimmingCharacters(in: .whitespaces).last, ".!?…".contains(last) { sentenceIndex += 1 }
+            }
             play(url)
         }
         guard !rendering, readyURL == nil, !queue.isEmpty else { return }

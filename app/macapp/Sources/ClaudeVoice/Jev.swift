@@ -86,6 +86,8 @@ enum Jev {
             if status == 200, let d, let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
                let answers = j["answers"] as? [String: [String: Any]] {
                 out = answers.mapValues(parse)
+                // $0.042 per million input tokens (TypeSafe's published rate, as Jev Browser uses).
+                if let u = j["usage"] as? [String: Any], let t = u["input_tokens"] as? Int { Spend.add(jev: Double(t) / 1e6 * 0.042) }
             }
             sem.signal()
         }.resume()

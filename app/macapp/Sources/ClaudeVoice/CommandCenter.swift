@@ -277,11 +277,21 @@ struct CommandCenterView: View {
             chip(voice.headphones ? "Headphones" : (voice.echoCancelling ? "Echo cancelling" : "No echo cancelling"),
                  on: voice.headphones || voice.echoCancelling, symbol: "waveform.badge.minus")
             Spacer()
+            spend
             Text("⌥⌘K").font(.system(size: 11, weight: .medium)).foregroundColor(.white.opacity(0.3))
         }
         .padding(.horizontal, 20).frame(height: 46)
         .background(Color.white.opacity(0.03))
         .overlay(Rectangle().fill(accent.opacity(0.18)).frame(height: 0.6), alignment: .top)
+    }
+
+    /// Today's model spend: Claude turns vs requests answered without Claude (Jev, shortcuts, instant).
+    private var spend: some View {
+        let t = Spend.today
+        return Text(String(format: "Today: %d Claude turns $%.3f · Jev %d calls $%.4f · %d answered without Claude",
+                           t.claudeTurns, t.claude, t.jevCalls, t.jev, t.skipped))
+            .font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.4))
+            .id(model.now)
     }
 
     private func chip(_ text: String, on: Bool, symbol: String) -> some View {
