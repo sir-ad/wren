@@ -737,8 +737,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     print(String(format: "  +%5d ms  [%@] %@", Int(Date().timeIntervalSince(t0) * 1000), n.lens, n.label))
                 }
             }
-            print(String(format: "done in %d ms, cost $%.4f, parsed %d", Int(Date().timeIntervalSince(t0) * 1000), r?.cost ?? -1,
-                         r.flatMap { Muse.parse($0.text) }?.nodes.count ?? -1))
+            print(String(format: "done in %d ms, cost $%.4f, parsed %d, structures %@", Int(Date().timeIntervalSince(t0) * 1000), r?.cost ?? -1,
+                         r.flatMap { Muse.parse($0.text) }?.nodes.count ?? -1, Muse.structures(r?.text ?? "").map(\.type).joined(separator: ",")))
+            if let first = r.flatMap({ Muse.parse($0.text) })?.nodes.first {
+                warm.prewarm(); Thread.sleep(forTimeInterval: 5)       // like reading the map for a few seconds
+                let t1 = Date(); var got = Set<String>()
+                let b = warm.ask(Muse.branchPrompt(first, draft: text), timeout: 40) { partial in
+                    for n in Muse.partial(partial).nodes where got.insert(n.id).inserted {
+                        print(String(format: "  branch +%5d ms  [%@/%@] %@", Int(Date().timeIntervalSince(t1) * 1000), n.lens, n.horizon, n.label))
+                    }
+                }
+                print(String(format: "branch \"%@\" done in %d ms, cost $%.4f", first.label, Int(Date().timeIntervalSince(t1) * 1000), b?.cost ?? -1))
+            }
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--muse-render"), i + 1 < CommandLine.arguments.count,
+           let json = try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8) {
+            // Renders every Muse view from a saved reply (design checks without a model call).
+            MainActor.assumeIsolated {
+                Muse.rendering = true
+                Muse.shared.load(json: json)
+                let m = Muse.shared.model
+                m.expanded = true
+                for tab in ["map", "flywheel", "timeline", "tension", "matrix"] where tab == "map" || m.structures.contains(where: { $0.type == tab }) {
+                    m.tab = tab; m.selected = nil
+                    UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }), size: MuseView.size,
+                                 to: "/tmp/wren-ui/muse-\(tab).png")
+                }
+                m.tab = "map"; m.selected = m.nodes.first(where: { $0.kind == "data" })?.id
+                UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }), size: MuseView.size,
+                             to: "/tmp/wren-ui/muse-map-selected.png")
+                m.expanded = false; m.state = .ready
+                UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }), size: CGSize(width: 40, height: 40),
+                             to: "/tmp/wren-ui/muse-dot.png")
+                m.teaser = true
+                UIRender.png(MuseTeaser(model: m), size: CGSize(width: 230, height: 96), to: "/tmp/wren-ui/muse-teaser.png")
+            }
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-check"), i + 1 < CommandLine.arguments.count,
@@ -749,16 +783,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print(String(format: "jev gate: ideas %.2f (%d ms)", gate?["ideas"]?.noul ?? -1, Int(Date().timeIntervalSince(t0) * 1000)))
             let t1 = Date()
             if let json = Muse.generate(draft: text, title: CommandLine.arguments.dropFirst(i + 2).first ?? "LinkedIn"), let p = Muse.parse(json) {
-                print("haiku: \(p.nodes.count) ideas in \(Int(Date().timeIntervalSince(t1) * 1000)) ms · heading: \(p.heading)")
-                for n in p.nodes { print("  [\(n.lens)] \(n.label): \(n.insight.prefix(110)) — \(n.known ? n.source : "check")") }
+                print("haiku: \(p.nodes.count) ideas in \(Int(Date().timeIntervalSince(t1) * 1000)) ms · thesis: \(p.heading)")
+                for n in p.nodes { print("  [\(n.lens)/\(n.horizon)/\(n.kind)] \(n.value.isEmpty ? "" : n.value + " · ")\(n.label): \(n.insight.prefix(100)) — \(n.known ? n.source : "check")") }
                 print("  question: \(p.question)")
                 MainActor.assumeIsolated {
                     Muse.rendering = true
                     Muse.shared.load(json: json)
-                    Muse.shared.model.expanded = true
-                    Muse.shared.model.selected = p.nodes.first?.id
-                    UIRender.png(MuseView(model: Muse.shared.model, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }),
-                                 size: CGSize(width: 460, height: 520), to: "/tmp/wren-ui/muse.png")
+                    let m = Muse.shared.model
+                    print("  structures: \(m.structures.map { "\($0.type): \($0.title)" })")
+                    try? json.write(toFile: "/tmp/wren-ui/muse.json", atomically: true, encoding: .utf8)
+                    m.expanded = true
+                    for tab in ["map", "flywheel", "timeline", "tension", "matrix"] where tab == "map" || m.structures.contains(where: { $0.type == tab }) {
+                        m.tab = tab
+                        m.selected = tab == "map" ? m.nodes.first(where: { $0.kind == "data" })?.id ?? m.nodes.first?.id : nil
+                        UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }),
+                                     size: MuseView.size, to: "/tmp/wren-ui/muse-\(tab).png")
+                    }
+                    m.tab = "map"; m.selected = nil
+                    UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }),
+                                 size: MuseView.size, to: "/tmp/wren-ui/muse-map-question.png")
                 }
             } else { print("haiku: no graph") }
             print("spend today:", Spend.today)
