@@ -14,7 +14,9 @@ Audio:
              arrive as b"C" + text + b"\\n".
 
 stdin commands:
-  pause | resume | quit
+  pause | resume | quit  (in --pipe mode the app keeps streaming during dictation; paused frames are ignored)
+  spot                   the app's on-device speech recogniser heard "Jarvis": start capturing as if the
+                         wake word fired (seeded with the last 1.6 s, so a request said in one breath is kept)
   follow                 8 s window where speech counts without the wake word (v1)
   attend <secs>          attention mode: any speech (yours) counts for <secs>; 0 ends it
   speaking 1|0           Jarvis is / isn't talking (turns on talk-over detection)
@@ -306,6 +308,7 @@ class Ears:
         self.last_loud = 0.0
         self.floor = QUIET_RMS
         self.speaking = False
+        self.deaf = False
         self.wake_audio = np.zeros(0, dtype=np.int16)
         self.voice_reported = True
         self.attend_until = 0.0
@@ -396,6 +399,8 @@ class Ears:
 
     # the per-frame loop ---------------------------------------------------------
     def step(self, frame):
+        if self.deaf:
+            return
         now = self.now()
         if self.mode == "capture":
             return self.step_capture(frame, now)
@@ -416,6 +421,9 @@ class Ears:
             self.last_loud = now
         score = self.model.predict(frame).get("hey_jarvis", 0.0)
         self.stats["score_max"] = max(self.stats["score_max"], score)
+        if 0.08 <= score < self.wake_threshold and now - getattr(self, "last_near", 0) > 1.5:
+            self.last_near = now
+            self.debug_line(f"near miss {score:.2f} (bar {self.wake_threshold:.2f}, rms {rms:.4f})")
         if score >= self.wake_threshold:
             heard = np.concatenate(self.recent[-18:])
             self.wake_audio = Speaker.voiced(heard)
@@ -521,6 +529,13 @@ class Ears:
                 pass
             self.stats = {"frames": 0, "gated": 0, "rms_max": 0.0, "score_max": 0.0, "t": time.time()}
 
+    def debug_line(self, text):
+        try:
+            with open(os.path.expanduser("~/.jarvis/listen-debug.log"), "a") as f:
+                f.write(time.strftime("%H:%M:%S") + " " + text + "\n")
+        except OSError:
+            pass
+
     # enrolment -------------------------------------------------------------------
     def enroll_dir(self):
         d = os.path.join(VOICE_DIR, "enroll")
@@ -585,9 +600,23 @@ class Ears:
             return
         c, arg = parts[0], (parts[1] if len(parts) > 1 else "")
         if c == "pause":
+            self.deaf = True
             self.close()
         elif c == "resume":
+            self.deaf = False
             self.open()
+        elif c == "spot":
+            if not self.deaf and self.mode == "wake":
+                seed = list(self.recent[-HISTORY:])
+                self.wake_audio = Speaker.voiced(np.concatenate(seed)) if seed else np.zeros(0, dtype=np.int16)
+                spk = self.speaker.score(np.concatenate(seed), min_seconds=0.8) if seed else -1.0
+                if 0 <= spk < self.speaker.reject:
+                    say(f"rejected {spk:.2f}")
+                    return
+                say(f"wake 0.00 {spk:.2f}")
+                self.reset_voice()
+                self.model.reset()
+                self.begin_capture(START_TIMEOUT_WAKE, "wake", seed=seed)
         elif c == "follow":
             self.open()
             self.begin_capture(START_TIMEOUT_FOLLOW, "follow")
