@@ -66,14 +66,7 @@ struct MuseView: View {
             if model.expanded { canvas.transition(.opacity.combined(with: .scale(scale: 0.2, anchor: .topLeading))) }
             else { dot }
         }
-        .onHover { h in
-            model.hovering = h
-            if h && !model.expanded && model.state == .ready { onExpand() }
-            // Pointer gone for 6 s: fold back to the dot (it stays open while you're on it).
-            if !h && model.expanded {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { if !model.hovering && model.expanded && model.expanding == nil { onCollapse() } }
-            }
-        }
+        .onHover { h in model.pointer(h) }
     }
 
     // The dot: pulses while thinking; when ideas are ready, a ring of small domain-coloured sparks.
@@ -402,12 +395,20 @@ struct MuseRadar: View {
                         ForEach(Array(visible.enumerated()), id: \.element.id) { i, n in
                             let p = pos[n.id] ?? c
                             let bob = Muse.rendering ? 0 : CGFloat(sin(t * 0.9 + Double(i) * 1.7)) * 2.2
+                            // Hover and tap go on the label itself, before it's positioned: after .position the
+                            // view's frame is the whole canvas, so every idea "hovered" everywhere at once.
                             MuseNodeLabel(node: n, on: focus == n.id, dim: focus != nil && focus != n.id && !related(n.id, focus!),
                                           branching: model.expanding == n.id)
-                                .position(x: appeared ? p.x : c.x, y: (appeared ? p.y : c.y) + bob)
-                                .opacity(appeared ? 1 : 0)
-                                .onHover { hover = $0 ? n.id : (hover == n.id ? nil : hover) }
+                                .padding(4).contentShape(Rectangle())
+                                .onHover { h in
+                                    if h { hover = n.id } else if hover == n.id { hover = nil }
+                                    if h { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
+                                }
                                 .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.selected = model.selected == n.id ? nil : n.id } }
+                                // The hovered idea holds still; the rest drift.
+                                .offset(y: hover == n.id ? 0 : bob)
+                                .position(x: appeared ? p.x : c.x, y: appeared ? p.y : c.y)
+                                .opacity(appeared ? 1 : 0)
                         }
                     }
                 }
@@ -422,6 +423,10 @@ struct MuseRadar: View {
                         .allowsHitTesting(false)
                 }
             }
+            // A click on empty space lets go of the selected idea (an idea's own tap wins over this).
+            .contentShape(Rectangle())
+            .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { model.selected = nil } }
+            .onHover { if !$0 { hover = nil } }
             .animation(.spring(response: 0.6, dampingFraction: 0.82), value: appeared)
             .animation(.spring(response: 0.5, dampingFraction: 0.8), value: model.nodes.count)
             .animation(.easeOut(duration: 0.2), value: model.hiddenDomains)

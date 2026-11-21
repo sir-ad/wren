@@ -69,6 +69,35 @@ final class MuseModel: ObservableObject {
     @Published var expanding: String?               // node being branched out
     @Published var teaser = false                   // floating labels beside the dot
     enum State { case idle, thinking, ready }
+
+    var onExpand: () -> Void = {}
+    var onCollapse: () -> Void = {}
+    private var dwell: DispatchWorkItem?
+    private var fold: DispatchWorkItem?
+    /// The pointer entering or leaving the panel. Opening needs a short rest on the dot (a pointer passing on
+    /// its way somewhere shouldn't throw a 640-point canvas over your writing); leaving folds it back after
+    /// 6 s, and coming back in cancels that.
+    func pointer(_ inside: Bool) {
+        hovering = inside
+        dwell?.cancel(); fold?.cancel()
+        if inside {
+            guard !expanded, state == .ready else { return }
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.hovering, !self.expanded, self.state == .ready else { return }
+                self.onExpand()
+            }
+            dwell = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
+        } else if expanded {
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, !self.hovering, self.expanded else { return }
+                if self.expanding != nil { self.pointer(false); return }   // still branching: wait
+                self.onCollapse()
+            }
+            fold = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+        }
+    }
 }
 
 final class Muse {
@@ -191,11 +220,11 @@ final class Muse {
                 "private": Jev.noul("Does `draft` contain private or sensitive personal information (health, money, passwords, someone's personal details)?"),
             ]
             if !force {
-                qs["ideas"] = Jev.noul("Is `draft` substantive writing about ideas, analysis, strategy, history, current affairs or an argument (an article, post, essay or thinking notes), rather than a chat message, a list of tasks, code, a form, or something personal or private?")
+                qs["ideas"] = Jev.noul("Is `draft` someone thinking in writing: an article, post, essay, reflection or notes exploring ideas (philosophy, strategy, technology, history, society, current affairs, a product or an argument), rather than a chat message, a to-do list, code or a form?")
             }
             let a = Jev.ask(state: ["draft": draft], questions: qs, timeout: 3, purpose: "muse gate")
             let ideas = force ? 1 : (a?["ideas"]?.noul ?? 0), priv = a?["private"]?.noul ?? (force ? 0 : 1)
-            guard ideas >= 0.6, priv < 0.3 else {
+            guard ideas >= 0.4, priv < 0.3 else {   // 0.6 dropped real thinking notes (0.55)
                 jarvisLog(String(format: "muse: not this one (ideas %.2f, private %.2f)", ideas, priv))
                 if force { DispatchQueue.main.async { self.model.state = .idle } }
                 return
@@ -544,7 +573,8 @@ final class Muse {
     /// edge of the field (ambient: you look when you want to); a bare dot goes.
     func typingResumed() {
         pending?.cancel()
-        guard let panel, panel.isVisible, !model.hovering, !model.expanded else { return }
+        guard let panel, panel.isVisible, !model.hovering else { return }
+        if model.expanded { collapse(); return }       // back to writing: the canvas steps aside
         if model.state == .idle { hide(); return }
         hideTeaser()
         if panel.alphaValue > 0.5 { NSAnimationContext.runAnimationGroup { $0.duration = 0.3; panel.animator().alphaValue = 0.45 } }
@@ -581,6 +611,8 @@ final class Muse {
         p.hidesOnDeactivate = false
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .transient]
         p.sharingType = .none
+        model.onExpand = { [weak self] in self?.expand() }
+        model.onCollapse = { [weak self] in self?.collapse() }
         p.contentView = FirstClickHostingView(rootView: MuseView(model: model,
             onExpand: { [weak self] in self?.expand() }, onCollapse: { [weak self] in self?.collapse() },
             onClose: { [weak self] in self?.hide() },
@@ -601,10 +633,23 @@ final class Muse {
         let f = anchor == .zero ? CGRect(x: 200, y: 200, width: 600, height: 400) : anchor
         let topRight = CGPoint(x: f.maxX, y: primaryH - f.minY)          // AppKit coordinates
         let size = expanded ? MuseView.size : CGSize(width: 40, height: 40)
-        var origin = CGPoint(x: topRight.x + 6, y: topRight.y - size.height + (expanded ? 0 : 6))
-        if let s = NSScreen.screens.first(where: { $0.frame.contains(topRight) }) ?? NSScreen.main {
-            if origin.x + size.width > s.visibleFrame.maxX - 8 { origin.x = expanded ? f.maxX - size.width - 12 : s.visibleFrame.maxX - size.width - 8 }
-            origin.x = max(origin.x, s.visibleFrame.minX + 8)
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(topRight) }) ?? NSScreen.main
+        var origin: CGPoint
+        if expanded {
+            // Grow out of the dot, wherever it is: the canvas always covers the dot's spot, so the pointer
+            // that opened it is still on it (it used to jump to the field's edge and fold back by itself).
+            let dot = panel.isVisible && panel.frame.width < 100 ? panel.frame : CGRect(x: topRight.x + 6, y: topRight.y - 34, width: 40, height: 40)
+            origin = CGPoint(x: dot.minX, y: dot.maxY - size.height)
+            if let s = screen {
+                if origin.x + size.width > s.visibleFrame.maxX - 8 { origin.x = dot.maxX - size.width }   // grow leftwards
+                if origin.y < s.visibleFrame.minY + 8 { origin.y = dot.minY }                          // grow upwards
+            }
+        } else {
+            origin = CGPoint(x: topRight.x + 6, y: topRight.y - size.height + 6)
+            if let s = screen, origin.x + size.width > s.visibleFrame.maxX - 8 { origin.x = s.visibleFrame.maxX - size.width - 8 }
+        }
+        if let s = screen {
+            origin.x = min(max(origin.x, s.visibleFrame.minX + 8), s.visibleFrame.maxX - size.width - 8)
             origin.y = min(max(origin.y, s.visibleFrame.minY + 8), s.visibleFrame.maxY - size.height - 8)
         }
         let frame = NSRect(origin: origin, size: size)
