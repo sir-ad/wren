@@ -551,6 +551,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             exit(0)
         }
+        if CommandLine.arguments.contains("--permissions-grant") {
+            // Ask for each app that isn't allowed yet (macOS shows its prompt; this waits for your answer).
+            for (bid, name, _) in PermissionCenter.automationTargets where NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) != nil {
+                if NSRunningApplication.runningApplications(withBundleIdentifier: bid).isEmpty == false,
+                   AEDeterminePermissionToAutomateTarget(NSAppleEventDescriptor(bundleIdentifier: bid).aeDesc, typeWildCard, typeWildCard, false) == OSStatus(0) { print(name + ": already allowed"); continue }
+                let r = PermissionCenter.automation(bid, ask: true)
+                print(name + ": \(r)")
+            }
+            exit(0)
+        }
         if CommandLine.arguments.contains("--permissions-probe") {
             // Real automation status for every target: launch hidden if needed, check WITHOUT prompting.
             for (bid, name, _) in PermissionCenter.automationTargets {

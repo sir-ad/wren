@@ -90,8 +90,8 @@ final class PermissionCenter: ObservableObject {
             // (its name), which reliably brings up the real prompt, then check once more.
             err = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
             if err != OSStatus(0) && err != OSStatus(-1743) {
-                var info: NSDictionary?
-                _ = NSAppleScript(source: "tell application id \"\(bundleID)\" to get name")?.executeAndReturnError(&info)
+                // osascript runs as Jarvis's child, so macOS asks on Jarvis's behalf; it waits for your answer.
+                _ = runProcess("/usr/bin/osascript", ["-e", "tell application id \"\(bundleID)\" to get name"], timeout: 120)
                 err = AEDeterminePermissionToAutomateTarget(target.aeDesc, typeWildCard, typeWildCard, false)
             }
         }
