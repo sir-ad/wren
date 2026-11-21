@@ -146,6 +146,39 @@ enum Vocabulary {
 // MARK: - Cleanup of dictated text
 
 enum DictationCleanup {
+    /// Whisper sometimes says a stretch twice ("…one package. And whatever it does, …one package."): a decode
+    /// loop on a mostly quiet window. A run of 3+ words said again straight after, or a sentence repeated whole
+    /// ("Okay, so. Okay, so."), keeps one copy: the second, which carries the punctuation that follows.
+    /// Applied per Whisper request, never across phrases (`DictationStream.guardRepeats`): people do repeat themselves.
+    static func dropRepeats(_ text: String) -> String {
+        var toks = text.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        func key(_ t: String) -> String { t.lowercased().filter { $0.isLetter || $0.isNumber } }
+        func endsSentence(_ t: String) -> Bool { t.last.map { ".!?".contains($0) } ?? false }
+        var changed = true
+        while changed {
+            changed = false
+            let keys = toks.map(key)
+            search: for n in stride(from: toks.count / 2, through: 1, by: -1) {
+                for i in 0...(toks.count - 2 * n) {
+                    let a = keys[i..<(i + n)], b = keys[(i + n)..<(i + 2 * n)]
+                    guard a == b, !a.contains("") else { continue }
+                    // 1–2 words only as a whole sentence said twice ("Okay, so. Okay, so."), never "very very".
+                    if n < 3 {
+                        let startsSentence = i == 0 || endsSentence(toks[i - 1])
+                        guard startsSentence, endsSentence(toks[i + n - 1]), endsSentence(toks[i + 2 * n - 1]) else { continue }
+                    }
+                    if let f = toks[i].first, f.isUppercase, let g = toks[i + n].first, g.isLowercase {
+                        toks[i + n] = toks[i + n].prefix(1).uppercased() + toks[i + n].dropFirst()
+                    }
+                    toks.removeSubrange(i..<(i + n))
+                    changed = true
+                    break search
+                }
+            }
+        }
+        return toks.joined(separator: " ")
+    }
+
     static func local(_ raw: String) -> String {
         var s = raw
         // whisper artifacts like [BLANK_AUDIO], (music), [inaudible]

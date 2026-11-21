@@ -92,14 +92,19 @@ final class WhisperServer {
     /// Speed: Whisper always encodes a 30 s window; clips under ~14 s are encoded as a 15 s window instead
     /// (`audio_ctx` 750). Measured on this M2: 3.0 s → 0.8 s for a 7 s clip, same text. Shorter windows than
     /// that started inventing words, so it's 750 or the full window.
+    /// With the short window the end-of-speech timestamp is unreliable, and whisper.cpp seeks back to it and
+    /// decodes the same audio again: whole sentences came out twice (6 of 39 test clips). `no_timestamps`
+    /// decodes the window once: 0 of 39, same speed, same words.
     private func transcribe(data: Data, prompt: String, english: Bool) -> String? {
         guard isAvailable, ensureRunning(wait: 6) else { return nil }
         touch()
         func clean(_ s: String) -> String { s.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ") }
         let seconds = Double(max(0, data.count - 44)) / 32000
         let ctx = seconds <= 14 ? "750" : "0"
+        let once = ctx == "750" ? "true" : ""      // empty fields aren't sent
         if Self.vernacular && !english {
-            if let d = post(data, ["response_format": "json", "temperature": "0.0", "prompt": prompt, "language": "auto", "audio_ctx": ctx]),
+            if let d = post(data, ["response_format": "json", "temperature": "0.0", "prompt": prompt, "language": "auto", "audio_ctx": ctx,
+                                   "no_timestamps": once]),
                let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
                 let text = clean(j["text"] as? String ?? "")
                 // English or Hindi only: anything in another script is a mis-detection, and English it is.
@@ -112,7 +117,8 @@ final class WhisperServer {
             }
         }
         lastLanguage = "en"
-        guard let d = post(data, ["response_format": "text", "temperature": "0.0", "prompt": prompt, "language": "en", "audio_ctx": ctx]) else { return nil }
+        guard let d = post(data, ["response_format": "text", "temperature": "0.0", "prompt": prompt, "language": "en", "audio_ctx": ctx,
+                                 "no_timestamps": once]) else { return nil }
         return clean(String(decoding: d, as: UTF8.self))
     }
 

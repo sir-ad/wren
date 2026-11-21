@@ -389,9 +389,13 @@ final class DictationStream {
     private let vocab: String
     private let q = DispatchQueue(label: "jarvis.dictation.stream", qos: .userInitiated)
     private var cut = 0                  // samples already sent (main thread)
+    private var speechLevel: Float = 0   // loudness of your speech so far (main thread)
     private var texts: [String] = []     // q only
     private var ok = true                // q only
     private(set) var chunks = 0
+    /// Where each phrase went: sample range, why it was cut, Whisper time and text. Logged, so a repeat can be
+    /// traced to its phrase (overlapping ranges = the same audio twice; a repeat inside one phrase = Whisper).
+    var log: (String) -> Void = { jarvisLog($0) }
 
     init(rec: Recorder, vocab: String) {
         self.source = { [weak rec] i in rec?.samples(from: i) ?? [] }
@@ -406,6 +410,12 @@ final class DictationStream {
         for v in s { let f = Float(v) / 32768; acc += f * f }
         return (acc / Float(s.count)).squareRoot()
     }
+    private static let win = 320   // 20 ms
+    private static func levels(_ a: ArraySlice<Int16>) -> [Float] {
+        var out: [Float] = [], i = a.startIndex
+        while i + win <= a.endIndex { out.append(rms(a[i..<(i + win)])); i += win }
+        return out
+    }
 
     /// Main thread, a few times a second while recording.
     func tick() {
@@ -413,45 +423,76 @@ final class DictationStream {
         let audio = source(cut)
         let n = audio.count
         guard n >= 16000 * 4 else { return }
-        let win = 320   // 20 ms
-        var levels: [Float] = []
-        var i = 0
-        while i + win <= n { levels.append(Self.rms(audio[i..<(i + win)])); i += win }
+        let win = Self.win
+        let levels = Self.levels(audio[...])
         guard levels.count > 20 else { return }
         let speech = levels.sorted()[Int(Double(levels.count) * 0.9)]
         if speech < 0.008 { cut += n - 10 * win; return }               // nothing said yet: skip the silence
+        speechLevel = max(speechLevel, speech)
         let quietBar = max(0.003, speech * 0.12)
-        var at: Int?
+        var at: Int?, why = "pause"
         if levels.suffix(20).allSatisfy({ $0 < quietBar }) {           // 0.4 s of quiet: a phrase just ended
             at = n - 10 * win
         } else if n >= 16000 * 12 {                                     // long run-on: cut at the quietest 20 ms of the last 3 s
             let tail = levels.suffix(150)
-            if let m = tail.indices.min(by: { tail[$0] < tail[$1] }) { at = m * win + win / 2 }
+            if let m = tail.indices.min(by: { tail[$0] < tail[$1] }) { at = m * win + win / 2; why = "forced" }
         }
         guard let at, at > 16000 else { return }
         let chunk = Array(audio[0..<at])
+        let from = cut
         cut += at
         chunks += 1
-        send(chunk)
+        send(chunk, n: chunks, from: from, why: why, quietBar: quietBar)
     }
 
-    private func send(_ chunk: [Int16]) {
+    /// Leading and trailing quiet beyond 0.3 s is dropped: Whisper invents words to fill silence.
+    private static func trimmed(_ c: [Int16], quietBar: Float) -> (skip: Int, samples: [Int16]) {
+        let lv = levels(c[...])
+        guard let first = lv.firstIndex(where: { $0 >= quietBar }), let last = lv.lastIndex(where: { $0 >= quietBar }) else { return (0, c) }
+        let s = max(0, first * win - 4800), e = min(c.count, (last + 1) * win + 4800)
+        return (s, Array(c[s..<e]))
+    }
+
+    private func send(_ chunk: [Int16], n: Int, from: Int, why: String, quietBar: Float) {
+        let (skip, audio) = Self.trimmed(chunk, quietBar: quietBar)
         q.async {
             guard self.ok else { return }
             // Whisper keeps context across phrases when it sees the end of the previous one.
             let prev = self.texts.joined(separator: " ")
             let prompt = (self.vocab.isEmpty ? "" : self.vocab + ". ") + String(prev.suffix(200))
-            if let t = WhisperServer.shared.transcribe(samples: chunk, prompt: prompt, english: true) {
-                if !t.isEmpty { self.texts.append(t) }
+            let t0 = Date()
+            let t = WhisperServer.shared.transcribe(samples: audio, prompt: prompt, english: true)
+            let range = String(format: "%.2f–%.2f s", Double(from + skip) / 16000, Double(from + skip + audio.count) / 16000)
+            self.log("dictation: phrase \(n) (\(why)) \(range) · \(Int(Date().timeIntervalSince(t0) * 1000)) ms · \"\(t ?? "(failed)")\"")
+            if let t {
+                let (kept, note) = Self.guardRepeats(t)
+                if let note { self.log("dictation: phrase \(n) \(note)") }
+                if !kept.isEmpty { self.texts.append(kept) }
             } else { self.ok = false }
         }
+    }
+
+    /// Whisper's made-up repeats happen inside one request (a decode loop: "Okay so. Okay so."), so each phrase is
+    /// cleaned on its own. Never across phrases: two phrases are two stretches of audio, so if both say the same
+    /// thing you said it twice. Measured: this kept a sentence said twice in a row and dropped every loop.
+    static func guardRepeats(_ t: String) -> (String, String?) {
+        let once = DictationCleanup.dropRepeats(t)
+        return once == t ? (t, nil) : (once, "repeated itself; kept \"\(once)\"")
     }
 
     /// Blocking (off the main thread): transcribe what's left and return the whole text; nil if anything failed.
     func finish(take: [Int16], from sentUpTo: Int) -> String? {
         if take.count > sentUpTo {
             let tail = Array(take[sentUpTo...])
-            if tail.count >= 16000 / 4, Self.rms(tail[...]) > 0.0015 { send(tail) }
+            // Only if there's speech in it: a near-silent tail came back as "Thank you." or "I'm sorry."
+            // Speech = at least 0.16 s clearly above the room (a quarter of your speaking level).
+            let bar = max(0.006, speechLevel * 0.25)
+            let voiced = Self.levels(tail[...]).filter { $0 >= bar }.count
+            if tail.count >= 16000 / 4, voiced >= 8 {
+                send(tail, n: chunks + 1, from: sentUpTo, why: "release", quietBar: max(0.003, bar * 0.5))
+            } else if tail.count >= 16000 / 4 {
+                log(String(format: "dictation: last %.2f s not sent (no speech: %d loud frames, bar %.4f)", Double(tail.count) / 16000, voiced, bar))
+            }
         }
         return q.sync { ok ? texts.joined(separator: " ") : nil }
     }
@@ -707,6 +748,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let lock = NSLock(); var fed = 0
             let stream = DictationStream(source: { from in lock.lock(); defer { lock.unlock() }; return from < fed ? Array(all[from..<fed]) : [] },
                                          vocab: Vocabulary.whisperPrompt())
+            stream.log = { print("  · " + $0.replacingOccurrences(of: "dictation: ", with: "")) }
             let t0 = Date()
             while fed < all.count {
                 Thread.sleep(forTimeInterval: 0.25)
@@ -1485,6 +1527,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let stream = streamAtStop, take = dictRecorder.lastTake, sentUpTo = stream?.sent ?? 0
         let released = Date()
         dictQueue.async { [self] in
+            // The last take stays in the temp folder (overwritten each time) so a bad transcript can be replayed:
+            // ClaudeVoice --dictation-check $TMPDIR/claudevoice-last-dictation.wav
+            if !take.isEmpty {
+                try? WhisperServer.wav(take).write(to: FileManager.default.temporaryDirectory.appendingPathComponent("claudevoice-last-dictation.wav"))
+            }
             // Streamed: most phrases are already done; only the last one is left. Otherwise the whole take.
             var raw: String?
             if let stream, let t = stream.finish(take: take, from: sentUpTo) {
@@ -1531,6 +1578,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                let p = Jev.polishIsFaithful(raw: unpolished, polished: text), p < 0.5 {
                 jarvisLog("dictation: polish changed the meaning (\(String(format: "%.2f", p))); typing what you said")
                 text = unpolished
+            }
+            if text != unpolished, DictationCleanup.dropRepeats(unpolished) == unpolished {
+                let once = DictationCleanup.dropRepeats(text)
+                if once != text { jarvisLog("dictation: the polish repeated itself; dropped the repeat"); text = once }
             }
             guard !text.isEmpty else { hud.dictation(.failed("Didn't catch that")); return }
             DispatchQueue.main.async {
@@ -1932,7 +1983,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func transcribeDictation(_ wav: URL) -> String? {
         if let t = WhisperServer.shared.transcribe(wav, prompt: Vocabulary.whisperPrompt(), english: true) {
             try? FileManager.default.removeItem(at: wav)
-            return t.replacingOccurrences(of: #"\[(BLANK_AUDIO|blank_audio|Music|MUSIC)\]"#, with: "", options: .regularExpression)
+            let (kept, note) = DictationStream.guardRepeats(t)
+            if let note { jarvisLog("dictation: whole take \(note)") }
+            return kept.replacingOccurrences(of: #"\[(BLANK_AUDIO|blank_audio|Music|MUSIC)\]"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespaces)
         }
         return transcribe(wav, blockOnFail: false)
