@@ -264,6 +264,36 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
   - New lines: a next-meeting countdown ("2 meetings left today · next at 15:00 · in 42 min", counts and times only), the battery level, and a reminder that the time and date work by voice while locked.
 - **While locked:** Jarvis answers only the time, date, maths and small talk, and only for your verified voice once you've trained it. Anything else gets "Unlock and I'll tell you." The Stage stays hidden.
 
+## UX audit, the Jev fast lane, Hinglish and Muse (2026-11-21)
+
+See [UX-AUDIT.md](UX-AUDIT.md) for the findings, evidence and status.
+
+- **Jev web fast lane** (`WebLane.swift`).
+  - A web task ("open the Taj Mahal Wikipedia page", "YouTube pe lofi dikhao", "open the Node.js releases page on GitHub") goes from your voice to the browser with no Claude turn driving it:
+    - one Jev fan-out (~0.4 s) decides it's a web task, which site, and whether you want to see it or just get an answer;
+    - the site's own search URL skips the search-box steps;
+    - "show" tasks are one page open;
+    - questions read one page, and Jev checks the page answers before anything is said;
+    - Jev browsing is used only when it has to choose something (which video, which result).
+  - Measured: Wikipedia article 5.5 s (was 12.9 s), YouTube search 4.2 s, GitHub releases 9.9 s (was a 16.7 s failure).
+  - Plain questions with no site named stay with Claude's web search: headless search engines block or mislead the browser, and Jarvis never tries to get past a bot check.
+  - `jarvis-web read <url>` is a ~2 s headless read. `ClaudeVoice --web-check "<utterance>"` runs the lane.
+- **Hindi and Hinglish.**
+  - Speech-to-text auto-detects English or Hindi (forcing English had turned "आज की खबरें" into "today's story").
+  - Jarvis replies in the language you used; Hinglish is written in Latin script so the voice can read it.
+- **Token spend is measured.**
+  - Claude tokens and cost are logged per turn, and Jev cost per request ($0.042 per million tokens).
+  - The Command Center shows today's Claude turns and cost, Jev calls and cost, and how many requests were answered without Claude.
+- **Muse** (`Muse.swift`, menu → Ambient): pause about 8 s while writing long-form and a dot appears beside your text. Hover it for a knowledge graph of where your piece is heading, plus history, geopolitics, AI, startup, data and counterpoint angles.
+  - Jev decides whether it's worth a model call. Haiku draws the graph (~$0.002), and Jev drops irrelevant ideas.
+  - Anything not from a named source is marked "check".
+  - The draft goes to Claude, which the panel says. It's never used in chats or private text.
+  - `ClaudeVoice --muse-check <draft.txt>` renders `muse.png`.
+- **Audit fixes:**
+  - the Stage advances per sentence, not per chunk, and remembers where you drag it;
+  - "what can you do?" builds a tour on the Stage;
+  - the menu is grouped into Voice, Ambient, Meetings, Autonomy & checks, Lock screen and Setup.
+
 ## Autonomy and the rest of the roadmap (2026-11-21)
 
 - **Act without asking.** Voice turns run Claude Code with `--permission-mode auto`. A safety classifier approves routine actions (compound shell commands, reading the knowledge base, connector reads) and blocks risky ones; the project's deny list still applies.
