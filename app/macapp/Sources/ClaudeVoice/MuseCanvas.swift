@@ -59,34 +59,26 @@ struct MuseView: View {
     var onBranch: (MuseNode) -> Void = { _ in }
     var onInsert: (String) -> Void = { _ in }
     var onCopy: (String) -> Void = { _ in }
-    @State private var pulse = false
+    var onMore: () -> Void = {}
+    var onHide: (() -> Void)? = nil
+    var onNews: (MuseNews, String) -> Void = { _, _ in }
 
+    /// Three surfaces: the mark at your caret, the bloom of rays (click the mark), and the full canvas
+    /// ("expand" in the bloom). `onCollapse` from the canvas goes back to the rays.
     var body: some View {
         ZStack(alignment: .topLeading) {
-            if model.expanded { canvas.transition(.opacity.combined(with: .scale(scale: 0.2, anchor: .topLeading))) }
-            else { dot }
-        }
-        .onHover { h in model.pointer(h) }
-    }
-
-    // The dot: pulses while thinking; when ideas are ready, a ring of small domain-coloured sparks.
-    private var dot: some View {
-        ZStack {
-            Circle().fill(MuseStyle.ion.opacity(0.16)).frame(width: 28, height: 28).scaleEffect(pulse ? 1.25 : 0.88)
-            if model.state == .ready {
-                ForEach(Array(Set(model.nodes.map(\.lens)).sorted().enumerated()), id: \.element) { i, d in
-                    let n = max(1, Set(model.nodes.map(\.lens)).count)
-                    let a = Double(i) / Double(n) * 2 * .pi - .pi / 2
-                    Circle().fill(MuseStyle.color(d)).frame(width: 4, height: 4)
-                        .offset(x: CGFloat(cos(a)) * 13, y: CGFloat(sin(a)) * 13)
-                }
+            switch model.surface {
+            case .canvas:
+                canvas.onHover { model.pointer("canvas", $0) }
+                    .transition(.opacity.combined(with: .scale(scale: 0.15, anchor: model.canvasGrowAnchor)))
+            case .bloom:
+                MuseBloomView(model: model, onCollapse: { model.onCollapse() }, onExpand: onExpand, onHide: onHide ?? onClose,
+                              onMore: onMore, onDeeper: onDeeper, onBranch: onBranch, onInsert: onInsert, onCopy: onCopy, onNews: onNews)
+                    .transition(.opacity)
+            case .mark:
+                MuseMarkView(model: model)
             }
-            Circle().fill(MuseStyle.ion).frame(width: 9, height: 9).shadow(color: MuseStyle.ion, radius: 6)
         }
-        .frame(width: 40, height: 40)
-        .onAppear { withAnimation(.easeInOut(duration: model.state == .thinking ? 0.7 : 1.6).repeatForever(autoreverses: true)) { pulse = true } }
-        .help(model.state == .ready ? "Ideas for what you're writing" : "Thinking about what you're writing…")
-        .onTapGesture { if model.state == .ready { onExpand() } }
     }
 
     private var tabs: [(key: String, name: String, symbol: String)] {
@@ -110,10 +102,10 @@ struct MuseView: View {
                 }
                 Spacer()
                 if model.state == .thinking || model.expanding != nil { ProgressView().controlSize(.small).tint(MuseStyle.ion) }
-                Button(action: onCollapse) { Image(systemName: "chevron.up.circle").font(.system(size: 13)).foregroundColor(.white.opacity(0.5)) }
-                    .buttonStyle(.plain).help("Back to the dot")
-                Button(action: onClose) { Image(systemName: "xmark.circle").font(.system(size: 13)).foregroundColor(.white.opacity(0.5)) }
-                    .buttonStyle(.plain).help("Close")
+                Button(action: onCollapse) { Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 12)).foregroundColor(.white.opacity(0.5)) }
+                    .buttonStyle(.plain).help("Back to the rays")
+                Button(action: onHide ?? onClose) { Image(systemName: "eye.slash").font(.system(size: 12)).foregroundColor(.white.opacity(0.5)) }
+                    .buttonStyle(.plain).help("Hide Muse (⌥⌘M or the menu brings it back)")
             }
             // Views
             HStack(spacing: 6) {

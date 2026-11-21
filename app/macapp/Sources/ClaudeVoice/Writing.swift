@@ -83,6 +83,7 @@ final class WritingAssist {
         }
         if panel?.isVisible == true { hidePill() }        // typing again: get out of the way
         Muse.shared.typingResumed()
+        followCaret()
         pauseWork?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.paused() }
         pauseWork = w
@@ -105,7 +106,7 @@ final class WritingAssist {
                 DispatchQueue.main.async { self.note("couldn't read the text field in \(bundle)") }; return
             }
             let title = ContextReader.windowTitles(pid: pid).first ?? ""
-            DispatchQueue.main.async { Muse.shared.paused(text: field.text, bundle: bundle, title: title, field: field.frame) }
+            DispatchQueue.main.async { Muse.shared.paused(text: field.text, bundle: bundle, title: title, field: field.frame, caret: field.caret) }
             guard Date().timeIntervalSince(self.lastPill) > 8 * 60 else { return }   // the pill stays rare
             let lines = Self.compose(text: field.text, windowTitle: title, appName: app.localizedName ?? "")
             DispatchQueue.main.async {
@@ -129,9 +130,82 @@ final class WritingAssist {
         jarvisLog("writing: pause skipped (\(why))")
     }
 
+    // MARK: The caret, for Muse's mark (position only: the text isn't read)
+
+    private var caretBusy = false, caretAgain = false
+    private static var titles: [pid_t: (String, Date)] = [:]
+
+    /// At most one caret read in flight, and one more after it with the latest position, so the mark keeps
+    /// up with fast typing without an Accessibility call per key.
+    private func followCaret() {
+        guard Muse.enabled, Muse.shared.wantsCaret else { return }
+        if caretBusy { caretAgain = true; return }
+        guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
+              bundle != Bundle.main.bundleIdentifier, !ContextReader.sensitive.contains(where: { bundle.hasPrefix($0) }) else { return }
+        caretBusy = true
+        let pid = app.processIdentifier, writing = self.writing
+        DispatchQueue.global(qos: .userInitiated).async {
+            var title = ""
+            if let (t, at) = Self.titles[pid], Date().timeIntervalSince(at) < 3 { title = t }
+            else { title = ContextReader.windowTitles(pid: pid).first ?? ""; Self.titles[pid] = (title, Date()) }
+            let geo = Muse.isLongForm(bundle: bundle, title: title) ? Self.caretGeometry(pid: pid) : nil
+            DispatchQueue.main.async {
+                if let geo { Muse.shared.caret(geo.caret, field: geo.field, bundle: bundle, app: app, writing: writing) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                    self.caretBusy = false
+                    if self.caretAgain { self.caretAgain = false; self.followCaret() }
+                }
+            }
+        }
+    }
+
+    /// The focused text element's frame and caret rect (nil for password fields).
+    static func caretGeometry(pid: pid_t) -> (caret: CGRect?, field: CGRect)? {
+        let axApp = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(axApp, 0.2)
+        guard let el: AXUIElement = ContextReader.copy(axApp, kAXFocusedUIElementAttribute) else { return nil }
+        let role: String = ContextReader.copy(el, kAXRoleAttribute) ?? ""
+        let subrole: String = ContextReader.copy(el, kAXSubroleAttribute) ?? ""
+        guard subrole != (kAXSecureTextFieldSubrole as String), role != "AXSecureTextField" else { return nil }
+        return (caretRect(el), frame(el))
+    }
+
+    static func frame(_ el: AXUIElement) -> CGRect {
+        guard let pv: AXValue = ContextReader.copy(el, kAXPositionAttribute),
+              let sv: AXValue = ContextReader.copy(el, kAXSizeAttribute) else { return .zero }
+        var p = CGPoint.zero, s = CGSize.zero
+        AXValueGetValue(pv, .cgPoint, &p); AXValueGetValue(sv, .cgSize, &s)
+        return CGRect(origin: p, size: s)
+    }
+
+    /// Where the insertion point is, on screen (AX coordinates): the bounds of the empty range at the end of
+    /// the selection, or else the character just before it.
+    static func caretRect(_ el: AXUIElement) -> CGRect? {
+        guard let rv: AXValue = ContextReader.copy(el, kAXSelectedTextRangeAttribute) else { return nil }
+        var sel = CFRange()
+        guard AXValueGetValue(rv, .cfRange, &sel) else { return nil }
+        func bounds(_ loc: Int, _ len: Int) -> CGRect? {
+            var r = CFRange(location: loc, length: len)
+            guard let arg = AXValueCreate(.cfRange, &r) else { return nil }
+            var out: CFTypeRef?
+            guard AXUIElementCopyParameterizedAttributeValue(el, kAXBoundsForRangeParameterizedAttribute as CFString, arg, &out) == .success,
+                  let v = out, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
+            var rect = CGRect.zero
+            guard AXValueGetValue(v as! AXValue, .cgRect, &rect), rect.height > 1, rect.height < 200, rect.origin != .zero else { return nil }
+            return rect
+        }
+        // TextEdit reports the empty range at the end of the text one line too high, so the character before
+        // the caret wins when the two agree on x; the empty range only when the caret is on a fresh line.
+        let end = sel.location + sel.length
+        let zero = bounds(end, 0), prev = end > 0 ? bounds(end - 1, 1) : nil
+        if let p = prev, zero.map({ abs($0.minX - p.maxX) < 4 }) ?? true { return CGRect(x: p.maxX, y: p.minY, width: 1, height: p.height) }
+        if let z = zero { return CGRect(x: z.minX, y: z.minY, width: 1, height: z.height) }
+        return nil
+    }
+
     // MARK: Focused field (role check + one read of its text)
 
-    struct Field { var text: String; var frame: CGRect }
+    struct Field { var text: String; var frame: CGRect; var caret: CGRect? = nil }
 
     private static var webEnabled = Set<pid_t>()
     private static let webLock = NSLock()
@@ -171,7 +245,7 @@ final class WritingAssist {
         // Long documents: the end is where you're writing.
         let t = text.count > 4000 ? String(text.suffix(4000)) : text
         guard t.count >= minChars else { return nil }
-        return Field(text: t, frame: frame)
+        return Field(text: t, frame: frame, caret: caretRect(el))
     }
 
     // MARK: What to say (local, rule-based, concrete only)

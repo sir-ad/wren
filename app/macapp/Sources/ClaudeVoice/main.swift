@@ -753,26 +753,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-render"), i + 1 < CommandLine.arguments.count,
            let json = try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8) {
-            // Renders every Muse view from a saved reply (design checks without a model call).
-            MainActor.assumeIsolated {
-                Muse.rendering = true
-                Muse.shared.load(json: json)
-                let m = Muse.shared.model
-                m.expanded = true
-                for tab in ["map", "flywheel", "timeline", "tension", "matrix"] where tab == "map" || m.structures.contains(where: { $0.type == tab }) {
-                    m.tab = tab; m.selected = nil
-                    UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }), size: MuseView.size,
-                                 to: "/tmp/wren-ui/muse-\(tab).png")
-                }
-                m.tab = "map"; m.selected = m.nodes.first(where: { $0.kind == "data" })?.id
-                UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }), size: MuseView.size,
-                             to: "/tmp/wren-ui/muse-map-selected.png")
-                m.expanded = false; m.state = .ready
-                UIRender.png(MuseView(model: m, onExpand: {}, onCollapse: {}, onClose: {}, onDeeper: { _ in }), size: CGSize(width: 40, height: 40),
-                             to: "/tmp/wren-ui/muse-dot.png")
-                m.teaser = true
-                UIRender.png(MuseTeaser(model: m), size: CGSize(width: 230, height: 96), to: "/tmp/wren-ui/muse-teaser.png")
-            }
+            // Renders every Muse surface (mark, bloom, canvas) from a saved reply (design checks without a model call).
+            MainActor.assumeIsolated { Muse.renderChecks(json: json, dir: "/tmp/wren-ui") }
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-check"), i + 1 < CommandLine.arguments.count,
@@ -2064,7 +2046,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         // "Give me ideas" / "kuch ideas do": Muse on whatever you're writing in the front app, now.
-        if Briefing.clean(text).range(of: #"^((give|show) me (some )?(ideas|angles|insights)|muse|any ideas|help me think( about this)?|ideas( please)?|kuch ideas (do|batao)|(isme|is pe) kuch ideas (do|batao))( for (this|my (draft|article|post|note)))?$"#, options: .regularExpression) != nil {
+        if Briefing.clean(text).range(of: #"^((give|show) me (some )?(ideas|angles|insights)|muse|(show|open|bring back) muse|any ideas|help me think( about this)?|ideas( please)?|kuch ideas (do|batao)|(isme|is pe) kuch ideas (do|batao))( for (this|my (draft|article|post|note)))?$"#, options: .regularExpression) != nil {
             let sem = DispatchSemaphore(value: 0); var ok = false
             DispatchQueue.main.async { Muse.shared.now { ok = $0; sem.signal() } }
             _ = sem.wait(timeout: .now() + 2)
@@ -2845,6 +2827,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !Muse.enabled { Muse.shared.hide() }
     }
 
+    @objc private func showMuse() { Muse.shared.reopen() }
+
     @objc private func toggleAutonomy() {
         autonomous.toggle()
         autonomyItem.state = autonomous ? .on : .off
@@ -2932,6 +2916,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(autonomyItem)
         museItem.state = Muse.enabled ? .on : .off
         menu.addItem(museItem)
+        menu.addItem(withTitle: "Show Muse (⌥⌘M)", action: #selector(showMuse), keyEquivalent: "")
         menu.addItem(withTitle: "Set Up Permissions…", action: #selector(openPermissions), keyEquivalent: "")
         menu.addItem(withTitle: Listener.hasVoiceprint ? "Retrain My Voice…" : "Train My Voice…", action: #selector(trainVoice), keyEquivalent: "")
         if Listener.hasVoiceprint { menu.addItem(withTitle: "Forget My Voice", action: #selector(forgetVoice), keyEquivalent: "") }
