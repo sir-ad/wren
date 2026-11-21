@@ -20,6 +20,10 @@ final class LiveCaptions {
 
     /// Partial text as it changes (main thread).
     var onText: ((String) -> Void)?
+    /// Extra words to bias recognition toward (the wake spotter adds "Jarvis").
+    var extraVocab: [String] = []
+    /// The wake spotter runs even when on-screen captions are turned off.
+    var ignoresSetting = false
     private(set) var ready = false
     private(set) var active = false
     private(set) var lastFinal = ""
@@ -34,7 +38,7 @@ final class LiveCaptions {
 
     /// Find the locale and make sure the on-device model is installed (downloads once, in the background).
     func prepare() {
-        guard Self.enabled, !ready, !preparing else { return }
+        guard Self.enabled || ignoresSetting, !ready, !preparing else { return }
         preparing = true
         if #available(macOS 26.0, *) {
             Task.detached { await self.setUp() }
@@ -75,13 +79,13 @@ final class LiveCaptions {
 
     /// A new utterance: start streaming.
     func begin() {
-        guard Self.enabled else { return }
+        guard Self.enabled || ignoresSetting else { return }
         guard ready, let locale else { prepare(); return }
         guard #available(macOS 26.0, *) else { return }
         cancel()
         let (stream, c) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(400))
         lock.lock(); cont = c; active = true; lastFinal = ""; startedAt = Date(); lock.unlock()
-        let vocab = Self.vocabulary()
+        let vocab = extraVocab + Self.vocabulary()
         Task.detached { [weak self] in
             guard let self else { return }
             let t = SpeechTranscriber(locale: locale, preset: .progressiveTranscription)

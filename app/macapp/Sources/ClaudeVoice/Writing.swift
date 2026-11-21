@@ -68,7 +68,19 @@ final class WritingAssist {
         let now = Date()
         stamps.append(now)
         stamps.removeAll { now.timeIntervalSince($0) > 20 }
-        if stamps.count >= 25 { writing = true }
+        if stamps.count >= 12, !writing {
+            writing = true
+            // A writing burst has started: get Muse's model ready (and the browser's text readable) now.
+            if let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
+               bundle != Bundle.main.bundleIdentifier, allowed() {
+                let pid = app.processIdentifier
+                DispatchQueue.global(qos: .utility).async {
+                    Self.enableWebAccessibility(pid: pid, bundle: bundle)
+                    let title = ContextReader.windowTitles(pid: pid).first ?? ""
+                    DispatchQueue.main.async { Muse.shared.writingStarted(bundle: bundle, title: title) }
+                }
+            }
+        }
         if panel?.isVisible == true { hidePill() }        // typing again: get out of the way
         Muse.shared.typingResumed()
         pauseWork?.cancel()
@@ -81,13 +93,17 @@ final class WritingAssist {
         let wasWriting = writing
         writing = false
         stamps.removeAll()
-        guard wasWriting, Self.enabled, allowed(), !IsSecureEventInputEnabled(),
-              let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
+        guard wasWriting, Self.enabled else { return }
+        guard allowed() else { return note("call, share or dictation") }
+        guard !IsSecureEventInputEnabled() else { return note("secure input (password field)") }
+        guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
               !ContextReader.sensitive.contains(where: { bundle.hasPrefix($0) }),
               bundle != Bundle.main.bundleIdentifier else { return }
         let pid = app.processIdentifier
         DispatchQueue.global(qos: .utility).async {
-            guard let field = Self.focusedField(pid: pid) else { return }
+            guard let field = Self.focusedField(pid: pid) else {
+                DispatchQueue.main.async { self.note("couldn't read the text field in \(bundle)") }; return
+            }
             let title = ContextReader.windowTitles(pid: pid).first ?? ""
             DispatchQueue.main.async { Muse.shared.paused(text: field.text, bundle: bundle, title: title, field: field.frame) }
             guard Date().timeIntervalSince(self.lastPill) > 8 * 60 else { return }   // the pill stays rare
@@ -106,11 +122,31 @@ final class WritingAssist {
         }
     }
 
+    private var lastNote: [String: Date] = [:]
+    private func note(_ why: String) {
+        guard Date().timeIntervalSince(lastNote[why] ?? .distantPast) > 60 else { return }
+        lastNote[why] = Date()
+        jarvisLog("writing: pause skipped (\(why))")
+    }
+
     // MARK: Focused field (role check + one read of its text)
 
     struct Field { var text: String; var frame: CGRect }
 
-    static func focusedField(pid: pid_t) -> Field? {
+    private static var webEnabled = Set<pid_t>()
+    private static let webLock = NSLock()
+    private static let webApps = ["com.google.Chrome", "com.brave.Browser", "com.microsoft.edgemac", "company.thebrowser.Browser",
+                                  "ai.perplexity.comet", "notion.id", "md.obsidian", "com.tinyspeck.slackmacgap"]
+    /// Chrome and Electron apps only build their accessibility tree for assistive apps that ask for it, so
+    /// a LinkedIn or Notion editor has no readable text until this is set (once per app launch).
+    static func enableWebAccessibility(pid: pid_t, bundle: String) {
+        guard webApps.contains(where: { bundle.hasPrefix($0) }) else { return }
+        webLock.lock(); let fresh = webEnabled.insert(pid).inserted; webLock.unlock()
+        guard fresh else { return }
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(pid), "AXManualAccessibility" as CFString, kCFBooleanTrue)
+    }
+
+    static func focusedField(pid: pid_t, minChars: Int = 40) -> Field? {
         let axApp = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(axApp, 0.25)
         guard let el: AXUIElement = ContextReader.copy(axApp, kAXFocusedUIElementAttribute) else { return nil }
@@ -124,10 +160,17 @@ final class WritingAssist {
             AXValueGetValue(pv, .cgPoint, &p); AXValueGetValue(sv, .cgSize, &s)
             frame = CGRect(origin: p, size: s)
         }
-        let isArea = role == "AXTextArea" || (role == "AXTextField" && (frame.height > 40 || frame.width > 360))
+        var isArea = role == "AXTextArea" || (role == "AXTextField" && (frame.height > 40 || frame.width > 360))
+        // Web editors (contenteditable: LinkedIn, Docs, Notion) often report a group or web area; an editable
+        // value that's big enough counts.
+        if !isArea, frame.height > 60, role != "AXSecureTextField" {
+            var settable: DarwinBoolean = false
+            if AXUIElementIsAttributeSettable(el, kAXValueAttribute as CFString, &settable) == .success, settable.boolValue { isArea = true }
+        }
         guard isArea, let text: String = ContextReader.copy(el, kAXValueAttribute) else { return nil }
-        let t = String(text.prefix(4000))
-        guard t.count >= 40 else { return nil }
+        // Long documents: the end is where you're writing.
+        let t = text.count > 4000 ? String(text.suffix(4000)) : text
+        guard t.count >= minChars else { return nil }
         return Field(text: t, frame: frame)
     }
 

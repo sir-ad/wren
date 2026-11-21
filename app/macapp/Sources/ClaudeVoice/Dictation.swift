@@ -181,6 +181,22 @@ enum DictationCleanup {
         return s
     }
 
+    /// Is there something here only a rewrite can fix? A spoken correction ("no wait", "sorry, I meant",
+    /// "actually make that"), a false start or stutter ("the the", "I- I"), a filler the local rules keep
+    /// ("you know", "basically", "like,"), or a long run-on without punctuation. Otherwise Whisper's text is
+    /// already clean and polishing only costs time (2–3 s on-device).
+    static func needsPolish(_ t: String) -> Bool {
+        let s = " " + t.lowercased() + " "
+        let corrections = #"\b(no wait|wait no|sorry,? i mean[t]?|i meant|actually,? (no|make (that|it))|let me rephrase|correction|or rather|rather than that|no no)\b"#
+        let fillers = #"\b(you know|basically|kind of like|sort of like|like,|so yeah|matlab|i guess,)\b"#
+        if s.range(of: corrections, options: .regularExpression) != nil { return true }
+        if s.range(of: fillers, options: .regularExpression) != nil { return true }
+        if s.range(of: #"\b(\w+)\s+\1\b"#, options: .regularExpression) != nil { return true }      // "the the"
+        let words = t.split(whereSeparator: \.isWhitespace).count
+        let stops = t.filter { ".!?".contains($0) }.count
+        return words >= 35 && stops == 0                                                               // a run-on
+    }
+
     /// Splits on sentence ends while keeping the punctuation with each sentence.
     private static func sentences(_ s: String) -> [String] {
         var out: [String] = [], cur = ""

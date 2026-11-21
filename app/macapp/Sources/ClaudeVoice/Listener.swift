@@ -140,6 +140,7 @@ final class Listener {
         phase = pos - Double(n)
         LiveCaptions.shared.feed(samples)      // no-op unless you're mid-sentence
         Self.tapSink?(samples)
+        spotQueue.async { self.spot(samples) }
         writeQueue.async {
             self.pending += samples
             while self.pending.count >= 1280 {
@@ -170,7 +171,80 @@ final class Listener {
         jarvisLog("listener: \(p ? "paused" : "resumed")")
         paused = p
         if p { stopMic(); speakingSent = false } else { startMic() }   // paused = the mic is really released
-        send(p ? "pause" : "resume")
+        send(p || deaf ? "pause" : "resume")
+    }
+
+    /// Dictation: the ears stop listening for "Hey Jarvis" but the mic stays open (dictation records the same
+    /// stream). Releasing and reopening the echo-cancelled mic cost ~1 s at each end and clipped first words.
+    private(set) var deaf = false
+    func setDeaf(_ d: Bool) {
+        guard d != deaf else { return }
+        deaf = d
+        if !paused { send(d ? "pause" : "resume") }
+    }
+
+    // MARK: Second wake path: Apple's on-device recogniser listening for the name
+    //
+    // The wake-word model scores the echo-cancelled mic poorly at a normal speaking volume (logs: ~0.0 when
+    // talking normally, 0.46–0.59 only when calling out). So whenever someone is speaking, the same frames also
+    // go to SpeechAnalyzer (on-device, nothing leaves the Mac); "Jarvis" in its text wakes Jarvis the same way.
+    static var spotEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: "wake.spotter") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "wake.spotter") }
+    }
+    private let spotQueue = DispatchQueue(label: "jarvis.listener.spot")
+    private lazy var spotter: LiveCaptions = {
+        let c = LiveCaptions()
+        c.ignoresSetting = true
+        c.extraVocab = ["Jarvis", "Hey Jarvis"]
+        c.onText = { [weak self] text in self?.spotted(text) }
+        return c
+    }()
+    private var spotActive = false, spotFired = false
+    private var spotStart = Date(), spotLoud = Date(), spotCooldown = Date.distantPast
+    private var preroll: [Int16] = []
+    private var jarvisTalking = false
+
+    private func spot(_ samples: [Int16]) {
+        guard Self.spotEnabled, !paused, !deaf, !jarvisTalking, Date() > spotCooldown else {
+            if spotActive { spotter.end(); spotActive = false }
+            preroll.removeAll(keepingCapacity: true)
+            return
+        }
+        if !spotter.ready { spotter.prepare(); return }
+        var acc: Float = 0
+        for v in samples { let f = Float(v) / 32768; acc += f * f }
+        let loud = (acc / Float(max(1, samples.count))).squareRoot() > 0.004
+        let now = Date()
+        if !spotActive {
+            preroll += samples
+            if preroll.count > 9600 { preroll.removeFirst(preroll.count - 9600) }     // 0.6 s before the sound
+            guard loud else { return }
+            spotter.begin()
+            spotter.feed(preroll)
+            preroll.removeAll(keepingCapacity: true)
+            spotActive = true; spotFired = false; spotStart = now; spotLoud = now
+            return
+        }
+        spotter.feed(samples)
+        if loud { spotLoud = now }
+        if now.timeIntervalSince(spotLoud) > 1.0 || now.timeIntervalSince(spotStart) > 8 {
+            spotter.end(); spotActive = false
+        }
+    }
+
+    private static let nameRx = try! NSRegularExpression(pattern: #"(?i)\b(jarvis|jarvish|jervis|jarwis|javis)\b"#)
+    /// Main thread: partial text from the spotter.
+    private func spotted(_ text: String) {
+        guard !spotFired, !paused, !deaf, !jarvisTalking,
+              Self.nameRx.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return }
+        spotFired = true
+        jarvisLog("listener: heard the name (speech recogniser): \"\(text.suffix(60))\"")
+        send("spot")
+        spotQueue.async {
+            self.spotCooldown = Date().addingTimeInterval(5)
+            if self.spotActive { self.spotter.end(); self.spotActive = false }
+        }
     }
 
     /// Open the follow-up window (speech counts without the wake word for ~8 s).
@@ -183,6 +257,7 @@ final class Listener {
     /// leaking back (echo-cancelled or headphones), or when a voiceprint can tell you apart.
     private var speakingSent = false
     func setSpeaking(_ on: Bool) {
+        spotQueue.async { self.jarvisTalking = on }
         let want = on && !paused && (AudioCore.shared.echoSafe || Self.hasVoiceprint)
         guard want != speakingSent else { return }
         speakingSent = want

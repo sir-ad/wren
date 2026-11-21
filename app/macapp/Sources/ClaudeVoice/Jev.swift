@@ -170,7 +170,7 @@ extension Jev {
         let a = ask(state: ["dictated": raw, "cleaned": polished],
                     questions: ["same": noul("Does `cleaned` say the same thing as `dictated`, only with fixed punctuation, casing, "
                                              + "filler words or obvious speech-to-text slips, and nothing added, dropped or reworded in meaning?")],
-                    timeout: 2.5, purpose: "dictation check")
+                    timeout: 1.2, purpose: "dictation check")
         return a?["same"]?.noul
     }
 }

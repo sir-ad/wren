@@ -321,6 +321,15 @@ final class Recorder {
         recorder = r
     }
 
+    var isStreaming: Bool { streaming }
+    var sampleCount: Int { lock.lock(); defer { lock.unlock() }; return samples.count }
+    func samples(from i: Int) -> [Int16] {
+        lock.lock(); defer { lock.unlock() }
+        return i < samples.count ? Array(samples[i...]) : []
+    }
+    /// The whole take from the last streaming stop().
+    private(set) var lastTake: [Int16] = []
+
     /// Current input level, normalized 0…1 (for the HUD).
     func meterLevel() -> CGFloat {
         if streaming {
@@ -344,6 +353,7 @@ final class Recorder {
             streaming = false
             Listener.tapSink = nil
             lock.lock(); let s = samples; samples = []; lock.unlock()
+            lastTake = s
             guard let u = url, s.count >= 8_000,
                   let f = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true),
                   let b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(s.count)) else { return nil }
@@ -366,6 +376,86 @@ final class Recorder {
         }
         return u
     }
+}
+
+// MARK: - Dictation transcribed while you speak
+
+/// Wispr-style speed: while the key is held, every finished phrase (a pause after 4 s or more of new speech,
+/// or a forced cut at the quietest moment once 12 s pile up) goes to Whisper in the background. When you let
+/// go, only the last phrase is left to transcribe, so the text lands in under a second however long you spoke.
+final class DictationStream {
+    private let source: (Int) -> [Int16]
+    private let live: () -> Bool
+    private let vocab: String
+    private let q = DispatchQueue(label: "jarvis.dictation.stream", qos: .userInitiated)
+    private var cut = 0                  // samples already sent (main thread)
+    private var texts: [String] = []     // q only
+    private var ok = true                // q only
+    private(set) var chunks = 0
+
+    init(rec: Recorder, vocab: String) {
+        self.source = { [weak rec] i in rec?.samples(from: i) ?? [] }
+        self.live = { [weak rec] in rec?.isStreaming ?? false }
+        self.vocab = vocab
+    }
+    init(source: @escaping (Int) -> [Int16], vocab: String) { self.source = source; self.live = { true }; self.vocab = vocab }
+
+    private static func rms(_ s: ArraySlice<Int16>) -> Float {
+        guard !s.isEmpty else { return 0 }
+        var acc: Float = 0
+        for v in s { let f = Float(v) / 32768; acc += f * f }
+        return (acc / Float(s.count)).squareRoot()
+    }
+
+    /// Main thread, a few times a second while recording.
+    func tick() {
+        guard live() else { return }
+        let audio = source(cut)
+        let n = audio.count
+        guard n >= 16000 * 4 else { return }
+        let win = 320   // 20 ms
+        var levels: [Float] = []
+        var i = 0
+        while i + win <= n { levels.append(Self.rms(audio[i..<(i + win)])); i += win }
+        guard levels.count > 20 else { return }
+        let speech = levels.sorted()[Int(Double(levels.count) * 0.9)]
+        if speech < 0.008 { cut += n - 10 * win; return }               // nothing said yet: skip the silence
+        let quietBar = max(0.003, speech * 0.12)
+        var at: Int?
+        if levels.suffix(20).allSatisfy({ $0 < quietBar }) {           // 0.4 s of quiet: a phrase just ended
+            at = n - 10 * win
+        } else if n >= 16000 * 12 {                                     // long run-on: cut at the quietest 20 ms of the last 3 s
+            let tail = levels.suffix(150)
+            if let m = tail.indices.min(by: { tail[$0] < tail[$1] }) { at = m * win + win / 2 }
+        }
+        guard let at, at > 16000 else { return }
+        let chunk = Array(audio[0..<at])
+        cut += at
+        chunks += 1
+        send(chunk)
+    }
+
+    private func send(_ chunk: [Int16]) {
+        q.async {
+            guard self.ok else { return }
+            // Whisper keeps context across phrases when it sees the end of the previous one.
+            let prev = self.texts.joined(separator: " ")
+            let prompt = (self.vocab.isEmpty ? "" : self.vocab + ". ") + String(prev.suffix(200))
+            if let t = WhisperServer.shared.transcribe(samples: chunk, prompt: prompt, english: true) {
+                if !t.isEmpty { self.texts.append(t) }
+            } else { self.ok = false }
+        }
+    }
+
+    /// Blocking (off the main thread): transcribe what's left and return the whole text; nil if anything failed.
+    func finish(take: [Int16], from sentUpTo: Int) -> String? {
+        if take.count > sentUpTo {
+            let tail = Array(take[sentUpTo...])
+            if tail.count >= 16000 / 4, Self.rms(tail[...]) > 0.0015 { send(tail) }
+        }
+        return q.sync { ok ? texts.joined(separator: " ") : nil }
+    }
+    var sent: Int { cut }
 }
 
 // MARK: - Push-to-talk monitor (configurable modifier key)
@@ -446,6 +536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Dictation (Fn) + context + screen-share guard
     private let fn = FnMonitor()
     private let dictRecorder = Recorder()
+    private var dictStream: DictationStream?
     private let shareGuard = ScreenShareGuard()
     private let meetings = MeetingMonitor()
     private let camera = CameraMonitor()
@@ -586,6 +677,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print(name + ": " + verdict + note)
                 launched?.terminate()
             }
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--spot-check"), i + 1 < CommandLine.arguments.count {
+            // Feeds WAVs (16 kHz mono) to the wake spotter's recogniser and prints what it heard.
+            let c = LiveCaptions(); c.ignoresSetting = true; c.extraVocab = ["Jarvis", "Hey Jarvis"]
+            c.prepare()
+            for _ in 0..<100 where !c.ready { Thread.sleep(forTimeInterval: 0.1) }
+            for path in CommandLine.arguments[(i + 1)...] {
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)), data.count > 44 else { continue }
+                let all: [Int16] = data.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+                var first: TimeInterval?
+                let t0 = Date()
+                c.onText = { t in if first == nil, t.range(of: #"(?i)\b(jarvis|jarvish|jervis|jarwis|javis)\b"#, options: .regularExpression) != nil { first = Date().timeIntervalSince(t0) } }
+                c.begin()
+                var k = 0
+                while k < all.count { c.feed(Array(all[k..<min(all.count, k + 1600)])); k += 1600; RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+                c.end()
+                RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+                print(path.split(separator: "/").last!, "→", c.finalText(wait: 2), first.map { String(format: "· name at %.1f s", $0) } ?? "· NO NAME")
+            }
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--dictation-check"), i + 1 < CommandLine.arguments.count,
+           let data = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[i + 1])), data.count > 44 {
+            // Replays a 16 kHz mono WAV in real time through the streamed dictation path, like holding the key.
+            let all: [Int16] = data.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
+            _ = WhisperServer.shared.ensureRunning(wait: 20)
+            let lock = NSLock(); var fed = 0
+            let stream = DictationStream(source: { from in lock.lock(); defer { lock.unlock() }; return from < fed ? Array(all[from..<fed]) : [] },
+                                         vocab: Vocabulary.whisperPrompt())
+            let t0 = Date()
+            while fed < all.count {
+                Thread.sleep(forTimeInterval: 0.25)
+                lock.lock(); fed = min(all.count, Int(Date().timeIntervalSince(t0) * 16000)); lock.unlock()
+                stream.tick()
+            }
+            let released = Date()
+            let text = stream.finish(take: all, from: stream.sent) ?? "(failed)"
+            print(String(format: "streamed: %.2f s audio, %d phrase(s) during, text in %d ms after release", Double(all.count) / 16000,
+                         stream.chunks, Int(Date().timeIntervalSince(released) * 1000)))
+            print("  " + text)
+            let t1 = Date()
+            let whole = WhisperServer.shared.transcribe(samples: all, prompt: Vocabulary.whisperPrompt(), english: true) ?? "(failed)"
+            print(String(format: "whole take at release: %d ms", Int(Date().timeIntervalSince(t1) * 1000)))
+            print("  " + whole)
+            print("needs polish:", DictationCleanup.needsPolish(DictationCleanup.local(text)))
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--muse-stream-check"), i + 1 < CommandLine.arguments.count,
+           let text = try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8) {
+            // The live path: Claude pre-started while "typing" (6 s), then the draft streamed into the graph.
+            let warm = WarmHaiku(system: Muse.systemPrompt)
+            warm.prewarm()
+            Thread.sleep(forTimeInterval: 6)
+            let t0 = Date(); var seen = Set<String>()
+            let r = warm.ask("Where I'm writing: LinkedIn\n\nMy draft so far:\n\"\"\"\n\(text)\n\"\"\"", timeout: 45) { partial in
+                for n in Muse.partial(partial).nodes where seen.insert(n.id).inserted {
+                    print(String(format: "  +%5d ms  [%@] %@", Int(Date().timeIntervalSince(t0) * 1000), n.lens, n.label))
+                }
+            }
+            print(String(format: "done in %d ms, cost $%.4f, parsed %d", Int(Date().timeIntervalSince(t0) * 1000), r?.cost ?? -1,
+                         r.flatMap { Muse.parse($0.text) }?.nodes.count ?? -1))
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-check"), i + 1 < CommandLine.arguments.count,
@@ -1189,6 +1342,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.focusHUD.toggle() }
         HotKeys.shared.register(keyCode: kVK_ANSI_H, modifiers: cmdKey | optionKey) { [weak self] in self?.toggleHide() }
         HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
+        // ⌥⌘M: Muse now, on whatever you're writing.
+        HotKeys.shared.register(keyCode: kVK_ANSI_M, modifiers: cmdKey | optionKey) { [weak self] in
+            Muse.shared.now { ok in if !ok { self?.hud.attention("Click into what you're writing, then press ⌥⌘M.") } }
+        }
         CommandCenter.shared.hud = hud.model
         Muse.shared.allowed = { [weak self] in
             guard let self else { return false }
@@ -1256,17 +1413,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if polishDictation, LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
         dictTarget = NSWorkspace.shared.frontmostApplication
         JarvisMic.inUse = true
-        listener.setPaused(true)
+        listener.setDeaf(true)          // keep the echo-cancelled mic open: no ~1 s restart, no clipped first word
         do { try dictRecorder.start() } catch {
             JarvisMic.inUse = false
+            listener.setDeaf(false)
             hud.dictation(.failed("Mic unavailable")); return
         }
+        dictStream = dictRecorder.isStreaming ? DictationStream(rec: dictRecorder, vocab: Vocabulary.whisperPrompt()) : nil
         dictStarted = Date()
         hud.dictation(.listening(app: dictTarget?.localizedName, locked: false))
         var wasLocked = false
+        var ticks = 0
         dictTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
             guard let self else { return }
             self.hud.setLevel(self.dictRecorder.meterLevel())
+            ticks += 1
+            if ticks % 8 == 0 { self.dictStream?.tick() }     // finished phrases go to Whisper while you talk
             if self.fn.isLocked != wasLocked {
                 wasLocked = self.fn.isLocked
                 self.hud.dictation(.listening(app: self.dictTarget?.localizedName, locked: wasLocked))
@@ -1278,6 +1440,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defer { updateListenerPause() }
         dictTimer?.invalidate(); dictTimer = nil
         JarvisMic.inUse = false
+        dictStream = nil
         if let wav = dictRecorder.stop() { try? FileManager.default.removeItem(at: wav) }
         hud.dictationCancelled()
     }
@@ -1285,6 +1448,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func dictStop() {
         defer { updateListenerPause() }
         dictTimer?.invalidate(); dictTimer = nil
+        let streamAtStop = dictStream
+        dictStream = nil
         JarvisMic.inUse = false
         guard let wav = dictRecorder.stop() else { hud.dictationCancelled(); return }
         if Date().timeIntervalSince(dictStarted ?? Date()) < 0.35 {
@@ -1292,16 +1457,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hud.dictation(.processing)
         let target = dictTarget
-        let polish = polishDictation
+        let stream = streamAtStop, take = dictRecorder.lastTake, sentUpTo = stream?.sent ?? 0
+        let released = Date()
         dictQueue.async { [self] in
-            guard let raw = transcribe(wav, blockOnFail: false), !raw.isEmpty else {
+            // Streamed: most phrases are already done; only the last one is left. Otherwise the whole take.
+            var raw: String?
+            if let stream, let t = stream.finish(take: take, from: sentUpTo) {
+                raw = t
+                try? FileManager.default.removeItem(at: wav)
+            } else {
+                raw = transcribeDictation(wav)
+            }
+            guard let raw, !raw.isEmpty else {
                 jarvisLog("dictation: nothing transcribed")
                 hud.dictation(.failed("Didn't catch that")); return
             }
-            jarvisLog("dictation: transcribed \(raw.count) chars")
+            jarvisLog("dictation: transcribed \(raw.count) chars in \(Int(Date().timeIntervalSince(released) * 1000)) ms after release (\(stream?.chunks ?? 0) phrase(s) done while speaking)")
             var text = DictationCleanup.local(raw)
             let unpolished = text
             var polished = false
+            // Polish only when there's something to fix that the local cleanup can't (a correction, a false
+            // start, a run-on). Whisper's own punctuation is already good; polishing everything cost 2–3 s.
+            let polish = polishDictation && DictationCleanup.needsPolish(text)
             if polish, !text.isEmpty, TypedBrain.isAvailable,
                let out = TypedBrain.polish(DictationCleanup.polishPrompt(text, app: target?.localizedName)),
                !out.isEmpty, out.count < text.count * 2 + 40 {
@@ -1726,6 +1903,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Pipeline
 
+    /// Dictation: English mode (fast); falls back to the general path.
+    private func transcribeDictation(_ wav: URL) -> String? {
+        if let t = WhisperServer.shared.transcribe(wav, prompt: Vocabulary.whisperPrompt(), english: true) {
+            try? FileManager.default.removeItem(at: wav)
+            return t.replacingOccurrences(of: #"\[(BLANK_AUDIO|blank_audio|Music|MUSIC)\]"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return transcribe(wav, blockOnFail: false)
+    }
+
     private func transcribe(_ wav: URL, blockOnFail: Bool = true) -> String? {
         defer { try? FileManager.default.removeItem(at: wav) }
         // Accurate path: the resident large-v3-turbo server. Fallback: whisper-cli + base.
@@ -1831,6 +2018,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let tour = #"{"title":"What I can do","subtitle":"Just say it. No wake word needed for a few minutes after I answer.","blocks":[{"type":"list","title":"Ask and act","beat":0,"items":[""What's next today?" · "Anything urgent?"",""Open Teams" · "Volume 30" · "Timer 10 minutes"",""Open the Taj Mahal Wikipedia page" · "YouTube pe lofi chalao"","Hindi and Hinglish work too"]},{"type":"list","title":"Show and keep","beat":1,"items":[""Explain how payroll works" builds it here, on the Stage",""Put that in Numbers" · "Make it a deck" · "Save it as a note"",""Open your room" (⌥⌘K): today, context, the Stage"]},{"type":"list","title":"While you work","beat":2,"items":["Talk over me any time: I stop for you, not for others","Pause while writing: a dot offers ideas (Muse)",""That's all, Jarvis" ends the conversation"]},{"type":"list","title":"Learn and repeat","beat":3,"items":["Do something twice and I'll offer a one-phrase shortcut",""Go ahead" approves a step I had to stop at",""Train my voice" in the menu: I'll know it's you"]}]}"#
             DispatchQueue.main.async { Stage.shared.present(json: tour, spoken: self.speakThisTurn) }
             deliver("Here's what I can do. Ask me things, have me do things, or show and keep them. And talk over me any time.", ok: true, kind: .brief)
+            return
+        }
+        // "Give me ideas" / "kuch ideas do": Muse on whatever you're writing in the front app, now.
+        if Briefing.clean(text).range(of: #"^((give|show) me (some )?(ideas|angles|insights)|muse|any ideas|help me think( about this)?|ideas( please)?|kuch ideas (do|batao)|(isme|is pe) kuch ideas (do|batao))( for (this|my (draft|article|post|note)))?$"#, options: .regularExpression) != nil {
+            let sem = DispatchSemaphore(value: 0); var ok = false
+            DispatchQueue.main.async { Muse.shared.now { ok = $0; sem.signal() } }
+            _ = sem.wait(timeout: .now() + 2)
+            jarvisLog("route: muse on request (\(ok ? "reading your draft" : "no draft found"))")
+            deliver(ok ? "Thinking about your draft. Ideas are coming in beside it." : "I can't see a draft. Click into what you're writing and ask again.",
+                    ok: true, kind: .brief)
             return
         }
         // "Open your room" / "command center".
@@ -2273,8 +2470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Hands-free ("Hey Jarvis", follow-ups, interrupting by name)
 
     private func updateListenerPause() {
-        let pause = !Listener.enabled || meeting.active || shareGuard.sharing || fn.active
+        let pause = !Listener.enabled || meeting.active || shareGuard.sharing
         listener.setPaused(pause)
+        listener.setDeaf(fn.active)     // dictation: same mic stream, no wake word
     }
 
     @objc private func toggleMeetily() {
@@ -2449,6 +2647,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         set { UserDefaults.standard.set(newValue, forKey: "autonomous") }
     }
 
+    /// "Hey Jarvis, open Notes" → "open Notes" (keeps your casing); "Hey Jarvis." → "".
+    static func stripWakePhrase(_ t: String) -> String {
+        t.replacingOccurrences(of: #"(?i)^\s*((hey|hi|hello|ok|okay|yo)[,!. ]+)?(jarvis|jarwiz|jarviz|jervis|javis|jarvees)[,!.? ]*"#,
+                               with: "", options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     private func handleUtterance(_ wav: URL, voice: Double, source: String, verdict: Listener.Verdict) {
         if voice >= 0 { VoiceStatus.shared.lastMatch = voice; VoiceStatus.shared.lastVerdict = verdict.rawValue; VoiceStatus.shared.lastHeardAt = Date() }
         jarvisLog(String(format: "hands-free: utterance (%@, %@, voice %.2f, jarvis %@)", source, verdict.rawValue, voice,
@@ -2508,9 +2712,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         runner.prepare()
         let lastQ = lastHeard, lastA = lastReply
         workQueue.async { [self] in
-            guard let text = transcribe(wav), !text.isEmpty else {
+            guard var text = transcribe(wav), !text.isEmpty else {
                 DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
                 return
+            }
+            // Woken by name (either detector): the capture may start with "Hey Jarvis". Drop it; if that's
+            // all you said, wait for the request instead of answering "Hey Jarvis".
+            if source == "wake" {
+                text = Self.stripWakePhrase(text)
+                if text.isEmpty {
+                    jarvisLog("hands-free: just the name; listening for the request")
+                    DispatchQueue.main.async { self.state = .recording; self.listener.follow() }
+                    return
+                }
             }
             if needsAddressCheck {
                 let app = DispatchQueue.main.sync { self.turnContext.app }
