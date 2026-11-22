@@ -644,6 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         didSet { DispatchQueue.main.async { self.render() } }
     }
     private var firstTurn = true
+    private var laneFuture: LaneFuture?   // Jev's lane guess for the turn in flight (workQueue only)
     private var runnerActive = false
     private var sentenceBuffer = ""
     private var spokenChars = 0
@@ -2036,11 +2037,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state = .transcribing
         runner.prepare()
+        Trace.begin("ptt")
         workQueue.async { [self] in
             guard let text = transcribe(wav), !text.isEmpty else {
                 if case .transcribing = state { state = .idle }
                 return
             }
+            Trace.mark("stt")
             DispatchQueue.main.async {
                 self.lastHeard = text
                 self.render()
@@ -2296,6 +2299,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
         }
+        // 2d'. Jev's guess at the lane starts now, in parallel with everything below; the Claude turn (if it
+        // comes to that) picks it up as an advisory hint. Never in a call, a share, the lock screen, or with text selected.
+        laneFuture = nil
+        if Jev.shadowEligible, !meeting.active, !screenLocked, !shareGuard.sharing, context.selection == nil {
+            laneFuture = LaneFuture(text, traceID: Trace.currentID)
+        }
         // 2e. The web, fast: one Jev fan-out → the Jev browser, with no Claude turn driving it.
         if !screenLocked, let plan = WebLane.decide(text) {
             hud.setActivity(NotchActivity(symbol: "globe", text: plan.show ? "Opening it" : "Looking it up"))
@@ -2380,6 +2389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func deliver(_ line: String, ok: Bool, kind: DeliverKind) {
         Spend.skippedClaude()   // answered without a Claude turn
+        Trace.mark("route"); Trace.setLane(kind == .action ? "action" : "instant")
         DispatchQueue.main.async {
             self.hud.model.answeredOnDevice = true
             self.hud.model.actionDone = kind == .action ? ok : nil
@@ -2403,6 +2413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Answers with the on-device model. Returns false if it escalated or failed before saying anything.
     private func runLocalTurn(_ text: String, context: WorkContext, note: String?) -> Bool {
         let started = Date()
+        Trace.mark("route"); Trace.setLane("local")
         hud.setActivity(NotchActivity(symbol: "cpu", text: "Thinking on-device"))
         DispatchQueue.main.async {
             self.runnerActive = true
@@ -2441,6 +2452,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func runClaudeTurn(_ text: String, context: WorkContext) {
+        Trace.mark("route"); Trace.setLane("claude"); Trace.claudeStarting()
         DispatchQueue.main.async {
             self.hud.model.answeredOnDevice = false; self.hud.model.actionDone = nil
             self.turnStarted = Date(); self.progressSpoken = 0; self.lastProgress = .distantPast
@@ -2463,13 +2475,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.speaker.resetTranscript()
         }
         let args = claudeTurnArgs
-        var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot()
+        // Jev's lane guess, started before the web lane and collected here (at most 0.7 s after it started).
+        var laneHintLine = ""
+        if let fut = laneFuture {
+            laneFuture = nil
+            if let r = fut.wait(until: 0.7) { laneHintLine = LaneHint.line(lane: r.lane, p: r.p) }
+            Trace.hint(used: !laneHintLine.isEmpty)
+        }
+        var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot() + laneHintLine
         if let cut = DispatchQueue.main.sync(execute: { () -> String? in let n = self.interruptNote; self.interruptNote = nil; return n }) {
             prefix += "\n[The user talked over you and cut you off while you were saying: \"\(cut)\". "
                 + "Don't repeat that. Respond to what they say now; if it's a correction, adjust.]\n"
         }
+        Trace.mark("prefix")
         let t0 = Date()
         let warmStart = runner.warmAge != nil
+        if !warmStart { Trace.setLane("claude-cold") }
         var firstText: TimeInterval?
         var tools: [String] = []
         let wasFirstTurn = firstTurn
@@ -2481,15 +2502,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             extraAllowed: DispatchQueue.main.sync { () -> [String] in let a = self.approvedTools; self.approvedTools = []; return a },
             onTool: { [weak self] name in
                 guard let self else { return }
+                Trace.tool(name.replacingOccurrences(of: "mcp__claude_ai_", with: "").replacingOccurrences(of: "mcp__", with: ""))
                 tools.append(name.replacingOccurrences(of: "mcp__claude_ai_", with: "").replacingOccurrences(of: "mcp__", with: ""))
                 let act = describeTool(name)
                 self.hud.setActivity(act)
                 DispatchQueue.main.async { self.narrateProgress(act.text) }
             }
         ) { delta in
-            if firstText == nil, !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstText = Date().timeIntervalSince(t0) }
+            if firstText == nil, !delta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { firstText = Date().timeIntervalSince(t0); Trace.mark("first_text") }
             DispatchQueue.main.async { self.ingest(delta) }
         }
+        Trace.mark("claude_done")
         jarvisLog(String(format: "claude turn: %@ start, first words %.1fs, done %.1fs, %d tool call(s)%@",
                          warmStart ? "warm" : "cold", firstText ?? -1, Date().timeIntervalSince(t0), tools.count,
                          tools.isEmpty ? "" : ": " + tools.joined(separator: ", ")))
@@ -2497,6 +2520,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             jarvisLog(String(format: "claude tokens: %d new in · %d cached · %d cache write · %d out · $%.4f",
                              u.input, u.cacheRead, u.cacheWrite, u.output, u.costUSD))
             Spend.add(claude: u.costUSD)
+            Trace.claudeEnded(input: u.input, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, output: u.output)
         }
         prewarmClaude()   // the next question skips CLI start-up
         if outcome.failed && !outcome.cancelled && LocalBrain.shared.isAvailable {
@@ -2555,6 +2579,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var claudeTurnArgs: [String] {
         var args = Config.claudeArgs
         if !args.contains("--model") { args += ["--model", voiceModel] }
+        // No subagents in a voice turn: one took 60 s to start speaking and cost ~$0.40 (2026-11-22 log).
+        // The "=" form on purpose: the flag takes a list and would swallow the next argument otherwise.
+        if !args.contains(where: { $0.hasPrefix("--disallowedTools") || $0.hasPrefix("--disallowed-tools") }) {
+            args.append("--disallowedTools=Agent")
+        }
         // Autonomy: Claude Code's auto mode approves routine actions itself (a safety classifier blocks
         // risky ones; the project's deny list still applies), so a voice turn never stalls on a prompt
         // nobody can see. Anything it still refuses can be approved by voice ("go ahead").
@@ -2634,6 +2663,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case .thinking, .speaking:
                 let spoke = self.spokenChars > 0 && self.speakThisTurn
                 self.state = .idle
+                Trace.finish()
                 Stage.shared.answerFinished()
                 // A spoken answer leaves the floor open for ~8 s: just keep talking.
                 if spoke, Listener.enabled, !self.listener.paused, !self.meeting.active, !self.shareGuard.sharing {
@@ -2834,6 +2864,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if voice >= 0 { VoiceStatus.shared.lastMatch = voice; VoiceStatus.shared.lastVerdict = verdict.rawValue; VoiceStatus.shared.lastHeardAt = Date() }
         jarvisLog(String(format: "hands-free: utterance (%@, %@, voice %.2f, jarvis %@)", source, verdict.rawValue, voice,
                          speaker.isActive ? "speaking" : runnerActive ? "working" : "idle"))
+        Trace.begin(source)
         // A talk-over counts only if it was accepted when it started (otherwise it's Jarvis hearing itself
         // or someone else, captured before the "drop" arrived).
         if source == "barge", !bargeAccepted {
@@ -2893,6 +2924,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
                 return
             }
+            Trace.mark("stt")
             // Woken by name (either detector): the capture may start with "Hey Jarvis". Drop it; if that's
             // all you said, wait for the request instead of answering "Hey Jarvis".
             if source == "wake" {
@@ -2918,6 +2950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 self.runner.prepare()
             }
+            if needsAddressCheck { Trace.mark("addressed") }
             DispatchQueue.main.async { self.lastHeard = text; self.render() }
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
@@ -3202,6 +3235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.model.speakSilently = true
         state = .thinking
         runner.prepare()
+        Trace.begin("typed")
         workQueue.async { [self] in
             let ctx = ContextReader.capture()
             hud.setContextApp(ctx.app)

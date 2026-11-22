@@ -96,6 +96,7 @@ final class Speaker: NSObject {
             currentText = readyText
             if !readyText.isEmpty {
                 spokenSoFar.append(readyText)
+                Trace.mark("answer_audio")   // first chunk of the ANSWER (not an acknowledgement clip) starts playing
                 // The Stage follows SENTENCES (Claude's beats), not chunks: an early first clause isn't a new beat.
                 onSentence?(sentenceIndex)
                 if let last = readyText.trimmingCharacters(in: .whitespaces).last, ".!?…".contains(last) { sentenceIndex += 1 }

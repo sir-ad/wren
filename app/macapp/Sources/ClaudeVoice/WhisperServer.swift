@@ -11,6 +11,7 @@ final class WhisperServer {
     private let port = 8792
     private var process: Process?
     private var idle: Timer?
+    private var stopping = false
     private let lock = NSLock()
 
     var model: String? {
@@ -38,12 +39,23 @@ final class WhisperServer {
 
     @discardableResult
     func ensureRunning(wait: TimeInterval) -> Bool {
+        // A server already answering on the port (another Jarvis instance, or one we lost track of) is used
+        // as it is. Spawning a second one fails on the busy port and, on a log of a dev day, looped: 116
+        // "loading" lines in a day, one every 10–30 s, with no speech involved.
+        let alreadyUp = process?.isRunning != true && healthy()
         lock.lock()
-        if process?.isRunning != true, let bin = binary, let model {
+        if !alreadyUp, process?.isRunning != true, let bin = binary, let model {
             let p = Process()
             p.executableURL = URL(fileURLWithPath: bin)
             p.arguments = ["-m", model, "--host", "127.0.0.1", "--port", String(port), "-l", "en", "-t", "4", "-sns"]
             p.standardOutput = FileHandle.nullDevice; p.standardError = FileHandle.nullDevice
+            p.terminationHandler = { [weak self] done in
+                // Say why it stopped, so a reload loop can be diagnosed from the log (it was silent).
+                guard self?.stopping != true else { return }
+                let how = done.terminationReason == .uncaughtSignal ? "signal \(done.terminationStatus)" : "exit \(done.terminationStatus)"
+                jarvisLog("whisper: server stopped on its own (\(how))")
+            }
+            stopping = false
             if (try? p.run()) != nil { process = p; jarvisLog("whisper: loading large-v3-turbo") }
         }
         lock.unlock()
@@ -65,6 +77,7 @@ final class WhisperServer {
 
     func stop() {
         lock.lock(); defer { lock.unlock() }
+        stopping = true
         process?.terminate(); process = nil
     }
 

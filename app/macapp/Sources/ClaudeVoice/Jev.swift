@@ -28,6 +28,11 @@ enum Jev {
         set { UserDefaults.standard.set(newValue, forKey: "jev.enabled") }
     }
 
+    /// Pinned on purpose: TypeSafe says outputs can change between releases, and every threshold in
+    /// this app was calibrated against this version. Move it only after re-running the calibration
+    /// cases. Override for a trial with: defaults write dev.bernardo.claudevoice jev.model jev-latest
+    static var model: String { UserDefaults.standard.string(forKey: "jev.model") ?? "jev-1.14.0" }
+
     private static let keyPath = NSString(string: "~/.config/typesafe/key").expandingTildeInPath
     private static let apiKey: String? = {
         guard let s = try? String(contentsOfFile: keyPath, encoding: .utf8) else { return nil }
@@ -38,9 +43,13 @@ enum Jev {
     static var isAvailable: Bool { enabled && apiKey != nil && !offline }
 
     /// After repeated failures, stay quiet for a while instead of adding latency to everything.
-    private static var failures = 0
-    private static var offlineUntil = Date.distantPast
-    private static var offline: Bool { Date() < offlineUntil }
+    /// Per purpose: a burst of failing Muse checks must not switch off voice-command routing (it used to).
+    /// A real outage still trips the global breaker, after 6 failures in a row across purposes.
+    private static var failures: [String: Int] = [:]
+    private static var pausedUntil: [String: Date] = [:]
+    private static var globalFailures = 0
+    private static var globalOfflineUntil = Date.distantPast
+    private static var offline: Bool { Date() < globalOfflineUntil }
     private static let lock = NSLock()
 
     // MARK: Question builders
@@ -59,15 +68,19 @@ enum Jev {
     /// Blocking (call off the main thread). `images`: reference → JPEG/PNG bytes; write the reference
     /// anywhere in `state` or a question and Jev sees the picture there. nil = unavailable or failed.
     static func ask(state: Any, questions: [String: [String: Any]], images: [String: Data] = [:],
-                    timeout: TimeInterval = 4, purpose: String) -> [String: Answer]? {
+                    timeout: TimeInterval = 4, purpose: String, sortedKeys: Bool = false) -> [String: Answer]? {
         guard isAvailable, let key = apiKey, !questions.isEmpty else { return nil }
-        var body: [String: Any] = ["model": "jev-latest", "state": state, "questions": questions]
+        lock.lock(); let paused = (pausedUntil[purpose] ?? .distantPast) > Date(); lock.unlock()
+        if paused { return nil }
+        var body: [String: Any] = ["model": model, "state": state, "questions": questions]
         if !images.isEmpty {
             body["assets"] = images.mapValues { d -> [String: Any] in
                 ["type": "image", "format": d.starts(with: [0x89, 0x50]) ? "png" : "jpg", "data_base64": d.base64EncodedString()]
             }
         }
-        guard let json = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+        // sortedKeys: a fixed option order (Jev leans toward the first option, and Swift dictionaries come out
+        // in a different order every launch). Off by default so the calibrated checks keep behaving as before.
+        guard let json = try? JSONSerialization.data(withJSONObject: body, options: sortedKeys ? [.sortedKeys] : []) else { return nil }
         var req = URLRequest(url: URL(string: "https://api.typesafe.ai/v1/systemone")!)
         req.httpMethod = "POST"
         req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
@@ -78,6 +91,45 @@ enum Jev {
         req.httpBody = json
         req.timeoutInterval = timeout
         let started = Date()
+        var (out, status) = attempt(req, timeout: timeout)
+        // One retry, only for a fast failure (connection reset, 5xx): the checks are pure judgments, so
+        // repeating one is safe. A full timeout is not retried: that would double the wait.
+        var retried = false
+        if out == nil, status == 0 || (500...599).contains(status) {
+            let spent = Date().timeIntervalSince(started)
+            if spent < timeout * 0.4 {
+                retried = true
+                Thread.sleep(forTimeInterval: 0.15)
+                var again = req
+                again.timeoutInterval = max(0.8, timeout - spent - 0.15)
+                (out, status) = attempt(again, timeout: again.timeoutInterval)
+            }
+        }
+        let ms = Int(Date().timeIntervalSince(started) * 1000)
+        var pausedNote: String?
+        lock.lock()
+        if out == nil {
+            let n = (failures[purpose] ?? 0) + 1
+            failures[purpose] = n
+            if n >= 3 {
+                // Short pauses: a 15 s network blip (13:47 on 2026-11-22) should not cost 10 minutes of Jev.
+                pausedUntil[purpose] = Date().addingTimeInterval(120); failures[purpose] = 0
+                pausedNote = "jev: pausing \(purpose) for 2 min after 3 failures in a row"
+            }
+            globalFailures += 1
+            if globalFailures >= 6 {
+                globalOfflineUntil = Date().addingTimeInterval(45); globalFailures = 0
+                pausedNote = "jev: pausing everything for 45 s after 6 failures in a row"
+            }
+        } else { failures[purpose] = 0; globalFailures = 0 }
+        lock.unlock()
+        jarvisLog("jev: \(purpose) · \(questions.count) q · \(ms) ms\(retried ? " · retried" : "")\(out == nil ? " · failed (\(status))" : "")")
+        if let pausedNote { jarvisLog(pausedNote) }
+        return out
+    }
+
+    /// One HTTP round trip. Returns the parsed answers (nil on any failure) and the status (0 = no response).
+    private static func attempt(_ req: URLRequest, timeout: TimeInterval) -> ([String: Answer]?, Int) {
         let sem = DispatchSemaphore(value: 0)
         var out: [String: Answer]?
         var status = 0
@@ -92,15 +144,7 @@ enum Jev {
             sem.signal()
         }.resume()
         _ = sem.wait(timeout: .now() + timeout + 0.5)
-        let ms = Int(Date().timeIntervalSince(started) * 1000)
-        lock.lock()
-        if out == nil {
-            failures += 1
-            if failures >= 3 { offlineUntil = Date().addingTimeInterval(600); failures = 0 }
-        } else { failures = 0 }
-        lock.unlock()
-        jarvisLog("jev: \(purpose) · \(questions.count) q · \(ms) ms\(out == nil ? " · failed (\(status))" : "")")
-        return out
+        return (out, status)
     }
 
     private static func parse(_ a: [String: Any]) -> Answer {
@@ -172,5 +216,48 @@ extension Jev {
                                              + "filler words or obvious speech-to-text slips, and nothing added, dropped or reworded in meaning?")],
                     timeout: 1.2, purpose: "dictation check")
         return a?["same"]?.noul
+    }
+}
+
+// MARK: - Lane shadow (measures a future router; changes nothing)
+
+extension Jev {
+    /// Shadow mode: for each turn that goes to Claude, Jev also guesses which lane the request belongs to, and
+    /// the guess is written next to the turn's `trace:` line. Nothing acts on it. The aim is real accuracy data
+    /// (speech-recognition errors included) before any lane router is built. See eval/router/ for the offline
+    /// version (97.7% on 133 made-up phrases, which flatters it).
+    ///
+    /// Privacy: this sends the words of the question to TypeSafe, which questions to Claude never did before.
+    /// Never sent: anything while a meeting is on, the screen is shared or locked, or text is selected; and only
+    /// the spoken words, never context or page text. Off switch: `defaults write dev.bernardo.claudevoice
+    /// jev.shadowLanes -bool false` (also off when "Use Jev checks" is off).
+    static var shadowEligible: Bool {
+        isAvailable && (UserDefaults.standard.object(forKey: "jev.shadowLanes") as? Bool ?? true)
+    }
+
+    private static let lanes: [String: String] = [
+        "mac": "Control the Mac itself right now: open or quit an app, volume, music playback, dark mode, lock the screen, screenshot, Wi-Fi, a window, a timer, a reminder or a note",
+        "agenda": "Ask about today's schedule or what is next or what is waiting: today's meetings, free time today, drafts waiting",
+        "calendar_mail": "Look something up in Outlook, mail, Teams chats, people or SharePoint: other days' calendar, emails, messages, availability, files",
+        "jira": "Look something up in Jira or Confluence: tickets, sprints, epics, specs, pages",
+        "kb": "Ask how the Acme product itself works: features, settings, workflows, modules, capabilities, known gaps",
+        "web": "Needs current information from the public internet: news, prices, versions, weather, competitors, a website",
+        "meetings": "Ask about a recorded meeting or call: what was decided, said, promised, action items, key points",
+        "screen": "Ask about what is on the screen right now, or to click, scroll, type or point at something in an app",
+        "chat": "Small talk, thanks, a reaction or an acknowledgement with no request",
+        "quick": "A quick calculation, or the current time, date or day",
+        "deep": "Needs real thinking or writing: analysis, strategy, comparison, a draft, advice, planning, critique",
+    ]
+
+    /// Blocking (call off the main thread). The lane, its probability and the time taken, or nil.
+    static func shadowLane(_ heard: String) -> (lane: String, p: Double, ms: Int)? {
+        let text = String(heard.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
+        guard !text.isEmpty else { return nil }
+        let t0 = Date()
+        let q = choice("A user said `utterance` to a voice assistant on their Mac. Which kind of request is it?", lanes)
+        guard let a = ask(state: ["utterance": text], questions: ["lane": q], timeout: 2.5,
+                          purpose: "lane shadow", sortedKeys: true),
+              let c = a["lane"]?.choice else { return nil }
+        return (c, a["lane"]?.probabilities[c] ?? 0, Int(Date().timeIntervalSince(t0) * 1000))
     }
 }
