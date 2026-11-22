@@ -179,25 +179,20 @@ enum DictationCleanup {
         return toks.joined(separator: " ")
     }
 
-    static func local(_ raw: String) -> String {
+    static func local(_ raw: String) -> String { understand(raw).text }
+
+    /// Cleans the transcript and acts on what was said to the editor rather than to the page: erase commands,
+    /// self-corrections, spelled-out names, spoken marks (see SpokenEdits). `edits` says what it understood.
+    static func understand(_ raw: String, vocab: [String]? = nil, fixes: [String: String]? = nil) -> (text: String, edits: SpokenEdits.Result) {
         var s = raw
         // whisper artifacts like [BLANK_AUDIO], (music), [inaudible]
         s = s.replacingOccurrences(of: #"\[[^\]]*\]|\((?:music|applause|laughs?|silence|inaudible)[^)]*\)"#,
                                    with: "", options: [.regularExpression, .caseInsensitive])
         // fillers
         s = s.replacingOccurrences(of: #"(?i)\b(?:um+|uh+|erm+|uhm+|hmm+)\b[,.]?\s*"#, with: "", options: .regularExpression)
-        // "scratch that" drops the sentence before it (and itself)
-        if s.range(of: #"(?i)\bscratch that\b"#, options: .regularExpression) != nil {
-            var kept: [String] = []
-            for sentence in sentences(s) {
-                if sentence.range(of: #"(?i)\bscratch that\b"#, options: .regularExpression) != nil {
-                    if !kept.isEmpty { kept.removeLast() }
-                } else {
-                    kept.append(sentence)
-                }
-            }
-            s = kept.joined(separator: " ")
-        }
+        let edits = SpokenEdits.apply(s, fixes: fixes ?? DictationFixes.load(),
+                                      vocab: vocab ?? Vocabulary.whisperPrompt().components(separatedBy: ", "))
+        s = edits.text
         // spoken line breaks (keep the full stop before them, drop a stray comma)
         s = s.replacingOccurrences(of: #"(?i),?\s*\bnew paragraph\b[,.]?\s*"#, with: "\n\n", options: .regularExpression)
         s = s.replacingOccurrences(of: #"(?i),?\s*\bnew line\b[,.]?\s*"#, with: "\n", options: .regularExpression)
@@ -211,7 +206,7 @@ enum DictationCleanup {
             guard let f = line.first else { return String(line) }
             return f.uppercased() + line.dropFirst()
         }.joined(separator: "\n")
-        return s
+        return (s, edits)
     }
 
     /// Is there something here only a rewrite can fix? A spoken correction ("no wait", "sorry, I meant",
@@ -220,7 +215,7 @@ enum DictationCleanup {
     /// already clean and polishing only costs time (2–3 s on-device).
     static func needsPolish(_ t: String) -> Bool {
         let s = " " + t.lowercased() + " "
-        let corrections = #"\b(no wait|wait no|sorry,? i mean[t]?|i meant|actually,? (no|make (that|it))|let me rephrase|correction|or rather|rather than that|no no)\b"#
+        let corrections = #"\b(no wait|wait no|sorry,? i mean[t]?|i meant|actually,? (no|make (that|it))|let me rephrase|correction|or rather|rather than that|no no)\b|, sorry,"#
         let fillers = #"\b(you know|basically|kind of like|sort of like|like,|so yeah|matlab|i guess,)\b"#
         if s.range(of: corrections, options: .regularExpression) != nil { return true }
         if s.range(of: fillers, options: .regularExpression) != nil { return true }
@@ -244,12 +239,14 @@ enum DictationCleanup {
         return out
     }
 
-    static func polishPrompt(_ text: String, app: String?) -> String {
+    static func polishPrompt(_ text: String, app: String?, names: String = "") -> String {
         """
         You clean up dictated text so it reads as if the speaker typed it carefully\(app.map { " into \($0)" } ?? "").
         - Fix grammar, punctuation, capitalisation and obvious speech-recognition slips (wrong homophones, split words).
         - Remove filler words, false starts and repetitions.
-        - If a sentence doesn't flow, you may reorder or reword a few words, but never change the meaning, \
+        - People correct themselves while talking ("no wait", "I mean", "sorry", "actually, make that", "not X, Y"): \
+        keep only the final version and drop what they took back. Letters said one by one are the spelling of the word before them.
+        \(names.isEmpty ? "" : "- These names and terms are spelled exactly like this; if a word sounds like one, use it: \(names).\n")        - If a sentence doesn't flow, you may reorder or reword a few words, but never change the meaning, \
         intent, facts, names, numbers or tone, and never add anything.
         - Keep the speaker's language and line breaks. Don't answer questions in the text; just clean them up.
         Output ONLY the cleaned text.
@@ -322,6 +319,14 @@ enum TextInserter {
             }
         }
         check()
+    }
+
+    /// "press enter" / "press tab" said at the end of a dictation.
+    static func press(_ k: SpokenEdits.Key) {
+        let code = CGKeyCode(k == .enter ? kVK_Return : kVK_Tab)
+        let src = CGEventSource(stateID: .combinedSessionState)
+        CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true)?.post(tap: .cghidEventTap)
+        CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false)?.post(tap: .cghidEventTap)
     }
 
     static func insert(_ text: String) {

@@ -485,10 +485,11 @@ final class DictationStream {
         if take.count > sentUpTo {
             let tail = Array(take[sentUpTo...])
             // Only if there's speech in it: a near-silent tail came back as "Thank you." or "I'm sorry."
-            // Speech = at least 0.16 s clearly above the room (a quarter of your speaking level).
-            let bar = max(0.006, speechLevel * 0.25)
+            // Speech = at least 0.12 s clearly above the room (0.15 of your loudest speaking level: a last word
+            // like "thanks" trails off, and a quarter of the peak cut it).
+            let bar = max(0.006, speechLevel * 0.15)
             let voiced = Self.levels(tail[...]).filter { $0 >= bar }.count
-            if tail.count >= 16000 / 4, voiced >= 8 {
+            if tail.count >= 16000 / 4, voiced >= 6 {
                 send(tail, n: chunks + 1, from: sentUpTo, why: "release", quietBar: max(0.003, bar * 0.5))
             } else if tail.count >= 16000 / 4 {
                 log(String(format: "dictation: last %.2f s not sent (no speech: %d loud frames, bar %.4f)", Double(tail.count) / 16000, voiced, bar))
@@ -764,7 +765,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let whole = WhisperServer.shared.transcribe(samples: all, prompt: Vocabulary.whisperPrompt(), english: true) ?? "(failed)"
             print(String(format: "whole take at release: %d ms", Int(Date().timeIntervalSince(t1) * 1000)))
             print("  " + whole)
-            print("needs polish:", DictationCleanup.needsPolish(DictationCleanup.local(text)))
+            let u = DictationCleanup.understand(text, fixes: [:])
+            print("understood: " + u.text.replacingOccurrences(of: "\n", with: "⏎") + (u.edits.keys.isEmpty ? "" : "  [keys: \(u.edits.keys.map(\.rawValue))]"))
+            for n in u.edits.notes { print("  · " + n) }
+            print("needs polish:", DictationCleanup.needsPolish(u.text))
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-stream-check"), i + 1 < CommandLine.arguments.count,
@@ -1080,6 +1084,82 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 print(String(format: "intent %.2fs  %-34@ → %@", Date().timeIntervalSince(t), u, ask ? (r?.args.joined(separator: " ") ?? "Claude") : "Claude (not asked)"))
             }
             exit(0)
+        }
+        if CommandLine.arguments.contains("--edits-check") {
+            let vocab = ["Acme", "Jarvis", "Alex", "Freya", "Ryan Scott"]
+            let cases: [(String, String)] = [
+                // erase
+                ("Send it to Ryan. Scratch that.", ""),
+                ("Send it to Ryan. Scratch that. Send it to Freya.", "Send it to Freya."),
+                ("I will call him tomorrow, scratch that.", ""),
+                ("The plan is ready. I will call him tomorrow, scratch that. Thanks.", "The plan is ready. Thanks."),
+                ("Scratch that, send it to Freya.", "Send it to Freya."),
+                ("First point. Second point. Delete that.", "First point."),
+                ("It is good. Never mind.", ""),
+                ("I will delete that file tomorrow.", "I will delete that file tomorrow."),
+                ("Never mind the cost, we ship Friday.", "Never mind the cost, we ship Friday."),
+                ("We ship on Friday. Delete the last word.", "We ship on."),
+                ("We ship on Friday. Delete the last two words.", "We ship."),
+                ("One thing. Another thing. Delete the last sentence.", "One thing."),
+                ("Blah blah. Start over. Hello Freya.", "Hello Freya."),
+                // self-corrections
+                ("Let's meet at 3, no wait, 4.", "Let's meet at 4."),
+                ("Let's meet at 3 pm, no wait, 4.", "Let's meet at 4 pm."),
+                ("Send it to Ryan, no wait, Freya.", "Send it to Freya."),
+                ("Send it to Ryan Scott, no wait, Freya.", "Send it to Freya."),
+                ("I want to go to the mall, no wait, to the park.", "I want to go to the park."),
+                ("I want to go to the mall, no wait, go to the park.", "I want to go to the park."),
+                ("Let's meet on Monday, no wait, let's meet on Tuesday morning.", "Let's meet on Tuesday morning."),
+                ("Send it to Ryan. No wait. Freya.", "Send it to Freya."),
+                ("Send it to Ryan. No, wait. Send it to Freya.", "Send it to Freya."),
+                ("Send it to Ryan, make that Freya.", "Send it to Freya."),
+                ("Can you make that bigger?", "Can you make that bigger?"),
+                ("The deadline is Monday. Actually, make that Tuesday.", "The deadline is Tuesday."),
+                ("The report is due, or rather, the draft is due Friday.", "The draft is due Friday."),
+                ("Meet at 3, no wait, 4, and bring the report.", "Meet at 4, and bring the report."),
+                ("I said no. I mean it.", "I said no. I mean it."),
+                ("There is nothing to fix. No wait.", "There is nothing to fix."),
+                // heard wrong
+                ("Send it to Aalex, spelled A-L-E-X.", "Send it to Alex."),
+                ("Send it to Aalex. That's spelled A-L-E-X.", "Send it to Alex."),
+                ("Ping Freja about it. I said Freya, not Freja.", "Ping Freya about it."),
+                ("Ping Freja about it. No, I said Freya.", "Ping Freya about it."),
+                ("Ping the rail team today. Change rail to Ryan.", "Ping the Ryan team today."),
+                ("It works as spelled out in the docs.", "It works as spelled out in the docs."),
+                ("Call the A P I from the new endpoint.", "Call the API from the new endpoint."),
+                // what Whisper really wrote (commas where there was a pause, one sentence for several thoughts)
+                ("I want to go to the mall, no wait, to the park, remind me to buy milk. Scratch that, buy bread.", "I want to go to the park. Buy bread."),
+                ("Send it to Ryan, Scratch that, Send it to Prio instead.", "Send it to Prio instead."),
+                ("Please ping out Lex about the release, that's spelled A-L-E-X.", "Please ping out Alex about the release."),
+                ("Is the build ready question mark ship it on Friday?", "Is the build ready? Ship it on Friday."),
+                ("Is the build ready question mark", "Is the build ready?"),
+                ("We shipped it on Friday. Scratch that sentence.", ""),
+                ("First point. Second point, with more detail. Delete that.", "First point."),
+                // marks
+                ("Is this ready question mark and then ship it", "Is this ready? And then ship it"),
+                ("Next steps bullet point ship it new bullet test it", "Next steps\n- Ship it\n- Test it"),
+                ("We use the all caps urgent label.", "We use the URGENT label."),
+                ("Thanks open bracket again close bracket for that.", "Thanks (again) for that."),
+            ]
+            var failed = 0
+            for (input, want) in cases {
+                let got = SpokenEdits.apply(input, vocab: vocab).text
+                let ok = got == want
+                if !ok { failed += 1 }
+                print("\(ok ? "PASS" : "FAIL")  \(input)\n      → \(got.replacingOccurrences(of: "\n", with: "⏎"))" + (ok ? "" : "\n      want \(want.replacingOccurrences(of: "\n", with: "⏎"))"))
+            }
+            let k = SpokenEdits.apply("Looks good. Press enter.", vocab: vocab)
+            print(k.keys == [.enter] && k.text == "Looks good." ? "PASS  press enter at the end" : "FAIL  press enter at the end: \(k.text) \(k.keys)")
+            let k3 = SpokenEdits.apply("Looks good, then press enter.", vocab: vocab)
+            print(k3.keys == [.enter] && k3.text == "Looks good." ? "PASS  \"then press enter\" at the end of a sentence" : "FAIL  then press enter: \(k3.text) \(k3.keys)")
+            let k2 = SpokenEdits.apply("Press enter to continue. Thanks.", vocab: vocab)
+            print(k2.keys.isEmpty ? "PASS  press enter in the middle stays text" : "FAIL  press enter in the middle")
+            let l = SpokenEdits.apply("Send it to Aalex, spelled A-L-E-X.", vocab: vocab).learned
+            print(l.first?.wrong == "Aalex" && l.first?.right == "Alex" ? "PASS  learned Aalex → Alex" : "FAIL  learned \(l)")
+            let m = SpokenEdits.apply("Let's meet Monday, no wait, Tuesday.", vocab: vocab).learned
+            print(m.isEmpty ? "PASS  a changed mind is not learned as a mishearing" : "FAIL  learned \(m)")
+            print(failed == 0 ? "all cases pass" : "\(failed) FAILED")
+            exit(failed == 0 ? 0 : 1)
         }
         if CommandLine.arguments.contains("--typed-check") {
             print("typed brain available:", TypedBrain.isAvailable, TypedBrain.unavailableReason ?? "")
@@ -1545,21 +1625,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 hud.dictation(.failed("Didn't catch that")); return
             }
             jarvisLog("dictation: transcribed \(raw.count) chars in \(Int(Date().timeIntervalSince(released) * 1000)) ms after release (\(stream?.chunks ?? 0) phrase(s) done while speaking)")
-            var text = DictationCleanup.local(raw)
+            let understood = DictationCleanup.understand(raw)
+            var text = understood.text
+            for n in understood.edits.notes { jarvisLog("dictation: understood: \(n)") }
+            DictationFixes.learn(understood.edits.learned)
+            if !understood.edits.learned.isEmpty {
+                jarvisLog("dictation: learned " + understood.edits.learned.map { "\($0.wrong) → \($0.right)" }.joined(separator: ", "))
+            }
+            let pressKeys = understood.edits.keys
+            let names = Vocabulary.whisperPrompt()
             let unpolished = text
             var polished = false
             // Polish only when there's something to fix that the local cleanup can't (a correction, a false
             // start, a run-on). Whisper's own punctuation is already good; polishing everything cost 2–3 s.
             let polish = polishDictation && DictationCleanup.needsPolish(text)
             if polish, !text.isEmpty, TypedBrain.isAvailable,
-               let out = TypedBrain.polish(DictationCleanup.polishPrompt(text, app: target?.localizedName)),
+               let out = TypedBrain.polish(DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names)),
                !out.isEmpty, out.count < text.count * 2 + 40 {
                 text = out; polished = true
                 jarvisLog("dictation: polished on-device (Apple model)")
             }
             if polish, !polished, !text.isEmpty, LocalBrain.shared.isAvailable, LocalBrain.shared.isWarm,
                let out = LocalBrain.shared.complete(system: "You clean up dictated text. Output only the cleaned text.",
-                                                    user: DictationCleanup.polishPrompt(text, app: target?.localizedName)),
+                                                    user: DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names)),
                !out.isEmpty, out.count < text.count * 2 + 40 {
                 text = out; polished = true
                 jarvisLog("dictation: polished on-device")
@@ -1567,7 +1655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if polish, !polished, let claudePath, !text.isEmpty {
                 let dir = NSString(string: "~/.jarvis/work").expandingTildeInPath
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                let r = runProcess(claudePath, ["-p", DictationCleanup.polishPrompt(text, app: target?.localizedName),
+                let r = runProcess(claudePath, ["-p", DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names),
                                                 "--model", "haiku", "--max-turns", "1", "--output-format", "text"],
                                    cwd: dir, timeout: 15)
                 let out = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1583,7 +1671,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let once = DictationCleanup.dropRepeats(text)
                 if once != text { jarvisLog("dictation: the polish repeated itself; dropped the repeat"); text = once }
             }
-            guard !text.isEmpty else { hud.dictation(.failed("Didn't catch that")); return }
+            if text.isEmpty, !pressKeys.isEmpty {        // only "press enter": no text to paste
+                DispatchQueue.main.async {
+                    target?.activate()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { pressKeys.forEach { TextInserter.press($0) } }
+                    self.hud.dictation(.done("Pressed \(pressKeys.map { $0 == .enter ? "Return" : "Tab" }.joined(separator: ", "))"))
+                }
+                return
+            }
+            guard !text.isEmpty else { hud.dictation(.failed(understood.edits.notes.isEmpty ? "Didn't catch that" : "Erased")); return }
             DispatchQueue.main.async {
                 if self.globeConflicts && !self.warnedGlobe {
                     self.warnedGlobe = true
@@ -1600,6 +1696,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     switch result {
                     case .typed:
                         self.hud.dictation(.done("\(words) word\(words == 1 ? "" : "s") typed"))
+                        if !pressKeys.isEmpty {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { pressKeys.forEach { TextInserter.press($0) } }
+                        }
                     case .copied:
                         self.hud.dictation(.done("Copied · press ⌘V"))
                     case .needsAccess:
