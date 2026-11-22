@@ -22,10 +22,12 @@ Never sends, deletes, buys or types secrets; those stay with the user.
 """
 import datetime
 import difflib
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.request
 
 HOME = os.path.expanduser("~")
 APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
@@ -249,10 +251,44 @@ def do_shortcut(name):
     return f"Ran {name}."
 
 
+# Facts Jarvis must never keep (CLAUDE.md: no passwords, salaries or personal employee data). Two layers:
+# an offline pattern check for the obvious, then one Jev yes/no question for the rest. Jev's failure never
+# blocks (it's an extra check, not the only one), and only the fact's words are sent, with nothing else.
+_SECRET = re.compile(
+    r"(?i)\b(password|passcode|passphrase|pin|otp|cvv|api[ -]?key|secret|token)\b\s*(is|was|:|=)|"
+    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b|\b(?:\d[ -]?){13,16}\b")
+
+
+def _jev_noul(state, instructions, timeout=3.0):
+    """P(yes) from one TypeSafe Jev request, or None (off, no key, offline, any error)."""
+    try:
+        r = subprocess.run(["/usr/bin/defaults", "read", "dev.bernardo.claudevoice", "jev.enabled"],
+                           capture_output=True, text=True, timeout=2)
+        if r.stdout.strip() in ("0", "false"):
+            return None
+        key = open(os.path.expanduser("~/.config/typesafe/key")).read().strip()
+        body = json.dumps({"model": os.environ.get("JARVIS_JEV_MODEL", "jev-1.14.0"), "state": state,
+                           "questions": {"q": {"type": "noul", "instructions": instructions}}}).encode()
+        req = urllib.request.Request("https://api.typesafe.ai/v1/systemone", data=body, method="POST",
+                                     headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return float(json.load(resp)["answers"]["q"]["noul"])
+    except Exception:
+        return None
+
+
 def do_remember(text):
     text = text.strip().rstrip(".")
     if not text:
         raise RuntimeError("What should I remember?")
+    if _SECRET.search(text):
+        raise RuntimeError("I won't keep passwords, codes or card and ID numbers.")
+    p = _jev_noul({"fact": text},
+                  "Does `fact` contain a password, secret or access code, a card or government ID number, "
+                  "a salary or pay figure, or private personal details (health, performance, pay, disciplinary "
+                  "or contact details) about a named employee or other individual?")
+    if p is not None and p >= 0.5:
+        raise RuntimeError("That looks like sensitive or personal data, so I won't keep it.")
     d = os.path.join(HOME, ".jarvis", "memory")
     os.makedirs(d, mode=0o700, exist_ok=True)
     path = os.path.join(d, "MEMORY.md")
