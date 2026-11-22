@@ -23,6 +23,10 @@ enum Trace {
     private static var turnID = 0
     private static var shadowNote = ""
     private static var hintNote = ""
+    private static var heardText = ""
+    private static var shadowLaneName: String?
+    private static var shadowProb: Double?
+    private static var hinted: Bool?
     private static var usage = ""
     private static var gap: Int?
     private static var lastClaudeEnd: Date?
@@ -31,7 +35,7 @@ enum Trace {
     static func begin(_ src: String) {
         finish()
         lock.lock(); defer { lock.unlock() }
-        t0 = Date(); source = src; lane = "?"; marks = []; tools = []; usage = ""; gap = nil; shadowNote = ""; hintNote = ""; turnID += 1
+        t0 = Date(); source = src; lane = "?"; marks = []; tools = []; usage = ""; gap = nil; shadowNote = ""; hintNote = ""; heardText = ""; shadowLaneName = nil; shadowProb = nil; hinted = nil; turnID += 1
     }
 
     /// First time a named stage is reached in this turn.
@@ -59,12 +63,20 @@ enum Trace {
         lock.lock(); defer { lock.unlock() }
         guard t0 != nil, id == turnID else { return }
         shadowNote = String(format: "shadow %@ %.2f (%d ms)", lane, p, ms)
+        shadowLaneName = lane; shadowProb = p
+    }
+
+    /// The words heard this turn, kept for the local Jev log only (cut to 200 characters there; never in jarvis.log).
+    static func heard(_ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        if t0 != nil { heardText = text }
     }
 
     /// Whether the lane hint reached Claude's prompt.
     static func hint(used: Bool) {
         lock.lock(); defer { lock.unlock() }
         hintNote = used ? "hinted" : "no hint"
+        hinted = used
     }
 
     /// The Claude call is about to start: how long since the last one ended.
@@ -96,8 +108,15 @@ enum Trace {
         if !hintNote.isEmpty { line += " · " + hintNote }
         if let gap { line += " · gap \(gap) s" }
         if !usage.isEmpty { line += " · " + usage }
+        var rec: [String: Any] = ["kind": "turn", "source": source, "path": lane, "tools": tools,
+                                  "heard": String(heardText.prefix(200)),
+                                  "marks": Dictionary(marks.map { ($0.name, $0.ms) }, uniquingKeysWith: { a, _ in a })]
+        if let l = shadowLaneName { rec["shadow_lane"] = l }
+        if let p = shadowProb { rec["shadow_p"] = p }
+        if let h = hinted { rec["hinted"] = h }
         t0 = nil
         lock.unlock()
         jarvisLog(line)
+        if !((rec["heard"] as? String) ?? "").isEmpty { JevLog.record(rec) }
     }
 }

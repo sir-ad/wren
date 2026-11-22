@@ -2134,6 +2134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// if the local model escalates or fails), otherwise Claude.
     private func runTurn(_ raw: String, context: WorkContext = WorkContext()) {
         var text = raw
+        if !screenLocked { Trace.heard(raw) }   // local Jev log only (JevLog.swift)
         // "That's all, Jarvis" / "thanks, that's it": close the floor (attention mode off until next time).
         if Briefing.clean(raw).range(of: #"^(ok(ay)?,? )?(that'?s (all|it)|that will be all|thanks?,? that'?s (all|it)|we'?re done|go to sleep|stop listening)( for now)?( jarvis)?$"#,
                                      options: .regularExpression) != nil {

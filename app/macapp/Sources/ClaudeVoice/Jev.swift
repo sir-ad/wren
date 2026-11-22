@@ -124,6 +124,12 @@ enum Jev {
         } else { failures[purpose] = 0; globalFailures = 0 }
         lock.unlock()
         jarvisLog("jev: \(purpose) · \(questions.count) q · \(ms) ms\(retried ? " · retried" : "")\(out == nil ? " · failed (\(status))" : "")")
+        // The local calibration record (no wording of the questions; inputs cut short; never leaves the Mac).
+        var rec: [String: Any] = ["kind": "ask", "purpose": purpose, "model": model, "ms": ms, "status": status,
+                                  "retried": retried, "state": JevLog.clip(state)]
+        if !images.isEmpty { rec["images"] = images.count }
+        if let out { rec["answers"] = JevLog.answers(out) }
+        JevLog.record(rec)
         if let pausedNote { jarvisLog(pausedNote) }
         return out
     }
