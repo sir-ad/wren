@@ -54,6 +54,31 @@ struct MuseSession: Identifiable {
     }
 }
 
+/// What a ray is for, which decides its colour and where it sits in the fan: things to fix in your draft,
+/// the strongest pushback, evidence, ideas to take it further, and the news.
+enum MuseGroup: Int, CaseIterable {
+    case draft, push, evidence, ideas, news
+
+    static func of(_ n: MuseNode) -> MuseGroup {
+        switch n.kind {
+        case "critic", "question": return .draft
+        case "counter": return .push
+        case "data": return .evidence
+        default: return n.known && !n.value.isEmpty ? .evidence : .ideas
+        }
+    }
+    var name: String { ["Your draft", "Push back", "Evidence", "Ideas", "News"][rawValue] }
+    var color: Color {
+        switch self {
+        case .draft: return MuseStyle.amber
+        case .push: return MuseStyle.red
+        case .evidence: return Color(red: 0.36, green: 0.88, blue: 0.78)
+        case .ideas: return Color(red: 0.70, green: 0.62, blue: 1.0)
+        case .news: return MuseStyle.newsGrey
+        }
+    }
+}
+
 /// One ray: an idea, a branch of an idea, or a headline.
 struct BloomItem: Identifiable {
     let id: String
@@ -61,7 +86,8 @@ struct BloomItem: Identifiable {
     var news: MuseNews?
     var compact = false              // a crowded bloom: smaller type so more rays fit
     var parent: String? { node?.parent }
-    var color: Color { node.map { MuseStyle.color($0.lens) } ?? MuseStyle.newsGrey }
+    var group: MuseGroup { node.map(MuseGroup.of) ?? .news }
+    var color: Color { group.color }
 
     var box: CGSize {
         if let n = news { return CGSize(width: compact ? 140 : 156, height: n.line.count > 30 ? (compact ? 48 : 52) : 40) }
@@ -83,7 +109,7 @@ extension MuseStyle {
 
 enum BloomLayout {
     static let size = CGSize(width: 600, height: 590)
-    static let headerSize = CGSize(width: 344, height: 52)
+    static let headerSize = CGSize(width: 344, height: 66)
     static let detailSize = CGSize(width: 344, height: 142)
 
     /// The header (thesis and controls) sits on the side the fan starts from, above the mark unless the mark
@@ -294,7 +320,11 @@ struct MuseBloomView: View {
     private var items: [BloomItem] {
         let nodes = model.shownNodes, news = Array(model.shownNews.prefix(3))
         let compact = nodes.count + news.count > 11
-        return nodes.map { BloomItem(id: $0.id, node: $0, compact: compact) } + news.map { BloomItem(id: "news:" + $0.url, news: $0, compact: compact) }
+        // Grouped by purpose so neighbouring rays belong together; branches follow their idea.
+        let top = nodes.filter { $0.parent == nil }.enumerated()
+            .sorted { (MuseGroup.of($0.element).rawValue, $0.offset) < (MuseGroup.of($1.element).rawValue, $1.offset) }.map(\.element)
+        let kids = nodes.filter { $0.parent != nil }
+        return (top + kids).map { BloomItem(id: $0.id, node: $0, compact: compact) } + news.map { BloomItem(id: "news:" + $0.url, news: $0, compact: compact) }
     }
 
     var body: some View {
@@ -375,6 +405,7 @@ struct MuseBloomView: View {
         r.append(CGRect(x: a.x - 20, y: a.y - 20, width: 40, height: 40))
         let d = BloomLayout.detail(size: size, anchor: a, left: model.fanLeft)
         if model.selected != nil { r.append(d) }
+        else if model.page == 0, model.status != nil { r.append(CGRect(x: d.minX, y: d.maxY - 76, width: d.width, height: 76)) }
         else if model.page == 0, !model.question.isEmpty, model.state == .ready { r.append(CGRect(x: d.minX, y: d.maxY - 100, width: d.width, height: 100)) }
         model.hitRects = r
     }
@@ -437,6 +468,7 @@ struct MuseBloomView: View {
     @ViewBuilder private func glyph(_ n: MuseNode, _ col: Color) -> some View {
         switch n.kind {
         case "counter": Image(systemName: "bolt.fill").font(.system(size: 8.5)).foregroundColor(MuseStyle.red)
+        case "critic": Image(systemName: "pencil").font(.system(size: 9, weight: .bold)).foregroundColor(MuseStyle.amber)
         case "question": Image(systemName: "questionmark.circle.fill").font(.system(size: 9)).foregroundColor(col)
         case "thread": Image(systemName: "point.topleft.down.to.point.bottomright.curvepath").font(.system(size: 8.5)).foregroundColor(col)
         default: if n.value.isEmpty { Circle().fill(col).frame(width: 6, height: 6) }
@@ -463,14 +495,37 @@ struct MuseBloomView: View {
                 icon("minus.circle", "Fold back to the mark", onCollapse)
                 icon("eye.slash", "Hide Muse (⌥⌘M or the menu brings it back)", onHide)
             }
-            Text(model.shownHeading.isEmpty ? "Reading your draft…" : model.shownHeading)
+            Text(model.shownHeading.isEmpty ? (model.state == .thinking ? "Reading your draft…" : "Muse") : model.shownHeading)
                 .font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.93)).lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
+            legend
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.8)))
         .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(MuseStyle.ion.opacity(0.3), lineWidth: 0.7))
         .onHover { model.pointer("header", $0) }
+    }
+
+    /// Which colour means what, with how many of each are showing.
+    private var legend: some View {
+        let counts = Dictionary(grouping: items.filter { $0.parent == nil }, by: \.group).mapValues(\.count)
+        return HStack(spacing: 9) {
+            ForEach(MuseGroup.allCases.filter { counts[$0] != nil }, id: \.rawValue) { g in
+                HStack(spacing: 3) {
+                    Circle().fill(g.color).frame(width: 6, height: 6)
+                    Text("\(g.name) \(counts[g] ?? 0)").font(.system(size: 9, weight: .semibold)).foregroundColor(.white.opacity(0.55))
+                }
+            }
+            Spacer(minLength: 0)
+            if model.keptCount > 0 {
+                Button(action: model.openKept) {
+                    HStack(spacing: 2) {
+                        Image(systemName: "bookmark.fill").font(.system(size: 8.5))
+                        Text("Kept \(model.keptCount)").font(.system(size: 9, weight: .semibold))
+                    }.foregroundColor(MuseStyle.ion.opacity(0.85))
+                }.buttonStyle(.plain).help("Open your kept ideas")
+            }
+        }
     }
 
     private func icon(_ symbol: String, _ help: String, disabled: Bool = false, _ run: @escaping () -> Void) -> some View {
@@ -492,13 +547,15 @@ struct MuseBloomView: View {
             .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(it.color.opacity(0.45), lineWidth: 0.8))
             .onHover { model.pointer("detail", $0) }
             .transition(.opacity)
+        } else if model.page == 0, let st = model.status {
+            statusCard(st)
         } else if model.page == 0, !model.question.isEmpty, model.state == .ready {
             VStack(alignment: .leading, spacing: 4) {
                 Text("A QUESTION TO PUSH IT FURTHER").font(.system(size: 8, weight: .bold)).tracking(1.2).foregroundColor(MuseStyle.ion.opacity(0.75))
                 Text("\u{201C}\(model.question)\u{201D}").font(.custom("New York", size: 13).italic()).foregroundColor(.white.opacity(0.85))
                     .lineLimit(3).fixedSize(horizontal: false, vertical: true)
                 HStack {
-                    Text("Click a ray for more · drag the mark to move it · drafts go to Claude Haiku")
+                    Text("Click a ray for more · drag the mark to move it · drafts go to Claude \(Muse.model.capitalized)")
                         .font(.system(size: 8.5)).foregroundColor(.white.opacity(0.35)).lineLimit(1)
                     Spacer()
                     action("Insert", "text.insert") { onInsert(model.question) }
@@ -510,29 +567,63 @@ struct MuseBloomView: View {
         }
     }
 
+    private func statusCard(_ st: MuseStatus) -> some View {
+        HStack(alignment: .center, spacing: 9) {
+            if st.busy { ProgressView().controlSize(.small).tint(MuseStyle.ion) }
+            else {
+                Image(systemName: st.warn ? "exclamationmark.circle.fill" : "info.circle.fill")
+                    .font(.system(size: 15)).foregroundColor(st.warn ? MuseStyle.amber : MuseStyle.ion)
+            }
+            Text(st.text).font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            if let a = st.action {
+                Button(action: model.statusAction) {
+                    Text(a).font(.system(size: 11, weight: .semibold)).foregroundColor(.black)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(Capsule().fill(st.warn ? MuseStyle.amber : MuseStyle.ion))
+                }.buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.black.opacity(0.9)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke((st.warn ? MuseStyle.amber : MuseStyle.ion).opacity(0.4), lineWidth: 0.8))
+        .onHover { model.pointer("detail", $0) }
+    }
+
     private func nodeDetail(_ n: MuseNode) -> some View {
-        let col = MuseStyle.color(n.lens)
+        let col = MuseGroup.of(n).color
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 if !n.value.isEmpty { Text(n.value).font(.system(size: 14, weight: .heavy, design: .rounded)).foregroundColor(col) }
                 Text(n.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white).lineLimit(1)
                 Spacer(minLength: 0)
-                Text("\(MuseStyle.name(n.lens)) · \(MuseStyle.horizons.first { $0.key == n.horizon }?.name ?? "")\(n.kind == "counter" ? " · COUNTER" : n.kind == "thread" ? " · YOUR THREAD" : "")")
+                Text(MuseGroup.of(n).name.uppercased() + (n.kind == "thread" ? " · YOUR THREAD" : n.kind == "question" ? " · QUESTION" : ""))
                     .font(.system(size: 7.5, weight: .bold)).tracking(0.7).foregroundColor(col.opacity(0.8)).lineLimit(1)
             }
             Text(n.insight).font(.system(size: 12)).foregroundColor(.white.opacity(0.9)).lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            if !n.why.isEmpty { Text(n.why).font(.system(size: 10.5).italic()).foregroundColor(.white.opacity(0.5)).lineLimit(1) }
-            Text(n.known ? n.source : "General knowledge · check before you cite")
-                .font(.system(size: 9.5)).foregroundColor(n.known ? .white.opacity(0.45) : MuseStyle.amber.opacity(0.85)).lineLimit(1)
+            if !n.line.isEmpty {
+                Text("\u{201C}\(n.line)\u{201D}").font(.custom("New York", size: 11.5).italic()).foregroundColor(.white.opacity(0.72))
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+            } else if !n.why.isEmpty { Text(n.why).font(.system(size: 10.5).italic()).foregroundColor(.white.opacity(0.5)).lineLimit(1) }
+            if n.kind != "critic" {
+                Text(n.known ? n.source : "General knowledge · check before you cite")
+                    .font(.system(size: 9.5)).foregroundColor(n.known ? .white.opacity(0.45) : MuseStyle.amber.opacity(0.85)).lineLimit(1)
+            }
             HStack(spacing: 11) {
                 Spacer(minLength: 0)
-                if model.page == 0 {
+                if model.page == 0, n.kind != "critic" {
                     action("Branch out", "point.3.connected.trianglepath.dotted",
                            disabled: model.expanding != nil || model.nodes.contains { $0.parent == n.id } || n.parent != nil) { onBranch(n) }
                 }
-                action("Insert", "text.insert") { onInsert(n.value.isEmpty ? n.insight : "\(n.insight) (\(n.known ? n.source : n.value))") }
-                action("Copy", "doc.on.doc") { onCopy("\(n.label): \(n.insight)") }
-                action("Sources", "magnifyingglass") { onDeeper(n) }
+                if model.page == 0 {
+                    let kept = model.kept.contains(n.label)
+                    action(kept ? "Kept" : "Keep", kept ? "bookmark.fill" : "bookmark", disabled: kept) { model.keep(n) }
+                }
+                action("Insert", "text.insert") { onInsert(n.insertable) }
+                action("Copy", "doc.on.doc") { onCopy(n.line.isEmpty ? "\(n.label): \(n.insight)" : n.line) }
+                if n.kind != "critic" { action("Sources", "magnifyingglass") { onDeeper(n) } }
             }
         }
     }

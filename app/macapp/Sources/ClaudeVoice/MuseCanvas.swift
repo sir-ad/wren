@@ -189,7 +189,7 @@ struct MuseView: View {
                         .font(.system(size: 10)).foregroundColor(n.known ? .white.opacity(0.45) : MuseStyle.amber.opacity(0.8)).lineLimit(1)
                     Spacer()
                     action("Branch out", "point.3.connected.trianglepath.dotted", disabled: model.expanding != nil || model.nodes.contains { $0.parent == n.id }) { onBranch(n) }
-                    action("Insert", "text.insert") { onInsert(n.value.isEmpty ? n.insight : "\(n.insight) (\(n.known ? n.source : n.value))") }
+                    action("Insert", "text.insert") { onInsert(n.insertable) }
                     action("Copy", "doc.on.doc") { onCopy("\(n.label): \(n.insight)") }
                     action("Sources", "magnifyingglass") { onDeeper(n) }
                 }
@@ -470,6 +470,8 @@ struct MuseNodeLabel: View {
             switch node.kind {
             case "counter":
                 Image(systemName: "bolt.fill").font(.system(size: s)).foregroundColor(MuseStyle.red).shadow(color: MuseStyle.red, radius: 4)
+            case "critic":
+                Image(systemName: "pencil").font(.system(size: s + 1, weight: .bold)).foregroundColor(MuseStyle.amber)
             case "question":
                 Image(systemName: "questionmark.circle.fill").font(.system(size: s + 2)).foregroundColor(col)
             case "thread":
