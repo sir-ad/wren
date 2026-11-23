@@ -29,6 +29,7 @@ Links are kept only for work hosts (Atlassian, Teams, SharePoint/Office, Zoom, M
   - your overview, known-gaps and capability docs
   - your product summary and release notes
   - the `acme-*` UX analyses
+- `jarvis-kb search` reorders by meaning and says up front whether anything answers the question. If it says "nothing below clearly answers this", tell the user the docs don't cover it (offer to search the web or ask the team) instead of guessing from a near miss; try `--deep` once for a wider net.
 - Never open `.env` files.
 
 ## Where to look

@@ -1,20 +1,32 @@
 #!/usr/bin/python3 -I
 """jarvis-kb: search the Acme knowledge base (help docs + product analyses), on the Mac.
 
-  jarvis-kb search "<words>" [-n 5]    best sections, with file, heading and a snippet
+  jarvis-kb search "<words>" [-n 5] [--no-rerank] [--deep]
+                                       best sections, with file, heading and a snippet. BM25 finds 60 candidates
+                                       (120 with --deep), then TypeSafe's Jev picks and orders them by meaning
+                                       and says whether any of them answers the question at all. --no-rerank (or
+                                       Jev off, no key, offline) gives plain BM25.
   jarvis-kb show <file>[#heading]      print a doc (or one section of it)
   jarvis-kb reindex                    rebuild the index (automatic when docs change)
 
 Source: ~/.jarvis/help-kb (a link to the help-docs repo). Indexed: docusauras/docs/**,
 the top-level analysis .md files, demo-prep/*.md. Never indexed: .env, node_modules, .git.
 BM25 over heading-level sections; title, keywords and headings count extra.
+
+Rerank (claude-voice/macapp/eval/kb): on 70 questions written by someone else from sections of this index, paraphrased
+so keywords don't match, BM25 put the right section first 17% of the time, Jev over BM25's top 60 43% (top 120: 46%),
+and it refused 24 of 26 questions the docs cannot answer while keeping 98% of the answerable ones whose section was in
+the candidates. About 0.6 s and $0.0004 per search. The ceiling is BM25's recall (61% within the top 60), not Jev.
+Only the question and section excerpts are sent. Jev off switch is the app's "Fact-check with Jev" menu item.
 """
 import json
 import math
 import os
 import re
+import subprocess
 import sys
 import time
+import urllib.request
 
 HOME = os.path.expanduser("~")
 ROOT = os.path.join(HOME, ".jarvis", "help-kb")
@@ -120,6 +132,80 @@ def search(q, n=5):
     return out
 
 
+def _jev_key():
+    """The TypeSafe key, or None when Jev is switched off in the app or there is no key."""
+    try:
+        r = subprocess.run(["/usr/bin/defaults", "read", "dev.bernardo.claudevoice", "jev.enabled"],
+                           capture_output=True, text=True, timeout=2)
+        if r.stdout.strip() in ("0", "false"):
+            return None
+        return open(os.path.expanduser("~/.config/typesafe/key")).read().strip() or None
+    except Exception:
+        return None
+
+
+def candidates(q, k):
+    """BM25's top k as (index into idx["sections"], score), the same maths as search()."""
+    idx = load()
+    qt = tokens(q)
+    N, avg, df = idx["n"], idx["avg"], idx["df"]
+    scored = []
+    for i, s in enumerate(idx["sections"]):
+        score = 0.0
+        for t in qt:
+            f = s["tf"].get(t)
+            if not f:
+                continue
+            idf = math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5))
+            score += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * s["len"] / avg))
+        if score > 0:
+            scored.append((i, score))
+    scored.sort(key=lambda x: -x[1])
+    return idx, scored[:k]
+
+
+def search_ranked(q, n=5, k=60):
+    """(results, meta). Results carry "jev" (the chosen-section probability) when reranked. meta: {"reranked":
+    bool, "answer": P(some section answers it) or None}. Any failure falls back to plain BM25."""
+    idx, cand = candidates(q, k)
+    key = _jev_key()
+    plain = lambda: (search(q, n), {"reranked": False, "answer": None})   # noqa: E731
+    if not cand or not key:
+        return plain()
+    secs = [idx["sections"][i] for i, _ in cand]
+    names = ["S%02d %s > %s" % (j + 1, s["title"], s["heading"]) for j, s in enumerate(secs)]
+    names = [nm[:78] for nm in names]
+    if len(set(names)) != len(names):
+        names = ["%s #%d" % (nm[:70], j + 1) for j, nm in enumerate(names)]
+    body = json.dumps({
+        "model": os.environ.get("JARVIS_JEV_MODEL", "jev-1.14.0"),
+        "state": {"question": q, "sections": {nm: s["text"][:420] for nm, s in zip(names, secs)}},
+        "questions": {
+            "any": {"type": "noul", "instructions": "Does at least one of the `sections` directly answer `question`? Say no if they "
+                    "only mention the same topic, product or words without giving the answer."},
+            "pick": {"type": "choice", "instructions": "Which one of the `sections` best answers `question`?",
+                     "criteria": {nm: ("%s > %s" % (s["title"], s["heading"]))[:100] for nm, s in zip(names, secs)}}}}).encode()
+    req = urllib.request.Request("https://api.typesafe.ai/v1/systemone", data=body, method="POST",
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            ans = json.load(r)["answers"]
+        probs = ans["pick"].get("probabilities", {})
+        any_p = float(ans["any"]["noul"])
+    except Exception:
+        return plain()
+    order = sorted(range(len(cand)), key=lambda j: -probs.get(names[j], 0))[:n]
+    out = []
+    for j in order:
+        s = secs[j]
+        text = s["text"]
+        qt = tokens(q)
+        pos = min([text.lower().find(t) for t in qt if text.lower().find(t) >= 0] or [0])
+        out.append({"file": s["file"], "title": s["title"], "heading": s["heading"], "score": round(cand[j][1], 2),
+                    "jev": round(probs.get(names[j], 0), 2), "bm25_rank": j + 1, "snippet": text[max(0, pos - 120): pos + 360]})
+    return out, {"reranked": True, "answer": any_p}
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] not in ("search", "show", "reindex"):
@@ -140,9 +226,24 @@ def main():
         n = 5
         if "-n" in a:
             i = a.index("-n"); n = int(a[i + 1]); del a[i:i + 2]
+        rerank = "--no-rerank" not in a
+        deep = "--deep" in a
+        a = [x for x in a if x not in ("--no-rerank", "--deep")]
         q = " ".join(a[1:])
-        for r in search(q, n):
-            print(f"[{r['score']}] {r['file']} — {r['title']} › {r['heading']}\n    {r['snippet']}\n")
+        if rerank:
+            results, meta = search_ranked(q, n, k=120 if deep else 60)
+        else:
+            results, meta = search(q, n), {"reranked": False, "answer": None}
+        if meta["reranked"]:
+            p = meta["answer"]
+            if p < 0.3:
+                print(f"Jev: nothing below clearly answers this (answer check {p:.2f}). Say so rather than guessing, "
+                      f"or try other words or --deep.\n")
+            else:
+                print(f"Jev: an answer is likely among these (answer check {p:.2f}); ordered by meaning.\n")
+        for r in results:
+            tag = f"jev {r['jev']:.2f}, bm25 #{r['bm25_rank']}" if "jev" in r else str(r["score"])
+            print(f"[{tag}] {r['file']} — {r['title']} › {r['heading']}\n    {r['snippet']}\n")
 
 
 if __name__ == "__main__":
