@@ -32,6 +32,8 @@ final class ClaudeRunner {
         let signature: String
         let born = Date()
         var turns = 0
+        /// Claude Code's `total_cost_usd` is the running total for this process, not this turn.
+        var costSoFar = 0.0
         var sink: ((Data) -> Void)?
         let sinkLock = NSLock()
         init(p: Process, input: FileHandle, out: Pipe, signature: String) {
@@ -226,8 +228,15 @@ final class ClaudeRunner {
             return runOneShot(prompt: prompt, firstTurn: false, claudePath: claudePath, cwd: cwd,
                               extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
         }
+        // The session's result line reports cumulative cost: charge this turn only the increase
+        // (adding the running total every turn inflated daily spend about 7×, e.g. $14.82 for ~$2 on 2026-11-22).
+        var usage = parser.usage
+        if let total = usage?.costUSD {
+            usage?.costUSD = max(0, total - s.costSoFar)
+            s.costSoFar = max(s.costSoFar, total)
+        }
         return Outcome(text: text, cancelled: wasCancelled, failed: !wasCancelled && (parser.isError || !ok) && text.isEmpty,
-                       denials: parser.denials, usage: parser.usage)
+                       denials: parser.denials, usage: usage)
     }
 
     /// v1 path: a single `claude -p` process for this turn.

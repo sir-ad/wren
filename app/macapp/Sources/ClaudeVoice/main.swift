@@ -1328,7 +1328,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if previous.active && !st.active {
                 self.wrapMoment(previous)
                 self.meetingIntel.stop()
-                MeetilyRecorder.stopIfStartedByJarvis(callOn: { [weak self] in self?.meeting.active ?? false })
+                // Give a dropped call a minute to come back before stopping Meetily: a re-join used to split
+                // one meeting into two recordings (Omar <> Alex, 2026-11-23 12:54).
+                DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
+                    guard let self, !self.meeting.active else { return }
+                    MeetilyRecorder.stopIfStartedByJarvis(callOn: { [weak self] in self?.meeting.active ?? false })
+                }
                 let ins = self.hud.model.insights
                 if !ins.isEmpty {
                     Memory.log(question: "Meeting: \(previous.title ?? previous.app ?? "call")",
@@ -2526,8 +2531,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self.ingest(delta) }
         }
         Trace.mark("claude_done")
-        jarvisLog(String(format: "claude turn: %@ start, first words %.1fs, done %.1fs, %d tool call(s)%@",
-                         warmStart ? "warm" : "cold", firstText ?? -1, Date().timeIntervalSince(t0), tools.count,
+        jarvisLog(String(format: "claude turn: %@ start, first words %@, done %.1fs, %d tool call(s)%@",
+                         warmStart ? "warm" : "cold", firstText.map { String(format: "%.1fs", $0) } ?? "none",
+                         Date().timeIntervalSince(t0), tools.count,
                          tools.isEmpty ? "" : ": " + tools.joined(separator: ", ")))
         if let u = outcome.usage {
             jarvisLog(String(format: "claude tokens: %d new in · %d cached · %d cache write · %d out · $%.4f",

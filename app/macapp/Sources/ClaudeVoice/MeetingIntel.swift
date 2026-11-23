@@ -54,20 +54,37 @@ final class MeetingIntel: NSObject, SCStreamOutput, SCStreamDelegate {
     private var lastEmitted = Date.distantPast
     private var emittedCount = 0
     private var audioRetries = 0
+    /// A call that drops and comes back (Teams reconnect, a re-join after a screen share) is the same meeting:
+    /// keep its transcript for a short while after the end and pick it up again instead of starting over.
+    private static let rejoinGrace: TimeInterval = 180
+    private var stoppedAt = Date.distantPast
+    private var pendingDelete: DispatchWorkItem?
 
     private var transcriptPath: String { NSString(string: "~/.jarvis/state/live-transcript.txt").expandingTildeInPath }
+
+    override init() {
+        super.init()
+        // Quit inside the re-join window: no raw transcript survives into the next launch.
+        try? FileManager.default.removeItem(atPath: transcriptPath)
+    }
 
     // MARK: Lifecycle
 
     func start(title: String) {
         guard Self.enabled, !running else { return }
         running = true
+        let rejoin = title == self.title && Date().timeIntervalSince(stoppedAt) < Self.rejoinGrace
+        pendingDelete?.cancel(); pendingDelete = nil
         self.title = title
-        seen = []
-        lastAnalysedCount = 0
-        lastEmitted = .distantPast
-        emittedCount = 0
-        try? FileManager.default.removeItem(atPath: transcriptPath)
+        if !rejoin {
+            seen = []
+            lastAnalysedCount = 0
+            lastEmitted = .distantPast
+            emittedCount = 0
+            let path = transcriptPath
+            queue.async { try? FileManager.default.removeItem(atPath: path) }
+        }
+        audioRetries = 0
         startMic()
         Task { await startSystemAudio() }
         // Cut chunks at a pause (20–40 s), not mid-word every 45 s: Whisper invents words at cut edges.
@@ -79,7 +96,7 @@ final class MeetingIntel: NSObject, SCStreamOutput, SCStreamDelegate {
         t.tolerance = 20
         RunLoop.main.add(t, forMode: .common)
         thinkTimer = t
-        jarvisLog("meeting intel: listening to \(title)")
+        jarvisLog(rejoin ? "meeting intel: re-joined \(title), transcript kept" : "meeting intel: listening to \(title)")
     }
 
     /// Ends listening; deletes the raw transcript. Returns the insights' text for the memory log.
@@ -90,11 +107,19 @@ final class MeetingIntel: NSObject, SCStreamOutput, SCStreamDelegate {
         mic.inputNode.removeTap(onBus: 0); mic.stop()
         stream?.stopCapture { _ in }
         stream = nil
-        queue.async {
-            self.micBuf = []; self.sysBuf = []
-            try? FileManager.default.removeItem(atPath: self.transcriptPath)
+        stoppedAt = Date()
+        queue.async { self.micBuf = []; self.sysBuf = [] }
+        // Delete the raw transcript once the re-join window has passed (or now, if Meeting intel was switched off).
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, !self.running else { return }
+            self.pendingDelete = nil
+            self.stoppedAt = .distantPast
+            self.queue.async { try? FileManager.default.removeItem(atPath: self.transcriptPath) }
+            jarvisLog("meeting intel: transcript deleted")
         }
-        jarvisLog("meeting intel: stopped, transcript deleted")
+        pendingDelete = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + (Self.enabled ? Self.rejoinGrace : 0), execute: w)
+        jarvisLog("meeting intel: stopped")
     }
 
     // MARK: Audio in
