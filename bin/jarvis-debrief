@@ -72,7 +72,7 @@ def recording_spans(limit=80):
     if not os.path.exists(J.MEETILY_DB):
         return {}
     try:
-        con = sqlite3.connect(f"file:{J.MEETILY_DB}?immutable=1", uri=True)   # read-only, like J.meetily_rows
+        con = sqlite3.connect(J.meetily_uri(J.MEETILY_DB), uri=True)   # read-only, like J.meetily_rows
         rows = con.execute(
             "select m.id, m.created_at, min(t.timestamp), max(t.timestamp), max(t.audio_end_time) "
             "from meetings m left join transcripts t on t.meeting_id = m.id "

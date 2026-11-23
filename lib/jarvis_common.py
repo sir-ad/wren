@@ -153,13 +153,20 @@ def card(*args, trusted=False):
     subprocess.run([CARD, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, env=env)
 
 
+def meetily_uri(db):
+    """Read-only SQLite URI for Meetily's database. While Meetily has a write-ahead log open, mode=ro reads it (immutable=1
+    missed every meeting still in the WAL, so debriefs saw no notes). Once Meetily checkpoints and deletes the WAL,
+    a read-only open can't create its -shm file and fails, so immutable=1 then (nothing is pending to miss)."""
+    return f"file:{db}?mode=ro" if os.path.exists(db + "-wal") else f"file:{db}?immutable=1"
+
+
 def meetily_rows(limit=80):
-    """Recent Meetily meetings with transcript text and summaries (read-only, immutable open)."""
+    """Recent Meetily meetings with transcript text and summaries (read-only, see meetily_uri)."""
     import sqlite3
     if not os.path.exists(MEETILY_DB):
         return []
     try:
-        con = sqlite3.connect(f"file:{MEETILY_DB}?immutable=1", uri=True)
+        con = sqlite3.connect(meetily_uri(MEETILY_DB), uri=True)
         con.row_factory = sqlite3.Row
         rows = con.execute(
             "select m.id, m.title, m.created_at, "

@@ -113,6 +113,34 @@ async function localTypingModel() {
 
 function clip(s, n) { s = (s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n) + "…" : s; }
 
+/** Bing result links are bing.com/ck/a redirects; the real target is "a1" + base64url in `u`. */
+function unbing(url) {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)bing\.com$/.test(u.hostname) || u.pathname !== "/ck/a") return url;
+    const v = u.searchParams.get("u") || "";
+    const real = v.startsWith("a1") ? Buffer.from(v.slice(2), "base64url").toString("utf8") : "";
+    return /^https?:\/\//.test(real) ? real : url;
+  } catch { return url; }
+}
+
+/** Google's /sorry/ page and the usual CAPTCHA / "checking your browser" walls: a block, not an answer.
+ *  Body text only counts on short pages, so an article that mentions CAPTCHAs isn't flagged. */
+function botCheck(url, title, text) {
+  if (/\/sorry\/|google_abuse/i.test(url || "")) return true;
+  if (/^(just a moment|attention required|access denied|are you a robot|verify you are human|security check)/i.test((title || "").trim())) return true;
+  return (text || "").length < 1500 && /unusual traffic|not a robot|verify you are (a )?human|complete the captcha|checking (if the site connection is secure|your browser)/i.test(text || "");
+}
+
+/** A search query from a goal sentence: its first sentence, minus instruction phrasing ("find", "on their website"). */
+function searchQuery(goal) {
+  const first = (goal.match(/^(.{12,}?[.!?])\s+[A-Z]/) || [, goal])[1];
+  const q = first.replace(/^\s*(please\s+)?(find( out)?|search( for)?|look (up|for)|go to|check|get|tell me)\s+/i, "")
+    .replace(/\b(on|from|at) (their|the|its|his|her) (official )?(web ?site|site|home ?page|page)\b/gi, "")
+    .replace(/[.!?]+$/, "").replace(/\s+/g, " ").trim();
+  return (q || goal).slice(0, 120);
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   if (!argv.length || argv[0] === "-h" || argv[0] === "--help") help(argv.length ? 0 : 2);
@@ -127,7 +155,7 @@ async function main() {
   if (argv[0] === "recipes") { console.log(Object.keys(RECIPES).join(", ")); return 0; }
   if (argv[0] === "read") {
     // Fast read: load one page headless and return its visible text (no Jev steps). ~2–3 s.
-    const url = argv[1];
+    const url = argv[1] && unbing(argv[1]);
     if (!/^https?:\/\//.test(url || "")) { console.log("Give me a full http(s) link."); return 2; }
     const t0 = Date.now();
     const browser = await chromium.launch({ channel: "chrome", headless: true });
@@ -135,8 +163,14 @@ async function main() {
     try {
       const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 15000 });
-      // Search results arrive just after the first paint: wait for them (Bing), else settle briefly.
-      await page.waitForSelector("#b_results li.b_algo", { timeout: 3500 }).catch(() => page.waitForTimeout(900));
+      // Bing results arrive just after the first paint: wait for them. Anywhere else that wait always
+      // timed out (~4.4 s wasted per read), so just let the page load and settle briefly.
+      if (/(^|\.)bing\.com$/.test(new URL(page.url()).hostname)) {
+        await page.waitForSelector("#b_results li.b_algo", { timeout: 3500 }).catch(() => page.waitForTimeout(900));
+      } else {
+        await page.waitForLoadState("load", { timeout: 2500 }).catch(() => {});
+        await page.waitForTimeout(400);
+      }
       const text = await page.evaluate(() => {
         const hits = [...document.querySelectorAll("#b_results li.b_algo")].slice(0, 8).map((li) => {
           const t = li.querySelector("h2")?.innerText || "";
@@ -154,12 +188,15 @@ async function main() {
       const links = await page.evaluate(() => [...document.querySelectorAll("#b_results li.b_algo")].slice(0, 6).map((li) => ({
         title: li.querySelector("h2")?.innerText || "", url: li.querySelector("h2 a")?.href || "", site: li.querySelector("cite")?.innerText || "",
         snippet: (li.querySelector(".b_caption p, .b_lineclamp2, .b_lineclamp3")?.innerText || "").slice(0, 200) })).filter((l) => l.url));
-      out = { ok: text.length > 200, status: "read", final_url: page.url(), title: await page.title(), content: text.slice(0, 8000), links, ms: Date.now() - t0 };
+      for (const l of links) l.url = unbing(l.url);
+      const title = await page.title();
+      out = { ok: text.length > 200, status: "read", final_url: page.url(), title, content: text.slice(0, 8000), links, ms: Date.now() - t0 };
+      if (botCheck(out.final_url, title, text)) Object.assign(out, { ok: false, status: "blocked", error: "blocked by a bot check" });
     } catch (e) { out = { ok: false, status: "error", error: String(e.message || e), ms: Date.now() - t0 }; }
     await browser.close().catch(() => {});
     log(`read ${url.slice(0, 100)} (${out.ms} ms, ${out.status})`);
     console.log(json ? JSON.stringify(out) : (out.ok ? `${out.title}\n${out.content.slice(0, 4000)}` : `Couldn't read it: ${out.error || out.status}`));
-    return out.ok ? 0 : 4;
+    return out.ok ? 0 : out.status === "blocked" ? 3 : 4;
   }
   if (argv[0] === "open" || argv[0] === "recipe") {
     let url = argv[1];
@@ -185,7 +222,9 @@ async function main() {
   // A goal.
   const goal = argv[0];
   let start = argv[1];
-  if (!start) start = `https://duckduckgo.com/?q=${encodeURIComponent(goal.slice(0, 120))}`;
+  // Search Bing for the goal's gist, not the whole instruction sentence ("…Stop on the page that answers it.").
+  if (!start) start = `https://www.bing.com/search?q=${encodeURIComponent(searchQuery(goal))}`;
+  start = unbing(start);
   if (!/^https?:\/\//.test(start)) { console.log("The start page must be an http(s) link."); return 2; }
   const keyPath = path.join(HOME, ".config/typesafe/key");
   if (!process.env.TYPESAFE_API_KEY) {
@@ -224,13 +263,17 @@ async function main() {
     console.log(json ? JSON.stringify({ ok: false, error: result.error, ms }) : `The browser run failed: ${clip(result.error, 160)}`);
     return 4;
   }
+  if (botCheck(result.final_url, result.page && result.page.title, result.page && result.page.content)) {
+    result.status = "blocked"; result.error = "blocked by a bot check";
+  }
   const ok = result.status === "done" || result.status === "goal_achieved";
   const steps = (result.steps || []).map((s) => `${s.step}. ${s.executed_action || s.proposed_action}${s.detail ? ` — ${clip(s.detail, 70)}` : ""}`);
   const cost = result.usage && result.usage.est_cost_usd;
   log(`goal ${result.status} in ${ms} ms, ${steps.length} steps, $${cost ?? "?"}: ${clip(goal, 80)} → ${result.final_url}`);
   if (json) {
     console.log(JSON.stringify({ ok, status: result.status, final_url: result.final_url, title: result.page && result.page.title,
-      content: result.page && result.page.content, steps, ms, cost_usd: cost, typing: typing || result.typing_provider, warnings: result.warnings }));
+      content: result.page && result.page.content, steps, ms, cost_usd: cost, typing: typing || result.typing_provider, warnings: result.warnings,
+      ...(result.status === "blocked" ? { error: result.error } : {}) }));
   } else {
     console.log(`${ok ? "Done" : `Stopped (${result.status})`} in ${(ms / 1000).toFixed(1)} s, ${steps.length} steps${typing ? ", typing on-device" : ""}: ${result.final_url}`);
     console.log("Steps: " + steps.join(" | "));

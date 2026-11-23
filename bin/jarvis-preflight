@@ -49,13 +49,15 @@ READ_ONLY_TOOLS = [
 
 
 def meetily_context(title, limit=3):
-    """Recent Meetily notes whose title shares words with this meeting (read-only, immutable)."""
+    """Recent Meetily notes whose title shares words with this meeting (read-only)."""
     import sqlite3
     if not os.path.exists(MEETILY_DB):
         return []
     words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 3}
     try:
-        con = sqlite3.connect(f"file:{MEETILY_DB}?immutable=1", uri=True)
+        # Same rule as jarvis_common.meetily_uri: mode=ro while a WAL exists (sees new meetings), else immutable.
+        uri = f"file:{MEETILY_DB}?mode=ro" if os.path.exists(MEETILY_DB + "-wal") else f"file:{MEETILY_DB}?immutable=1"
+        con = sqlite3.connect(uri, uri=True)
         rows = con.execute(
             "select m.title, m.created_at, t.summary, t.action_items, t.key_points "
             "from meetings m left join transcripts t on t.meeting_id = m.id "
