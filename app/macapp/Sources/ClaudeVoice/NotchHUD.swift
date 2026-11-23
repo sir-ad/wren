@@ -495,6 +495,7 @@ final class JarvisHUD {
         c.hidesOnDeactivate = false
         let v = CatcherView()
         v.onEnter = { [weak self] in self?.setPollRate(fast: true) }
+        v.onRightClick = { [weak self] in self?.onContextMenu?(NSEvent.mouseLocation) }
         v.onClick = { [weak self] in
             guard let self else { return }
             self.hoverSince = Date.distantPast // count as dwelled
@@ -509,6 +510,34 @@ final class JarvisHUD {
     private func placeCatcher() {
         guard let c = catcher, let panel else { return }
         c.setFrame(notchCore(panel.frame), display: false)   // only the dead hardware notch: menu extras stay clickable
+    }
+
+    /// Right-click on the notch or the strip beside it: the "stop listening / kill switch" menu (built by the app).
+    var onContextMenu: ((NSPoint) -> Void)?
+    private var rightGlobal: Any?
+    private var rightLocal: Any?
+
+    private func inNotchZone(_ p: NSPoint) -> Bool {
+        NSScreen.screens.contains { $0.frame.contains(p) && wakeZone($0.frame).contains(p) }
+    }
+
+    private func watchRightClicks() {
+        // Other apps' windows (the strip beside the notch is click-through while Jarvis rests).
+        rightGlobal = NSEvent.addGlobalMonitorForEvents(matching: .rightMouseDown) { [weak self] _ in
+            guard let self else { return }
+            let p = NSEvent.mouseLocation
+            if self.inNotchZone(p) { DispatchQueue.main.async { self.onContextMenu?(p) } }
+        }
+        // Jarvis's own windows (the open notch, the catcher over the hardware notch).
+        rightLocal = NSEvent.addLocalMonitorForEvents(matching: .rightMouseDown) { [weak self] e in
+            guard let self else { return e }
+            let p = NSEvent.mouseLocation
+            if e.window === self.panel || e.window === self.catcher || self.inNotchZone(p) {
+                self.onContextMenu?(p)
+                return nil
+            }
+            return e
+        }
     }
 
     /// Clicking anywhere else closes a pinned notch or a moment (like other notch apps).
@@ -613,6 +642,7 @@ final class JarvisHUD {
         p.orderOut(nil) // starts invisible; ensureOnScreen() brings it back
         setUpCatcher()
         watchOutsideClicks()
+        watchRightClicks()
         if model.visible { ensureOnScreen() }
         let refresh = Timer(timeInterval: 60, repeats: true) { [weak self] _ in
             guard let self, self.model.noNotch else { return }
@@ -2078,6 +2108,7 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
 final class CatcherView: NSView {
     var onEnter: () -> Void = {}
     var onClick: () -> Void = {}
+    var onRightClick: () -> Void = {}
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -2087,6 +2118,7 @@ final class CatcherView: NSView {
     }
     override func mouseEntered(with event: NSEvent) { onEnter() }
     override func mouseDown(with event: NSEvent) { onClick() }
+    override func rightMouseDown(with event: NSEvent) { onRightClick() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func draw(_ dirtyRect: NSRect) {
         NSColor.black.withAlphaComponent(0.004).setFill()

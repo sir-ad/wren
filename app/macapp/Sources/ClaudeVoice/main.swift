@@ -606,6 +606,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let intelItem = NSMenuItem(title: "Live meeting intelligence", action: #selector(toggleIntel), keyEquivalent: "")
     private var handsFree = false        // the current turn started from "Hey Jarvis" / a follow-up
     private let wakeItem = NSMenuItem(title: "Listen for \u{201C}Hey Jarvis\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
+    private let killItem = NSMenuItem(title: "Kill switch: turn Jarvis off", action: #selector(toggleKill), keyEquivalent: "k")
+    private let muteItem = NSMenuItem(title: "Stop listening for 1 hour", action: #selector(muteHour), keyEquivalent: "")
     private let museItem = NSMenuItem(title: "Muse: ideas while I write (sends drafts to Claude)", action: #selector(toggleMuse), keyEquivalent: "")
     private let autonomyItem = NSMenuItem(title: "Act without asking (auto mode)", action: #selector(toggleAutonomy), keyEquivalent: "")
     private let attentionItem = NSMenuItem(title: "Keep listening after answers (your voice)", action: #selector(toggleAttention), keyEquivalent: "")
@@ -1384,7 +1386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.screenLocked = false
             self.prewarmClaude(after: 3)
             WhisperServer.shared.warmUp()   // the first question after a break shouldn't pay the model load
-            if !self.morningBriefing() { self.greet(awayFor: away) }
+            if !Silence.killed, !self.morningBriefing() { self.greet(awayFor: away) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.nudges.check() }
         }
         lock.onLock = { [weak self] in
@@ -1430,13 +1432,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sense.allowed = { [weak self] in
             guard let self else { return false }
             if case .idle = self.state {} else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.writingAssist.writing
+            return !Silence.killed && !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.writingAssist.writing
         }
         sense.start()
         nuggets.allowed = { [weak self] in
             guard let self else { return false }
             if case .idle = self.state {} else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.writingAssist.writing
+            return !Silence.killed && !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.writingAssist.writing
                 && !self.hud.model.isOpen
         }
         nuggets.inCall = { [weak self] in (self?.meeting.active ?? false) || (self?.shareGuard.sharing ?? false) }
@@ -1449,7 +1451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RadarStore.shared.allowed = { [weak self] in
             guard let self else { return false }
             if case .idle = self.state {} else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.writingAssist.writing
+            return !Silence.killed && !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.writingAssist.writing
         }
         RadarStore.shared.showHint = { [weak self] h in self?.hud.showHint(h); self?.edgeGlow.pulse() }
         RadarStore.shared.start()
@@ -1482,7 +1484,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(warmTimer, forMode: .common)
         writingAssist.allowed = { [weak self] in
             guard let self else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.fn.active
+            return !Silence.killed && !self.meeting.active && !self.shareGuard.sharing && !self.fn.active
         }
         writingAssist.start()
         focusHUD.onAsk = { [weak self] q in self?.ask(q) }
@@ -1490,14 +1492,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.focusHUD.toggle() }
         HotKeys.shared.register(keyCode: kVK_ANSI_H, modifiers: cmdKey | optionKey) { [weak self] in self?.toggleHide() }
         HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
+        // ⌃⌥⌘M: stop / start listening (M for mute). ⌃⌥⌘K: the kill switch (Jarvis off / on). ⌥⌘L is left alone: browsers use it for Downloads.
+        HotKeys.shared.register(keyCode: kVK_ANSI_M, modifiers: cmdKey | optionKey | controlKey) { [weak self] in self?.toggleListening() }
+        HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey | controlKey) { [weak self] in self?.toggleKill() }
+        hud.onContextMenu = { [weak self] p in self?.showListenMenu(at: p) }
+        scheduleMuteExpiry()
+        if Silence.killed { updateListenerPause() }
         // ⌥⌘M: Muse now, on whatever you're writing.
         HotKeys.shared.register(keyCode: kVK_ANSI_M, modifiers: cmdKey | optionKey) { [weak self] in
+            guard !Silence.killed else { return }
             Muse.shared.now { ok in if !ok { self?.hud.attention("Click into what you're writing, then press ⌥⌘M.") } }
         }
         CommandCenter.shared.hud = hud.model
         Muse.shared.allowed = { [weak self] in
             guard let self else { return false }
-            return !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.screenLocked
+            return !Silence.killed && !self.meeting.active && !self.shareGuard.sharing && !self.fn.active && !self.screenLocked
         }
         Muse.shared.ask = { [weak self] q in self?.ask(q) }
         CommandCenter.shared.ask = { [weak self] q in self?.ask(q) }
@@ -1514,7 +1523,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         meetingIntel.onInsights = { [weak self] ins in self?.hud.addInsights(ins) }
         listener.onEvent = { [weak self] ev in self?.handleListener(ev) }
-        listener.start()
+        if !Silence.killed && !Silence.muted { listener.start() }
         Vocabulary.ensureFile()
 
         if CommandLine.arguments.contains("--notch-demo") { runNotchDemo() }
@@ -1554,6 +1563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }()
 
     private func dictStart() {
+        if Silence.killed { fn.reset(); return }
         jarvisLog("dictation: fn down (state \(state), accessibility \(AXIsProcessTrusted()), target \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))")
         guard case .idle = state, whisperPath != nil else { fn.reset(); return }
         hud.releaseKeyboard()
@@ -1985,6 +1995,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Push-to-talk state machine
 
     private func pttDown() {
+        if Silence.killed { hud.attention("Jarvis is off (kill switch). Right-click the notch, or press ⌃⌥⌘K."); return }
         if fn.active { return } // dictating
         if case .blocked(let why) = state {
             // Re-check: maybe the model was downloaded or the CLI installed since.
@@ -2133,6 +2144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Runs on workQueue. On-device first when the router says so (falls through to Claude
     /// if the local model escalates or fails), otherwise Claude.
     private func runTurn(_ raw: String, context: WorkContext = WorkContext()) {
+        if Silence.killed { return }
         var text = raw
         if !screenLocked { Trace.heard(raw) }   // local Jev log only (JevLog.swift)
         // "That's all, Jarvis" / "thanks, that's it": close the floor (attention mode off until next time).
@@ -2678,7 +2690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Hands-free ("Hey Jarvis", follow-ups, interrupting by name)
 
     private func updateListenerPause() {
-        let pause = !Listener.enabled || meeting.active || shareGuard.sharing
+        let pause = !Listener.enabled || Silence.killed || Silence.muted || meeting.active || shareGuard.sharing
         listener.setPaused(pause)
         listener.setDeaf(fn.active)     // dictation: same mic stream, no wake word
     }
@@ -2743,7 +2755,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleWake() {
         Listener.enabled.toggle()
         wakeItem.state = Listener.enabled ? .on : .off
-        if Listener.enabled { listener.start() } else { listener.stop() }
+        if Listener.enabled { Silence.unmute(); listener.start() } else { listener.stop() }
+        updateListenerPause()
+        render()
+    }
+
+    // MARK: Stop listening, kill switch (Silence.swift)
+
+    private var listeningNow: Bool { Listener.enabled && !Silence.muted && !Silence.killed }
+
+    private func say(_ text: String, symbol: String) {
+        hud.showHint(NotchHint(key: "silence-\(Date().timeIntervalSince1970)", symbol: symbol, text: text, ask: ""), allowInMeeting: true)
+    }
+
+    /// ⌃⌥⌘M and the right-click menu: stop the mic, or start it again.
+    @objc private func toggleListening() {
+        if Silence.killed { setKilled(false); return }
+        if listeningNow {
+            Listener.enabled = false
+            wakeItem.state = .off
+            listener.stop()
+            updateListenerPause(); render()
+            say("Not listening. ⌃⌥⌘M to start again.", symbol: "mic.slash")
+        } else {
+            startListening()
+        }
+    }
+
+    @objc private func startListening() {
+        Silence.unmute()
+        Listener.enabled = true
+        wakeItem.state = .on
+        listener.start()
+        updateListenerPause(); render()
+        say("Listening.", symbol: "mic.fill")
+    }
+
+    @objc private func muteHour() {
+        Silence.mute(for: 3600)
+        scheduleMuteExpiry()
+        speaker.stop()
+        updateListenerPause(); render()
+        say("Not listening for an hour. ⌃⌥⌘M to start sooner.", symbol: "mic.slash")
+    }
+
+    private var muteTimer: Timer?
+    private func scheduleMuteExpiry() {
+        muteTimer?.invalidate(); muteTimer = nil
+        guard Silence.muted else { return }
+        let t = Timer(timeInterval: max(1, Silence.mutedUntil.timeIntervalSinceNow + 0.5), repeats: false) { [weak self] _ in
+            guard let self, !Silence.muted else { return }
+            if Listener.enabled { self.listener.start() }
+            self.updateListenerPause(); self.render()
+            self.say("Listening again.", symbol: "mic.fill")
+        }
+        RunLoop.main.add(t, forMode: .common)
+        muteTimer = t
+    }
+
+    /// ⌃⌥⌘K and the menus: Jarvis does nothing until it is turned back on.
+    @objc private func toggleKill() { setKilled(!Silence.killed) }
+
+    private func setKilled(_ on: Bool) {
+        Silence.killed = on
+        if on {
+            runner.cancel(); LocalBrain.shared.cancel(); runnerActive = false
+            speaker.stop()
+            runner.discardWarm()          // ends the background Claude process
+            endAttention()
+            Muse.shared.hide(); writingAssist.hidePill()
+            if case .idle = state {} else { state = .idle }
+            say("Jarvis is off. Right-click here or ⌃⌥⌘K to turn it back on.", symbol: "power")
+        } else {
+            if Listener.enabled { listener.start() }
+            prewarmClaude(after: 5)
+            say("Jarvis is back on.", symbol: "mic.fill")
+        }
+        killItem.title = on ? "Turn Jarvis back on" : "Kill switch: turn Jarvis off"
+        updateListenerPause(); render()
+    }
+
+    /// Right-click on the notch (or the strip beside it).
+    private func showListenMenu(at p: NSPoint) {
+        let m = NSMenu()
+        func add(_ title: String, _ sel: Selector, key: String = "", mods: NSEvent.ModifierFlags = []) {
+            let it = NSMenuItem(title: title, action: sel, keyEquivalent: key)
+            it.keyEquivalentModifierMask = mods
+            it.target = self
+            m.addItem(it)
+        }
+        let status: String
+        if Silence.killed { status = "Jarvis is off (kill switch)" }
+        else if Silence.muted { status = "Not listening, back at " + DateFormatter.localizedString(from: Silence.mutedUntil, dateStyle: .none, timeStyle: .short) }
+        else if !Listener.enabled { status = "Not listening" }
+        else { status = "Listening for \u{201C}Hey Jarvis\u{201D}" }
+        let head = NSMenuItem(title: status, action: nil, keyEquivalent: "")
+        head.isEnabled = false
+        m.addItem(head)
+        m.addItem(.separator())
+        if Silence.killed {
+            add("Turn Jarvis back on", #selector(toggleKill), key: "k", mods: [.control, .option, .command])
+        } else {
+            if listeningNow {
+                add("Stop listening", #selector(toggleListening), key: "m", mods: [.control, .option, .command])
+                add("Stop listening for 1 hour", #selector(muteHour))
+            } else {
+                add("Start listening", #selector(toggleListening), key: "m", mods: [.control, .option, .command])
+            }
+            m.addItem(.separator())
+            add("Kill switch: turn Jarvis off", #selector(toggleKill), key: "k", mods: [.control, .option, .command])
+            m.addItem(.separator())
+            let att = NSMenuItem(title: "Keep listening after answers (needs your voice trained)", action: #selector(toggleAttention), keyEquivalent: "")
+            att.target = self
+            att.state = attentionEnabled ? .on : .off
+            m.addItem(att)
+        }
+        m.addItem(.separator())
+        add("Quit Jarvis", #selector(NSApplication.terminate(_:)))
+        m.items.last?.target = NSApp
+        m.popUp(positioning: nil, at: p, in: nil)
     }
 
     // Talk-over and attention state
@@ -2862,6 +2992,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleUtterance(_ wav: URL, voice: Double, source: String, verdict: Listener.Verdict) {
+        if Silence.killed || Silence.muted { try? FileManager.default.removeItem(at: wav); return }
         if voice >= 0 { VoiceStatus.shared.lastMatch = voice; VoiceStatus.shared.lastVerdict = verdict.rawValue; VoiceStatus.shared.lastHeardAt = Date() }
         jarvisLog(String(format: "hands-free: utterance (%@, %@, voice %.2f, jarvis %@)", source, verdict.rawValue, voice,
                          speaker.isActive ? "speaking" : runnerActive ? "working" : "idle"))
@@ -2902,9 +3033,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             return
         }
+        // Speech that came without the wake word (attention or follow-up): a cough, a door or a keyboard is not a
+        // request. Under 0.6 s of audio is dropped before it is even transcribed (16 kHz mono, 32,000 bytes a second).
+        if source == "attend" || source == "follow" {
+            let bytes = (try? FileManager.default.attributesOfItem(atPath: wav.path)[.size] as? Int) ?? 0
+            let secs = Double(max(0, bytes - 44)) / 32000
+            if secs < 0.6 {
+                jarvisLog(String(format: "hands-free: ignored a %.1f s noise (%@)", secs, source))
+                try? FileManager.default.removeItem(at: wav)
+                return
+            }
+        }
         let recent = Date().timeIntervalSince(lastAnswerEnd) < 12
         // Attention mode, long after the last answer: only speech that's clearly meant for Jarvis.
-        let needsAddressCheck = source == "attend" && !recent
+        // Checked every time unless the voiceprint says it's you and you are mid-conversation (it used to run only
+        // after 12 s of quiet, so anything said right after an answer, a TV or a colleague, went straight to Claude).
+        let needsAddressCheck = source == "attend" && (!recent || verdict != .you)
         if source == "attend", verdict == .unsure, !recent {
             jarvisLog("hands-free: attention speech too unsure to be you, ignored")
             try? FileManager.default.removeItem(at: wav)
@@ -2926,6 +3070,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             Trace.mark("stt")
+            if source == "attend" || source == "follow", Self.looksLikeNoise(text) {
+                jarvisLog("hands-free: ignored a noise transcript (\(source), \(text.split(separator: " ").count) word(s))")
+                DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
+                return
+            }
             // Woken by name (either detector): the capture may start with "Hey Jarvis". Drop it; if that's
             // all you said, wait for the request instead of answering "Hey Jarvis".
             if source == "wake" {
@@ -2940,7 +3089,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let app = DispatchQueue.main.sync { self.turnContext.app }
                 let p = Attention.addressedToJarvis(text, lastQuestion: lastQ, lastAnswer: lastA, app: app)
                 jarvisLog(String(format: "attention: \"%@\" → addressed %@", String(text.prefix(60)), p.map { String(format: "%.2f", $0) } ?? "no verdict"))
-                guard (p ?? (Attention.mentionsJarvis(text) ? 1 : 0)) >= 0.6 else { return }
+                // Mid-conversation the bar is lower ("and tomorrow?" is a valid follow-up); after quiet it is 0.6.
+                let bar = recent ? 0.35 : 0.6
+                guard (p ?? ((recent || Attention.mentionsJarvis(text)) ? 1 : 0)) >= bar else {
+                    jarvisLog("hands-free: not meant for Jarvis, ignored")
+                    return
+                }
                 DispatchQueue.main.sync {
                     // A new turn while the last one is still running: you've moved on.
                     if self.runnerActive { self.runner.cancel(); LocalBrain.shared.cancel(); self.runnerActive = false }
@@ -2964,11 +3118,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Whisper invents text from noise ("Thank you.", "Totten.", a name repeated four times). For speech that came
+    /// without the wake word, one stray word that isn't an answer, a known invention or a loop is not a request.
+    static func looksLikeNoise(_ text: String) -> Bool {
+        let c = Briefing.clean(text)
+        let words = c.split(separator: " ").map(String.init)
+        guard !words.isEmpty else { return true }
+        let answers: Set<String> = ["yes", "no", "yeah", "yep", "nope", "stop", "okay", "ok", "cancel", "continue", "next",
+                                    "again", "sure", "repeat", "louder", "quieter", "more", "back", "wait", "hold"]
+        if words.count == 1 { return !answers.contains(words[0]) }
+        let invented: Set<String> = ["thank you", "thanks for watching", "thank you for watching", "bye", "bye bye", "you",
+                                     "thanks", "oh my god", "subtitles by the amaraorg community"]
+        if invented.contains(c) { return true }
+        if words.count >= 4, Set(words).count * 2 <= words.count { return true }   // the same few words, looped
+        return false
+    }
+
     /// After a spoken answer the floor stays open: attention mode (minutes, your voice only) or the
     /// v1 8-second follow-up window.
     private func openFloor() {
         lastAnswerEnd = Date()
-        if attentionEnabled {
+        // Minutes of listening without the wake word need a voiceprint to tell you from the TV and the room: without
+        // one, every sound for 3 minutes could start a turn (113 of 158 logged utterances were attention-mode).
+        // Untrained: the 8-second follow-up window only. "Train My Voice" in the menu turns attention mode back on.
+        if attentionEnabled && Listener.hasVoiceprint {
             let secs = Listener.attentionSeconds
             listener.attend(secs)
             attendingUntil = Date().addingTimeInterval(secs)
@@ -3083,6 +3256,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         wakeItem.state = Listener.enabled ? .on : .off
         menu.addItem(wakeItem)
+        muteItem.target = self
+        menu.addItem(muteItem)
+        killItem.target = self
+        killItem.keyEquivalentModifierMask = [.control, .option, .command]
+        killItem.title = Silence.killed ? "Turn Jarvis back on" : "Kill switch: turn Jarvis off"
+        menu.addItem(killItem)
         let sens = NSMenuItem(title: "Notch Sensitivity", action: nil, keyEquivalent: "")
         let sensMenu = NSMenu()
         for v in JarvisHUD.Sensitivity.allCases {
@@ -3205,7 +3384,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         projectItem.title = "Project: "
             + (NSString(string: Config.projectDir).abbreviatingWithTildeInPath) + "…"
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: state.symbol, accessibilityDescription: state.label)
+            var symbol = state.symbol
+            if Silence.killed { symbol = "power.circle" }
+            else if case .idle = state, !Listener.enabled || Silence.muted { symbol = "mic.slash" }
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: Silence.killed ? "Jarvis is off" : state.label)
             button.image?.isTemplate = true
         }
     }
@@ -3228,7 +3410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// A question typed into the notch: same pipeline, answered silently.
     private func ask(_ q: String) {
-        guard case .idle = state, !fn.active else { return }
+        guard !Silence.killed, case .idle = state, !fn.active else { return }
         turnTrusted = true   // typed
         hud.beginTurn(heard: q)
         lastHeard = q
