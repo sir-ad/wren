@@ -31,7 +31,10 @@ enum WebLane {
         "github": "https://github.com/search?q={q}",
         "reddit": "https://www.reddit.com/search/?q={q}",
         "maps": "https://www.google.com/maps/search/{q}",
-        "news": "https://news.google.com/search?q={q}",
+        // Google News and a bare google.com answered the Jarvis browser with a bot check (2026-11-22/23): Bing News
+        // serves a real page; "Google …" goes to the results URL, and a check page is reported as blocked below.
+        "news": "https://www.bing.com/news/search?q={q}",
+        "google": "https://www.google.com/search?q={q}",
     ]
     /// Tasks that still need Jev to choose something on the results page (which video to play, which item).
     static func needsChoosing(_ plan: Plan) -> Bool {
@@ -49,7 +52,7 @@ enum WebLane {
         "github": ("GitHub (code, repositories, releases)", "https://github.com"),
         "reddit": ("Reddit (discussions)", "https://www.reddit.com"),
         "maps": ("Google Maps (places, directions, distances)", "https://www.google.com/maps"),
-        "news": ("Google News (latest news headlines)", "https://news.google.com"),
+        "news": ("A news site (latest news headlines)", "https://www.bing.com/news"),
         "none": ("No specific site named; search the web", ""),
     ]
 
@@ -226,10 +229,16 @@ enum WebLane {
             guard let u = l["url"] as? String, !u.isEmpty else { return nil }
             return Link(title: l["title"] as? String ?? "", url: u, site: l["site"] as? String ?? "", snippet: l["snippet"] as? String ?? "")
         }
-        let res = Result(ok: j["ok"] as? Bool ?? false, status: j["status"] as? String ?? (args.first == "open" ? "opened" : "?"),
-                         url: j["final_url"] as? String ?? j["url"] as? String ?? "", title: j["title"] as? String ?? "",
-                         content: j["content"] as? String ?? "", ms: ms, links: links)
-        jarvisLog("web lane: \(res.status) in \(ms) ms → \(res.url)")
+        let url = j["final_url"] as? String ?? j["url"] as? String ?? ""
+        let title = j["title"] as? String ?? ""
+        // A bot check is not the page you asked for: never say "It's on screen" over one.
+        let botCheck = url.range(of: #"/sorry/|google_abuse|captcha|challenge"#, options: [.regularExpression, .caseInsensitive]) != nil
+            || title.range(of: #"unusual traffic|are you a robot|verify you are human|just a moment"#, options: [.regularExpression, .caseInsensitive]) != nil
+        let res = Result(ok: botCheck ? false : (j["ok"] as? Bool ?? false),
+                         status: botCheck ? "blocked" : (j["status"] as? String ?? (args.first == "open" ? "opened" : "?")),
+                         url: url, title: title, content: j["content"] as? String ?? "", ms: ms, links: links)
+        let err = (j["error"] as? String).map { " (\($0.prefix(160)))" } ?? ""
+        jarvisLog("web lane: \(res.status) in \(ms) ms → \(res.url)\(err)")
         return res
     }
 }

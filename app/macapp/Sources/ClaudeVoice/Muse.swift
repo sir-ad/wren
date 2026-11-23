@@ -283,6 +283,7 @@ final class Muse {
         pending?.cancel()
         let w = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            guard self.model.state != .thinking, self.model.status?.busy != true else { return }   // one run at a time
             self.lastRun[key] = (Date(), text)
             DispatchQueue.global(qos: .userInitiated).async { self.think(text: text, title: title, key: key) }
         }
@@ -291,6 +292,8 @@ final class Muse {
     }
     private var pending: DispatchWorkItem?
     static let minWords = 30
+    /// Tells this launch's runs apart in threads.jsonl (runID restarts at 0 each launch).
+    static let launch = String(UUID().uuidString.prefix(8))
 
     /// On request (⌥⌘M, the menu, a click on a bare mark, or "Jarvis, give me ideas"): whatever you're
     /// writing in the front app, now, opened straight into the bloom. Brings Muse back if you'd hidden it.
@@ -300,7 +303,7 @@ final class Muse {
         userHidden = false
         guard allowed(), !IsSecureEventInputEnabled() else { done(false); return }
         // Already on it: show where it's at instead of starting again (repeated clicks used to restart the run).
-        if model.state == .thinking, markCenter != nil { showMark(); bloom(); done(true); return }
+        if model.state == .thinking || model.status?.busy == true, markCenter != nil { showMark(); bloom(); done(true); return }
         guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
               bundle != Bundle.main.bundleIdentifier,
               !ContextReader.sensitive.contains(where: { bundle.hasPrefix($0) }) else {
@@ -391,6 +394,12 @@ final class Muse {
 
     private func think(text: String, title: String, force: Bool = false, key: String? = nil, trusted: Bool = false) {
         let draft = String(text.suffix(3500))
+        // Automatic runs need the privacy check: with Jev off or paused, nothing goes to Claude unasked.
+        guard Jev.isAvailable || force || trusted else {
+            jarvisLog("muse: skipped, Jev unavailable for the privacy check")
+            DispatchQueue.main.async { if let key { self.lastRun[key] = nil }; if self.model.nodes.isEmpty { self.model.state = .idle } }
+            return
+        }
         // 1. Jev: is it worth it, and is it private? (a fraction of a cent; most pauses stop here)
         if Jev.isAvailable {
             var qs: [String: [String: Any]] = [:]
@@ -495,7 +504,7 @@ final class Muse {
             for s in news { m.arrived["news:" + s.url] = Date() }
             withAnimation(.easeOut(duration: 0.3)) { m.news = news }
             m.state = .ready
-            MuseThreads.remember(title: title, thesis: parsed.heading, nodes: m.nodes, news: news)
+            MuseThreads.remember(title: title, thesis: parsed.heading, nodes: m.nodes, news: news, run: "\(Self.launch)-\(run)")
             // Something may have hidden the mark while it thought (a brief app switch): if you're still in the
             // app you were writing in, bring it back so the ideas don't arrive unseen.
             if m.surface == .mark, self.markPanel?.isVisible != true,
@@ -506,20 +515,11 @@ final class Muse {
         }
     }
 
-    /// One idea from a stream: Jev checks it's relevant and new (in parallel, ~1 s), then it joins.
+    /// One idea from a stream joins the graph straight away. (A per-idea Jev relevance check used to sit here:
+    /// it dropped nothing in 100+ calls after its cut-off moved to 0.35 on 2026-11-21, yet held every idea ~0.3 s
+    /// and the finished set up to 5 s, 3 s per idea when Jev hiccuped.)
     private func consider(_ n: MuseNode, jevDraft: String, group: DispatchGroup, run: Int, t0: Date?) {
-        group.enter()
-        DispatchQueue.global(qos: .userInitiated).async {
-            defer { group.leave() }
-            if Jev.isAvailable,
-               let a = Jev.ask(state: ["draft": jevDraft, "idea": "\(n.label): \(n.insight)"],
-                               questions: ["r": Jev.noul("Is `idea` relevant to `draft`, and does it add something the draft doesn't already say?")],
-                               timeout: 3, purpose: "muse filter"),
-               let r = a["r"]?.noul, r < 0.35 {    // 0.45 dropped about 2 of every 8
-                jarvisLog("muse: dropped \"\(n.label)\" (\(String(format: "%.2f", r)))"); return
-            }
-            DispatchQueue.main.async { self.admit(n, run: run, t0: t0) }
-        }
+        DispatchQueue.main.async { self.admit(n, run: run, t0: t0) }
     }
 
     private func admit(_ n: MuseNode, run: Int, t0: Date?) {
@@ -565,7 +565,8 @@ final class Muse {
             DispatchQueue.main.async {
                 guard run == self.runID else { return }
                 self.model.more = false
-                MuseThreads.remember(title: self.draftTitle, thesis: self.model.heading, nodes: self.model.nodes, news: self.model.news)
+                MuseThreads.remember(title: self.draftTitle, thesis: self.model.heading, nodes: self.model.nodes, news: self.model.news,
+                                     run: "\(Self.launch)-\(run)")
                 jarvisLog("muse: wave \(wave) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms (\(seen.count) offered, \(self.model.nodes.count) ideas now)")
             }
             self.haiku.prewarm()
@@ -832,10 +833,13 @@ final class Muse {
         """
     }
 
+    static let noHooks = "{\"disableAllHooks\":true}"
+
     static func generate(prompt: String) -> String? {
         guard let claude = findExecutable("claude") else { return nil }
         let args = ["-p", prompt, "--model", model, "--effort", "low", "--output-format", "json", "--append-system-prompt", systemPrompt,
-                    "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence"]
+                    "--tools", "", "--strict-mcp-config", "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence",
+                    "--settings", Self.noHooks]
         let r = runProcess(claude, args, cwd: NSTemporaryDirectory(), timeout: 45)
         guard r.code == 0, let d = r.out.data(using: .utf8),
               let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] else { return nil }
@@ -1221,7 +1225,7 @@ final class Muse {
         guard markPanel?.isVisible == true || bloomPanel?.isVisible == true else { return }
         if model.surface != .mark { collapse() }
         hideTeaser()
-        model.typing = true
+        if !model.typing { model.typing = true }      // published: don't re-render the mark on every keystroke
         markPanel?.ignoresMouseEvents = true
         typingWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
@@ -1442,7 +1446,9 @@ final class WarmHaiku {
         p.arguments = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
                        // Low effort: the CLI thinks before answering by default, which cost ~15 s before the first idea.
                        "--model", model, "--effort", "low", "--append-system-prompt", system, "--tools", "", "--strict-mcp-config",
-                       "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence"]
+                       "--mcp-config", "{\"mcpServers\":{}}", "--no-session-persistence",
+                       // The user's global Claude hooks (prompt, stop) ran inside every Muse call: ~1.1 s each, measured.
+                       "--settings", Muse.noHooks]
         p.currentDirectoryURL = URL(fileURLWithPath: NSTemporaryDirectory())
         var env = ProcessInfo.processInfo.environment
         env.removeValue(forKey: "CLAUDECODE")
@@ -1514,13 +1520,26 @@ enum MuseThreads {
 
     /// One line per set of ideas: the thesis and labels (themes for later drafts), and the ideas and headlines
     /// themselves, so the bloom can bring them back. Never the draft.
-    static func remember(title: String, thesis: String, nodes: [MuseNode], news: [MuseNews] = []) {
+    static func remember(title: String, thesis: String, nodes: [MuseNode], news: [MuseNews] = [], run: String? = nil) {
         guard !thesis.isEmpty else { return }
         try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        let row: [String: Any] = ["t": ISO8601DateFormatter().string(from: Date()), "title": title, "thesis": thesis,
+        var row: [String: Any] = ["t": ISO8601DateFormatter().string(from: Date()), "title": title, "thesis": thesis,
                                   "labels": nodes.map(\.label), "nodes": nodes.map(\.dict), "news": news.map(\.dict)]
+        if let run { row["run"] = run }
         guard var d = try? JSONSerialization.data(withJSONObject: row) else { return }
         d.append(0x0A)
+        // A "more" wave grows the same set: replace its row (it used to append a second copy of the whole set).
+        if let run, let txt = try? String(contentsOfFile: file, encoding: .utf8) {
+            var lines = txt.split(separator: "\n", omittingEmptySubsequences: true)
+            if let last = lines.last, let o = try? JSONSerialization.jsonObject(with: Data(last.utf8)) as? [String: Any],
+               o["run"] as? String == run {
+                lines.removeLast()
+                let rest = lines.isEmpty ? Data() : Data((lines.joined(separator: "\n") + "\n").utf8)
+                try? (rest + d).write(to: URL(fileURLWithPath: file), options: .atomic)
+                try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+                return
+            }
+        }
         if let h = FileHandle(forWritingAtPath: file) { h.seekToEndOfFile(); h.write(d); try? h.close() }
         else { FileManager.default.createFile(atPath: file, contents: d, attributes: [.posixPermissions: 0o600]) }
     }

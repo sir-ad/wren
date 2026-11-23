@@ -75,7 +75,11 @@ final class LiveCaptions {
         ready = true
     }
 
-    private func store(final text: String) { lock.lock(); lastFinal = text; lock.unlock() }
+    /// Which begin() a result belongs to: an older session finalizing late must not overwrite a newer one.
+    private var generation = 0
+    private func store(final text: String, generation g: Int) {
+        lock.lock(); if g == generation { lastFinal = text }; lock.unlock()
+    }
 
     /// A new utterance: start streaming.
     func begin() {
@@ -84,7 +88,7 @@ final class LiveCaptions {
         guard #available(macOS 26.0, *) else { return }
         cancel()
         let (stream, c) = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingNewest(400))
-        lock.lock(); cont = c; active = true; lastFinal = ""; startedAt = Date(); lock.unlock()
+        lock.lock(); cont = c; active = true; lastFinal = ""; startedAt = Date(); generation += 1; let gen = generation; lock.unlock()
         let vocab = extraVocab + Self.vocabulary()
         Task.detached { [weak self] in
             guard let self else { return }
@@ -116,7 +120,7 @@ final class LiveCaptions {
                 await analyzer.cancelAndFinishNow()
             }
             let text = await reader.value
-            self.store(final: text)
+            self.store(final: text, generation: gen)
         }
     }
 
@@ -155,15 +159,18 @@ final class LiveCaptions {
     func cancel() { end() }
 
     /// Waits briefly for the final caption text (used only when Whisper fails, and for the comparison log).
+    /// Read once: follow-up and attention utterances never start captions, so a kept text was the PREVIOUS
+    /// utterance ("Turn the volume down." showed against 14 different Whisper results), and the Whisper-failed
+    /// fallback would have run that old command again.
     func finalText(wait: TimeInterval) -> String {
         let deadline = Date().addingTimeInterval(wait)
-        while Date() < deadline {
-            lock.lock(); let t = lastFinal; lock.unlock()
-            if !t.isEmpty { return t }
+        while true {
+            lock.lock()
+            let t = lastFinal
+            if !t.isEmpty || Date() >= deadline { lastFinal = ""; lock.unlock(); return t }
+            lock.unlock()
             Thread.sleep(forTimeInterval: 0.05)
         }
-        lock.lock(); defer { lock.unlock() }
-        return lastFinal
     }
 
     /// Names and jargon from ~/.jarvis/vocabulary.txt, so captions spell them right.

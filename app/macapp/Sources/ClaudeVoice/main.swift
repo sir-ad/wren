@@ -118,7 +118,7 @@ THE STAGE (your own holographic display, beside the notch):
 - To keep something: `jarvis-show notes|numbers|pages|keynote --spec '<same JSON>'` makes a real document (new file in ~/Documents/Jarvis or a note in the Jarvis folder). Use it when asked ("put that in Numbers", "make it a deck", "save this as a note") or when the user will clearly want to edit or share it; say where it went.
 
 THE WEB, FAST (WebSearch needs a ToolSearch first and costs ~10 s; jarvis-web is one Bash call, ~2–6 s):
-- FIRST CHOICE for anything on the web: a fact from a named site, a page to read, a value to find, or a few clicks ("go to Y and get Z") → `jarvis-web "<goal in plain words>" [start-url]`. Give the start URL when you know the site; with none it starts from a DuckDuckGo search. Jev drives a real browser and prints the final page; answer from it. Use WebSearch only when you need several sources at once or jarvis-web stopped or was blocked. Put exact text to type in double quotes in the goal. Add --show when the user wants to watch or keep the page open. It's a separate Jarvis Chrome profile: for logged-in work sites (Jira, Confluence, SharePoint, Teams) prefer the connectors, or `jarvis-do open <url>` in the user's own browser.
+- FIRST CHOICE for anything on the web: a fact from a named site, a page to read, a value to find, or a few clicks ("go to Y and get Z") → `jarvis-web "<goal in plain words>" [start-url]`. Give the start URL when you know the site; with none it starts from a Bing search. Jev drives a real browser and prints the final page; answer from it. Use WebSearch only when you need several sources at once or jarvis-web stopped or was blocked. Put exact text to type in double quotes in the goal. Add --show when the user wants to watch or keep the page open. It's a separate Jarvis Chrome profile: for logged-in work sites (Jira, Confluence, SharePoint, Teams) prefer the connectors, or `jarvis-do open <url>` in the user's own browser.
 - `jarvis-web recipe jira-search|confluence-search|google|youtube "<query>"` opens a search in the Jarvis window.
 
 PLANS AND SHORTCUTS:
@@ -2331,15 +2331,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // A results page that stopped short still usually holds the answer in its snippets, but Jev checks
             // that it really does before anything is said; one retry with a different query, then Claude.
+            let laneStart = Date()
             var result = WebLane.run(plan)
-            if !plan.show, let r = result, r.content.count > 300 {
+            if !plan.show, let r = result, r.status != "blocked", r.content.count > 300 {
                 let p = WebLane.answers(text, page: r.content) ?? 1
                 if p < 0.5 {
                     // Snippets name the right pages but not the answer: Jev picks the best result, Jarvis reads it.
                     jarvisLog(String(format: "web lane: snippets don't answer it (%.2f), reading the best result", p))
                     if let page = WebLane.deepen(text, from: r), (WebLane.answers(text, page: page.content) ?? 1) >= 0.5 {
                         result = page
-                    } else if let page = WebLane.run(WebLane.Plan(goal: plan.goal, start: r.url, show: false, site: "browse")),
+                    } else if Date().timeIntervalSince(laneStart) < 8,   // a full browse can take a minute; Claude is faster by then
+                              let page = WebLane.run(WebLane.Plan(goal: plan.goal, start: r.url, show: false, site: "browse")),
                               (WebLane.answers(text, page: page.content) ?? 1) >= 0.5 {
                         result = page   // Jev browsed from there to the answer
                     } else {
@@ -2685,7 +2687,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 Trace.finish()
                 Stage.shared.answerFinished()
                 // A spoken answer leaves the floor open for ~8 s: just keep talking.
-                if spoke, Listener.enabled, !self.listener.paused, !self.meeting.active, !self.shareGuard.sharing {
+                // Never while locked: "Unlock and I'll tell you" reopened the floor, the room's next sound was declined
+                // again, and so on (35 declines in 4 minutes, 2026-11-23 09:30). Locked turns need the wake word.
+                if spoke, Listener.enabled, !self.listener.paused, !self.meeting.active, !self.shareGuard.sharing, !self.screenLocked {
                     self.openFloor()
                 }
             default: break
@@ -2907,7 +2911,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             handsFree = true
             NeuralVoice.shared.warmUp()
             WhisperServer.shared.warmUp()   // load while you're still talking, not after
-            if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
+            // Not while locked: a locked turn never uses the 3 GB local model, yet a false wake on the locked Mac kept it
+            // loaded for 20 minutes (2026-11-23 05:19).
+            if LocalBrain.shared.isAvailable, !screenLocked { LocalBrain.shared.warmUp() }
             captureContext()
             hud.beginTurn(heard: "")
             state = .recording   // the notch chimes and shows "Listening"
@@ -3028,6 +3034,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             jarvisLog("hands-free: locked, and not clearly your voice (\(verdict.rawValue)): ignored")
             try? FileManager.default.removeItem(at: wav); return
         }
+        if screenLocked, source != "wake" {
+            jarvisLog("hands-free: locked, and no wake word (\(source)): ignored")
+            try? FileManager.default.removeItem(at: wav); return
+        }
         hud.followUp(false)
         if verdict == .other {
             jarvisLog(String(format: "hands-free: ignored speech in another voice (%@, %.2f)", source, voice))
@@ -3076,7 +3086,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
             Trace.mark("stt")
-            if source == "attend" || source == "follow", Self.looksLikeNoise(text) {
+            if (source == "attend" || source == "follow") && Self.looksLikeNoise(text) || Self.echoesPrompt(text) {
                 jarvisLog("hands-free: ignored a noise transcript (\(source), \(text.split(separator: " ").count) word(s))")
                 DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
                 return
@@ -3137,7 +3147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      "thanks", "oh my god", "subtitles by the amaraorg community"]
         if invented.contains(c) { return true }
         if words.count >= 4, Set(words).count * 2 <= words.count { return true }   // the same few words, looped
-        return false
+        return echoesPrompt(text)
+    }
+
+    /// Whisper continuing its vocabulary prompt on unclear audio: "Shredder, Victor, Shredder, Victor, Ivy,".
+    /// 3+ comma pieces, 3 in 4 of them one or two words: 11 of 51 logged transcripts, all garbage, no real line.
+    /// Applies to every source, wake word included (the wake word got the floor, not the words after it).
+    static func echoesPrompt(_ text: String) -> Bool {
+        let pieces = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        return pieces.count >= 3 && pieces.filter({ $0.split(separator: " ").count <= 2 }).count * 4 >= pieces.count * 3
     }
 
     /// After a spoken answer the floor stays open: attention mode (minutes, your voice only) or the

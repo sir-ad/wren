@@ -651,7 +651,11 @@ enum AmbientContext {
             lines.append("Today's meetings: not synced yet (use the calendar tool if asked)")
         }
 
-        if let cards = json("~/.jarvis/cards.json") as? [[String: Any]], !cards.isEmpty {
+        // Only live cards: jarvis-card prunes expired ones only when it writes, so the file keeps stale ones for hours.
+        let iso = ISO8601DateFormatter()
+        if let all = json("~/.jarvis/cards.json") as? [[String: Any]],
+           case let cards = all.filter({ c in (c["expires"] as? String).flatMap(iso.date(from:)).map { $0 > Date() } ?? true }),
+           !cards.isEmpty {
             let drafts = cards.filter { $0["draft"] != nil }
             let others = cards.filter { $0["draft"] == nil }.prefix(5)
             if !others.isEmpty {

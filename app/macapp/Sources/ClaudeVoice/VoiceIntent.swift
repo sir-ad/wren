@@ -63,7 +63,8 @@ enum VoiceIntent {
             "single": Jev.noul("Does `utterance` name exactly one application, sound, window or setting as the thing to act on, with no 'all', 'everything', 'except', 'other' or other condition?"),
             "work": Jev.noul("Is the thing `utterance` wants opened, closed, paused, muted, locked or played a work item (a document, ticket, deploy, project, topic, person, scope or conversation) rather than an app, the sound, music, the screen or a window?"),
         ]
-        guard let a = Jev.ask(state: ["utterance": text], questions: qs, timeout: 2.5, purpose: "voice command") else { return nil }
+        // 1.3 s: every answer in the log came within 1.17 s; failures sat out the whole 2.5 s.
+        guard let a = Jev.ask(state: ["utterance": text], questions: qs, timeout: 1.3, purpose: "voice command") else { return nil }
         func p(_ q: String) -> Double {
             guard let x = a[q], let c = x.choice else { return 0 }
             return x.probabilities[c] ?? 0
