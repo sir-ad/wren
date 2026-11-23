@@ -323,7 +323,7 @@ See [UX-AUDIT.md](UX-AUDIT.md) for the findings, evidence and status.
 ## Acme knowledge base and live meeting intelligence
 
 - **The knowledge base.** `~/.jarvis/help-kb` links to the help-docs repo: 700 help docs plus the product analyses (founder summary, release analysis, module features, demo-prep mastery map, sharp edges, capability matrix, UX research).
-  - `bin/jarvis-kb search "<words>"` is a local BM25 search over 3,990 sections; titles, keywords and headings count extra. It answers in about 0.3 s and re-indexes when docs change.
+  - `bin/jarvis-kb search "<words>"` searches 3,990 sections. EmbeddingGemma-300M (on the Mac, `~/.jarvis/embed/`, started on demand and stopped after 10 idle minutes) finds the 20 nearest by meaning; Jev then orders them and says whether anything answers. On 70 paraphrased questions the right section was first 60% of the time with Jev (89% in the top 3) against 43% / 60% for the old BM25-then-Jev path. Cosine alone (`--no-rerank`) gets 61% / 81% with no cloud call and flags "nothing answers this" below 0.55. `--bm25` forces the old path, and it is also the automatic fallback if the model, `llama-server` or the vector cache (`~/.jarvis/kb-dense.*`) is missing. About 1 s with Jev. Re-indexes when docs change; the model is under Gemma terms.
   - Claude is told to search it first for any Acme feature, setting or workflow question, and to cite the doc.
   - `.env` files are blocked from reading.
 - **Live meeting intelligence** (`MeetingIntel.swift`; Menu → **Live meeting intelligence**, on by default):
