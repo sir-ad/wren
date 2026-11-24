@@ -29,7 +29,12 @@ enum RightEar {
 
     static func pick(_ model: NotchModel, now: Date = Date()) -> EarItem? {
         guard enabled else { return nil }
-        return Moment.earItem(Moment.now(model, at: now))
+        return Moment.earItem(model.island.slots)
+    }
+
+    /// "2d", "3h": a wait, short enough for a wing.
+    static func ageShort(_ age: TimeInterval) -> String {
+        age >= 86_400 ? "\(Int(age / 86_400))d" : "\(max(1, Int(age / 3_600)))h"
     }
 
     /// "Jordan Lee. Park" → "SK", "sam@example.com" → "P"; nil when there is no name.
@@ -63,23 +68,18 @@ enum RightEar {
 
 struct RightEarView: View {
     @ObservedObject var model: NotchModel
-    @ObservedObject private var radar = RadarStore.shared   // redraw when the waiting lane changes
-
-    private let amber = Color(red: 1.0, green: 0.74, blue: 0.30)
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 60, paused: !model.visible)) { tl in
-            let item = RightEar.pick(model, now: tl.date)
-            Group {
-                if let item {
-                    // v6: a new kind of ear text arrives as a contentIn block (0.06 s after the shape).
-                    content(item).id(Self.key(item)).transition(.islandIn)
-                } else {
-                    Color.clear.frame(width: 1, height: 1)   // nothing to say: an empty ear, no clock
-                }
+        let item = RightEar.pick(model)
+        Group {
+            if let item {
+                // A new kind of ear text arrives as an island block (0.06 s after the shape).
+                content(item).id(Self.key(item)).transition(.islandIn)
+            } else {
+                Color.clear.frame(width: 1, height: 1)   // nothing to say: an empty ear, no clock
             }
-            .animation(Motion.contentIn, value: item.map(Self.key))
         }
+        .animation(Motion.contentIn, value: item.map(Self.key))
     }
 
     static func key(_ item: EarItem) -> String {
@@ -95,10 +95,10 @@ struct RightEarView: View {
         switch item {
         case let .agent(count, project, session):
             Button { if let session { AgentWatch.jump(to: session) } } label: {
-                HStack(spacing: 6) {
-                    Circle().fill(amber).frame(width: 6, height: 6)
+                HStack(spacing: IslandMetrics.gap) {
+                    Circle().fill(IslandColor.asking).frame(width: IslandMetrics.statusDot, height: IslandMetrics.statusDot)
                     Text(project ?? (count == 1 ? "1 needs you" : "\(count) need you"))
-                        .font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.86))
+                        .font(Typo.meta.weight(.semibold)).foregroundStyle(IslandInk.body)
                         .lineLimit(1)
                 }
             }
@@ -107,10 +107,10 @@ struct RightEarView: View {
 
         case let .meeting(minutes, initials, link):
             Button { if let link, let u = URL(string: link) { NSWorkspace.shared.open(u) } } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: IslandMetrics.gap) {
                     Text("\(minutes)m")
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundColor(minutes <= 3 ? amber : .white.opacity(0.86))
+                        .font(Typo.meta.weight(.semibold)).islandNumber()
+                        .foregroundStyle(minutes <= 3 ? IslandColor.asking : IslandInk.body)
                     if let initials { chip(initials) }
                 }
             }
@@ -118,21 +118,21 @@ struct RightEarView: View {
             .help("Starting soon: join the call")
 
         case let .working(count, project):
-            HStack(spacing: 6) {
-                Circle().fill(ion).frame(width: 6, height: 6)
+            HStack(spacing: IslandMetrics.gap) {
+                Circle().fill(IslandColor.thinking).frame(width: IslandMetrics.statusDot, height: IslandMetrics.statusDot)
                 Text(project ?? (count == 1 ? "1 working" : "\(count) working"))
-                    .font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.86))
+                    .font(Typo.meta.weight(.semibold)).foregroundStyle(IslandInk.body)
                     .lineLimit(1)
             }
             .help("Agents are working")
 
         case let .waiting(count, initials, age, url):
             Button { if let url, let u = URL(string: url) { NSWorkspace.shared.open(u) } } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: IslandMetrics.gap) {
                     if let initials { chip(initials) }
                     Text(Self.ageLabel(age, count: count))
-                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                        .foregroundColor(amber.opacity(0.95))
+                        .font(Typo.meta.weight(.semibold)).islandNumber()
+                        .foregroundStyle(IslandColor.asking)
                         .lineLimit(1)
                 }
             }
@@ -149,9 +149,9 @@ struct RightEarView: View {
 
     private func chip(_ s: String) -> some View {
         Text(s)
-            .font(.system(size: 9, weight: .bold))
-            .foregroundColor(.white.opacity(0.9))
-            .frame(width: 18, height: 18)
-            .background(Circle().fill(Color.white.opacity(0.14)))
+            .font(Typo.micro)
+            .foregroundStyle(IslandInk.body)
+            .frame(width: IslandMetrics.avatarChip, height: IslandMetrics.avatarChip)
+            .background(Circle().fill(IslandMetrics.fill2))
     }
 }

@@ -38,30 +38,24 @@ extension NotchModel {
     }
 }
 
-/// The page area under the hero line: the dots, then the active page.
+/// The page area under the hero line: the active page. (The page dots live in the header, `PageDots`.)
 struct IslandPages<Home: View>: View {
     @ObservedObject var model: NotchModel
     @ViewBuilder var home: () -> Home
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Spacer(minLength: 0)
-                PageDots(model: model)
+        Group {
+            switch model.page {
+            case .home:
+                home()
+            case .agents:
+                AgentsPage(model: model)
+            case .shelf:
+                ShelfPage(entries: model.galleryShelf)
             }
-            Group {
-                switch model.page {
-                case .home:
-                    home()
-                case .agents:
-                    AgentsPage(model: model)
-                case .shelf:
-                    ShelfPage()
-                }
-            }
-            .id(model.page)
-            .transition(slide)
         }
+        .id(model.page)
+        .transition(slide)
         .onAppear { PageScroll.shared.start(model) }
         .onDisappear { PageScroll.shared.stop() }
     }
@@ -75,16 +69,17 @@ struct IslandPages<Home: View>: View {
     }
 }
 
+/// The page dots, in the header: the current page is a short pill, the others dots. Tap one to go there.
 struct PageDots: View {
     @ObservedObject var model: NotchModel
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: IslandMetrics.gap - 2) {
             ForEach(IslandPage.allCases, id: \.self) { p in
-                Circle()
-                    .fill(Color.white.opacity(p == model.page ? 0.9 : 0.25))
-                    .frame(width: 5, height: 5)
-                    .padding(4)
+                Capsule()
+                    .fill(p == model.page ? IslandInk.title : IslandInk.micro)
+                    .frame(width: p == model.page ? IslandMetrics.dot * 2.6 : IslandMetrics.dot, height: IslandMetrics.dot)
+                    .padding(IslandMetrics.gap / 2)
                     .contentShape(Rectangle())
                     .onTapGesture { model.go(to: p) }
                     .accessibilityLabel(p.title)
@@ -96,34 +91,16 @@ struct PageDots: View {
 
 // MARK: - Agents
 
+/// Every session, grouped Needs you / Working / Done, as S3's cards (AgentWatch.swift). The list keeps rows in a
+/// stable order and moves a row only when its group changes.
 struct AgentsPage: View {
     @ObservedObject var model: NotchModel
 
     var body: some View {
-        let all = AgentRows.ordered(model.agents.sessions)
-        if all.isEmpty {
-            Text("No agents running.")
-                .font(.system(size: 12.5)).foregroundColor(.white.opacity(0.55))
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                group("Needs you", all.filter { $0.needsYou })
-                group("Working", all.filter { $0.state == .working })
-                group("Done", all.filter { !$0.needsYou && $0.state != .working })
-            }
-        }
-    }
-
-    @ViewBuilder private func group(_ title: String, _ items: [AgentSession]) -> some View {
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("\(title.uppercased())  \(items.count)")
-                    .font(.system(size: 10, weight: .semibold)).tracking(0.6)
-                    .foregroundColor(.white.opacity(0.42))
-                    .contentTransition(.numericText())
-                ForEach(items.prefix(4)) { s in
-                    AgentNowRow(session: s)
-                }
-            }
+        TimelineView(.everyMinute) { tl in
+            AgentCardList(sessions: model.agents.sessions, now: tl.date, sharing: model.sharing, visible: model.visible,
+                          onOpen: { AgentWatch.jump(to: $0) },
+                          onDismiss: { AgentWatch.dismiss($0, from: model) })
         }
     }
 }
@@ -139,35 +116,55 @@ struct ShelfEntry: Identifiable, Equatable {
 }
 
 struct ShelfPage: View {
-    @State private var entries: [ShelfEntry] = []
+    /// The gallery passes fixtures; the app reads the folder when the page appears.
+    var entries: [ShelfEntry]? = nil
+    @State private var loaded: [ShelfEntry] = []
 
     private static var dir: URL {
         URL(fileURLWithPath: NSString(string: "~/.jarvis/shelf").expandingTildeInPath, isDirectory: true)
     }
 
+    private var shown: [ShelfEntry] { entries ?? loaded }
+
     var body: some View {
         Group {
-            if entries.isEmpty {
-                Text("Nothing kept yet. Drop something on the notch and choose Keep.")
-                    .font(.system(size: 12.5)).foregroundColor(.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
+            if shown.isEmpty {
+                HStack(spacing: IslandMetrics.rowGap) {
+                    Image(systemName: "tray").font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                        .foregroundStyle(IslandInk.micro)
+                    Text("Nothing kept yet. Drop something on the notch and choose Keep.")
+                        .typoMeta().fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, IslandMetrics.rowInset)
+                .frame(minHeight: IslandMetrics.rowHeight, alignment: .leading)
+                .transition(.islandIn)
             } else {
-                VStack(alignment: .leading, spacing: 7) {
-                    ForEach(entries.prefix(6)) { e in
-                        HStack(spacing: 8) {
-                            Image(systemName: "tray.full.fill").font(.system(size: 10.5))
-                                .foregroundColor(.white.opacity(0.45)).frame(width: 14)
-                            Text(e.title).font(.system(size: 12.5, weight: .medium))
-                                .foregroundColor(.white.opacity(0.88)).lineLimit(1)
-                            Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: IslandMetrics.gap) {
+                    Text("Kept  \(shown.count)").typoMicro().islandNumber().padding(.leading, IslandMetrics.gap)
+                    ForEach(Array(shown.prefix(IslandMetrics.shelfRows).enumerated()), id: \.element.id) { i, e in
+                        Button { NSWorkspace.shared.open(e.url) } label: {
+                            HStack(spacing: IslandMetrics.rowGap) {
+                                Image(systemName: "tray.full.fill")
+                                    .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                                    .foregroundStyle(IslandInk.meta)
+                                    .frame(width: IslandMetrics.rowMark, height: IslandMetrics.rowMark)
+                                Text(e.title).font(Typo.body).foregroundStyle(IslandInk.title).lineLimit(1)
+                                Spacer(minLength: 0)
+                                Text(RightEar.ageShort(max(0, Date().timeIntervalSince(e.when)))).typoMeta().lineLimit(1)
+                            }
+                            .padding(.horizontal, IslandMetrics.rowInset)
+                            .frame(height: IslandMetrics.rowHeight)
+                            .background(RoundedRectangle(cornerRadius: IslandMetrics.rowRadius, style: .continuous).fill(IslandMetrics.fill1))
+                            .contentShape(Rectangle())
                         }
-                        .contentShape(Rectangle())
-                        .onTapGesture { NSWorkspace.shared.open(e.url) }
+                        .buttonStyle(.plain)
+                        .transition(.islandIn)
+                        .animation(Motion.rowIn(i), value: shown.count)
                     }
                 }
             }
         }
-        .onAppear { entries = Self.load() }
+        .onAppear { if entries == nil { loaded = Self.load() } }
     }
 
     /// Newest first. Reads only the first few hundred bytes of each file.

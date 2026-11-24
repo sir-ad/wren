@@ -7,6 +7,7 @@
 //   Bubbles         two or three live things; the next one a detached 24 pt circle, 6 pt off the island
 //   Expanded        hover / a turn; 600 × 180, up to 600 × 320 for an answer; corners 19 / 24
 
+import AppKit
 import SwiftUI
 
 enum IslandMetrics {
@@ -15,6 +16,10 @@ enum IslandMetrics {
     static let restBottom: CGFloat = 14
     static let wingLeft: ClosedRange<CGFloat> = 28...40
     static let wingRight: ClosedRange<CGFloat> = 28...56
+    /// A glyph wing is its minimum plus this (the glyph is 12 pt: 28 + 8 = 36).
+    static let wingLeftGlyphExtra: CGFloat = 8
+    /// Space either side of a wing's content, so a value never touches the notch or the edge.
+    static let wingInset: CGFloat = 8
     /// Both wings share one width, so the halves balance and the island sits snug to the notch.
     /// The left holds the avatar or icon, the right holds the value (NotchModel.ear reads this).
     static let wing: CGFloat = 40
@@ -64,6 +69,33 @@ enum IslandMetrics {
     static let glyph: CGFloat = 12
     static let art: CGFloat = 20
     static let artRadius: CGFloat = 4
+    /// Home and the pages: rows shown, the NEXT column, the mark inside a row, gaps and insets.
+    static let homeNowRows = 3
+    static let shelfRows = 5
+    static let nextWidth: CGFloat = 210
+    static let rowMark: CGFloat = 28
+    static let markTint: Double = 0.18
+    static let rowGap: CGFloat = 10
+    static let rowInset: CGFloat = 12
+    static let actionGlyph: CGFloat = 10
+    static let lineHeight: CGFloat = 18
+    static let lastLineOpacity: Double = 0.8
+    static let marqueeFPS: Double = 30
+    /// The solid disc of an agent asking.
+    static let askMark: CGFloat = 18
+    /// The little state dot beside a label.
+    static let statusDot: CGFloat = 6
+    /// A person's initials in a wing or bubble.
+    static let avatarChip: CGFloat = 20
+    /// Album glow behind the art (blur, opacity).
+    static let albumGlowBlur: CGFloat = 10
+    static let albumGlowOpacity: Double = 0.35
+    /// A wing value shrinks at most this far before it truncates.
+    static let minTextScale: CGFloat = 0.75
+    /// A bubble's tint wash, and how it looks while hidden behind the island.
+    static let bubbleTintFill: Double = 0.14
+    static let bubbleHiddenScale: CGFloat = 0.7
+    static let bubbleHiddenBlur: CGFloat = 4
     /// The count badge on a bubble.
     static let badge: CGFloat = 12
     /// Page dots in the header.
@@ -84,11 +116,22 @@ enum IslandColor {
     /// Memory and people waiting on you.
     static let memory = HUDColor.violet
 
+    /// In a call.
+    static let call = HUDColor.State.inCall
+
     /// Tool marks for the agents: Claude coral, Codex white, Cursor ion, OpenCode mint.
     static let claude = HUDColor.coral
     static let codex = Color.white
     static let cursor = HUDColor.ion
     static let opencode = HUDColor.mint
+}
+
+extension IslandMetrics {
+    /// The width of a short string in `Typo.meta` (semibold digits), for sizing a wing.
+    static func textWidth(_ s: String) -> CGFloat {
+        let f = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        return ceil((s as NSString).size(withAttributes: [.font: f]).width)
+    }
 }
 
 /// Ink on black.
@@ -113,6 +156,11 @@ enum Typo {
     /// 10 semibold caps, tracking 0.4, at 45% (pair with `IslandInk.micro`).
     static let micro = Font.system(size: 10, weight: .semibold, design: .rounded)
     static let microTracking: CGFloat = 0.4
+    /// `body` for measuring text (the marquee): the same size, weight and design as `Typo.body`.
+    static var nsBody: NSFont {
+        let f = NSFont.systemFont(ofSize: 13, weight: .medium)
+        return f.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 13) } ?? f
+    }
 }
 
 extension View {

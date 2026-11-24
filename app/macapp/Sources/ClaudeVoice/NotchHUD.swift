@@ -8,6 +8,7 @@
 // working, plus heard/reply/activity/attention hooks used by AppDelegate.
 
 import AppKit
+import Combine
 import SwiftUI
 
 // MARK: - Model
@@ -114,6 +115,61 @@ final class NotchModel: ObservableObject {
     @Published var page: IslandPage = .home         // Home / Agents / Shelf (Pages.swift)
     var pageDelta = 1                               // +1 when the last page change went right
 
+    // The island's one state (Moment.swift): ranked slots, tint, bubbles and wing widths, recomputed when an
+    // input changes and never from a view body or the pointer poll. The gallery sets it directly (`autoIsland` off).
+    @Published private(set) var island = IslandState()
+    var autoIsland = true
+    var galleryShelf: [ShelfEntry]?   // the gallery shows fixtures on the Shelf page
+    private var islandBag = Set<AnyCancellable>()
+
+    init() {
+        // Every input of the ranking. `@Published` fires before the value lands, so wait one beat.
+        let inputs: [AnyPublisher<Void, Never>] = [
+            $agents.map { _ in }.eraseToAnyPublisher(), $meeting.map { _ in }.eraseToAnyPublisher(),
+            $music.map { _ in }.eraseToAnyPublisher(), $musicPeek.map { _ in }.eraseToAnyPublisher(),
+            $momentPromoted.map { _ in }.eraseToAnyPublisher(), $sharing.map { _ in }.eraseToAnyPublisher(),
+            $fullscreenBelow.map { _ in }.eraseToAnyPublisher(), $liveItems.map { _ in }.eraseToAnyPublisher(),
+            $hint.map { _ in }.eraseToAnyPublisher(), $cards.map { _ in }.eraseToAnyPublisher(),
+            $phase.map { _ in }.eraseToAnyPublisher(), $noNotch.map { _ in }.eraseToAnyPublisher(),
+            RadarStore.shared.$items.map { _ in }.eraseToAnyPublisher(),
+        ]
+        Publishers.MergeMany(inputs)
+            .debounce(for: .milliseconds(30), scheduler: DispatchQueue.main)
+            .sink { [weak self] in self?.refreshIsland() }
+            .store(in: &islandBag)
+        // The clock is an input too: a meeting enters the ten-minute window, a wait turns a day old.
+        let t = Timer(timeInterval: 60, repeats: true) { [weak self] _ in self?.refreshIsland() }
+        t.tolerance = 10
+        RunLoop.main.add(t, forMode: .common)
+        DispatchQueue.main.async { [weak self] in self?.refreshIsland() }
+    }
+
+    /// Recompute `island` from the inputs. Cheap, and a no-op when nothing changed.
+    func refreshIsland(at now: Date = Date()) {
+        guard autoIsland else { return }
+        let next = Moment.state(self, at: now)
+        if let p = momentPromoted, !next.slots.contains(where: { $0.kind == p }) {
+            momentPromoted = nil   // the promoted thing is over; the publisher brings us back here
+            return
+        }
+        guard next != island else { return }
+        // Wings grow out of the notch, shrink back without overshoot; a swap between two slots is interactive.
+        let anim = island.slots.isEmpty ? Motion.open : (next.slots.isEmpty ? Motion.close : Motion.interactive)
+        withAnimation(anim) { island = next }
+        Moment.log(next.slots)
+    }
+
+    /// The gallery and tests: show exactly this island.
+    func setIsland(_ state: IslandState) { autoIsland = false; island = state }
+
+    /// The one card line worth a wing: a meeting about to start, an alert, or "Off the record" (not on a Mac without a notch).
+    var cardLabel: String? {
+        guard phase == .rest, !noNotch else { return nil }
+        if let c = imminentCard { return c.title }
+        if let c = cards.first(where: { $0.kind == "meeting" || $0.kind == "alert" }) { return c.title }
+        return Memory.offRecord ? "Off the record" : nil
+    }
+
     /// The one live thing worth carrying in the closed notch, most urgent first.
     var liveStrip: LiveStrip.Content? {
         let now = Date()
@@ -172,8 +228,7 @@ final class NotchModel: ObservableObject {
     // reflow them), so the closed island at rest grows by at most one `ear` per side, and only
     // while it carries something live. Screens under 1500 pt (a 13" Air) get the left ear only.
 
-    static let ear: CGFloat = IslandMetrics.wing   // v6 D7: balanced wings (plans §2), 40 pt each side
-    var narrowScreen = false
+        var narrowScreen = false
     /// The frontmost app is full screen on the notch's display: rest draws nothing there.
     @Published var fullscreenBelow = false
 
@@ -194,28 +249,11 @@ final class NotchModel: ObservableObject {
 
     /// Closed at rest with something to carry: the ear layout beside the notch.
     /// A Mac without a notch, resting with nothing live: the time and the next meeting (RestLine).
-    var restLine: Bool { noNotch && phase == .rest && !isOpen && !slimMeeting && liveStrip == nil }
+    var restLine: Bool { noNotch && phase == .rest && !isOpen && !slimMeeting && island.slots.isEmpty }
 
+    /// Closed at rest with something live: the wings (slot #1) beside the notch.
     var compactRest: Bool {
-        phase == .rest && !isOpen && !slimMeeting && (liveStrip != nil || restLabel != nil)
-    }
-
-    /// The few characters an ear can hold: "4:59", "12m", "2m", "Now", "18:30". nil when there's no value.
-    func earValue(_ now: Date = Date()) -> String? {
-        switch liveStrip {
-        case .countdown(let i)?:
-            if i.isOpenEnded { return nil }        // keep-awake with no time limit: nothing to count
-            let s = max(0, Int(i.end.timeIntervalSince(now)))
-            return s >= 3600 ? "\(s / 3600)h\(s % 3600 / 60)m" : String(format: "%d:%02d", s / 60, s % 60)
-        case .meeting(_, let start, let end)?:
-            if end <= start { return "\(max(1, Int(now.timeIntervalSince(start) / 60)))m" }
-            let m = Int(ceil(end.timeIntervalSince(now) / 60))
-            return m > 0 ? "\(m)m" : "+\(max(1, -m))m"
-        case .hint?: return "Ask"
-        case .music?: return nil
-        case .agents(let a)?: return a.done ? "✓" : "\(a.needs)"
-        case nil: return restLabel.flatMap(Self.timeLead)
-        }
+        phase == .rest && !isOpen && !slimMeeting && !island.slots.isEmpty
     }
 
     /// "In 2 min · Standup" → "2m", "Now · Standup" → "Now", "18:30 Standup" → "18:30"; nil without a time.
@@ -228,12 +266,17 @@ final class NotchModel: ObservableObject {
         return nil
     }
 
-    /// Two ears, or the left one alone (narrow screens, or nothing for the right to say).
-    /// Notchless screens keep both: there is no notch to straddle, the pair sits side by side.
-    var restRightEar: Bool { earValue() != nil && (!narrowScreen || noNotch) }
-    var restWidth: CGFloat { notchWidth + Self.ear * (restRightEar ? 2 : 1) }
-    /// A left-ear-only island moves left so its gap still sits on the hardware notch.
-    var restShift: CGFloat { compactRest && !restRightEar && !noNotch ? -Self.ear / 2 : 0 }
+    /// Two wings, or the left one alone (narrow screens). Notchless screens keep both: there is no notch to
+    /// straddle, the pair sits side by side.
+    var restRightEar: Bool { !island.slots.isEmpty && (!narrowScreen || noNotch) }
+    /// The island at rest: the notch plus a snug wing each side (IslandState.widths).
+    var restWidth: CGFloat { let w = island.widths(single: !restRightEar); return notchWidth + w.left + w.right }
+    /// Unequal wings move the island so the gap between them still sits on the hardware notch.
+    var restShift: CGFloat {
+        guard compactRest, !noNotch else { return 0 }
+        let w = island.widths(single: !restRightEar)
+        return (w.right - w.left) / 2
+    }
 
     /// Ambient: nothing is drawn unless something is happening.
     var visible: Bool {
@@ -244,7 +287,7 @@ final class NotchModel: ObservableObject {
         // In a call, nothing is drawn unless you reach for it: on macOS 15.4+ screen capture
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil || tourOn
-            || (imminentCard != nil && !meeting.active) || liveStrip != nil
+            || (imminentCard != nil && !meeting.active) || liveStrip != nil || island.slots.contains { $0.kind != .card }
             || (noNotch && !meeting.active) || cueLinger || shelfHover
     }
 }
@@ -272,6 +315,8 @@ final class JarvisHUD {
     private let windowSize = CGSize(width: 700, height: 720)
 
     init() {
+        // `--island-gallery`: the gallery window instead of the real notch panel (IslandGallery.swift).
+        if IslandGallery.requested { DispatchQueue.main.async { IslandGallery.show() }; return }
         DispatchQueue.main.async { self.setUp() }
     }
 
@@ -539,10 +584,10 @@ final class JarvisHUD {
     /// The model changed (debounced): follow the island with the catcher, retire the window if
     /// nothing is drawn and nothing is polling to notice.
     private func modelSettled() {
-        Moment.logIfChanged(model)   // v6 D1: logs the ranked slots when they change (Moment.swift)
         placeCatcher()
         guard let panel else { return }
         if !model.visible, panel.isVisible, pollTimer == nil { scheduleRetire() }
+        else if model.visible, !panel.isVisible { ensureOnScreen() }   // a slot appeared (a meeting window opened, someone is waiting)
     }
 
     /// The catcher stays out of full-screen spaces (the menu bar slides down there) and shares.
@@ -876,7 +921,7 @@ final class JarvisHUD {
                 : CGRect(x: f.midX - 240, y: f.maxY - 140, width: 480, height: 140)
             r = measured.union(wake)
             // The detached bubbles (v6 D3) sit to the right of the island: the pointer there keeps us armed.
-            let n = Moment.bubbles(Moment.now(model)).count
+            let n = model.island.bubbleCount
             if n > 0 {
                 r = r.union(CGRect(x: f.minX + islandRect.maxX, y: f.maxY - islandRect.maxY,
                                    width: IslandMetrics.bubbleZoneWidth(n), height: islandRect.height))
@@ -1417,16 +1462,17 @@ struct Island: View {
 
     private var slimMeeting: Bool { model.slimMeeting }
     @Namespace private var avatarNS   // v6 D4: the avatar flies from the left wing to the Home header
+    @Namespace private var islandNS   // v7: a promoted bubble's glyph flies into the wing, the wing's into a bubble
     @State private var pull: CGFloat = 0   // v6 D5: swipe-on-notch progress 0…1 (Pages.swift, NotchSwipe)
 
     private var width: CGFloat { baseWidth + (model.shelfHover ? 16 : 0) }   // ~8 pt each side while a drag hovers
 
     private var baseWidth: CGFloat {
-        if slimMeeting { return model.notchWidth > 0 ? model.notchWidth + 40 : 2 * NotchModel.ear }
+        if slimMeeting { return model.notchWidth > 0 ? model.notchWidth + 40 : 2 * IslandMetrics.wingLeft.upperBound }
         if model.restLine { return RestLine.width(model) }
-        // Closed at rest: never more than the notch plus one ear a side (see NotchModel.ear).
+        // Closed at rest: never more than the notch plus one ear a side (see IslandState.widths).
         if model.compactRest { return model.restWidth }
-        if model.noNotch, model.phase == .rest, !model.isOpen { return 2 * NotchModel.ear }
+        if model.noNotch, model.phase == .rest, !model.isOpen { return 2 * IslandMetrics.wingLeft.upperBound }
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
         if model.isOpen, model.phase == .rest { return IslandMetrics.expandedSize.width }   // v6 Home: 600 wide
         if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
@@ -1461,7 +1507,7 @@ struct Island: View {
                     .onTapGesture { onToggle() }
                     .transition(.opacity)
             } else if model.compactRest {
-                RestEars(model: model)
+                RestEars(model: model, ns: islandNS)
                     .contentShape(Rectangle())
                     .onTapGesture { onToggle() }
                     .transition(.opacity)
@@ -1472,9 +1518,9 @@ struct Island: View {
             }
             if model.isOpen {
                 content
-                    .padding(.horizontal, topRadius + 14)   // clear of the ears
-                    .padding(.top, 8)
-                    .padding(.bottom, 22)
+                    .padding(.horizontal, topRadius + IslandMetrics.pad)   // clear of the concave ears, then 14 pt: never drawn to the edge
+                    .padding(.top, IslandMetrics.gap)
+                    .padding(.bottom, IslandMetrics.pad)
                     .transition(.asymmetric(
                         insertion: .opacity.combined(with: .offset(y: Motion.reduce ? 0 : -4))
                             .animation(Motion.contentIn),
@@ -1507,13 +1553,7 @@ struct Island: View {
                                        startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         )
         .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
-        .overlay(
-            // v6 key-line (IslandMetrics): 1 pt inside the edge, in the live thing's colour at 35%.
-            // Only while the closed island shows a wing; idle draws none.
-            NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
-                .stroke(IslandMetrics.keyline(model.compactRest ? Moment.now(model).first?.tint : nil) ?? .clear,
-                        lineWidth: IslandMetrics.keylineWidth)
-        )
+        .overlay(IslandKeyline(tint: model.compactRest ? model.island.tint : nil, topRadius: topRadius, bottomRadius: bottomRadius))
         .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
         .overlay {
             // v6 D6: the thinking aura, only while Jarvis is thinking or speaking (Aura.swift).
@@ -1531,9 +1571,9 @@ struct Island: View {
         .animation(Motion.state, value: model.shelfHover)
         .animation(model.visible ? Motion.open : Motion.close, value: model.visible)
         .environment(\.colorScheme, .dark)
-        // v6 D3: the detached bubbles for slots #2 and #3, 6 pt off the island's right edge (Bubbles.swift).
-        .overlay(alignment: .topLeading) {
-            BubbleRail(model: model)
+        // The detached bubbles for slots #2 and #3 emerge from behind the island's right edge (Bubbles.swift).
+        .background(alignment: .topLeading) {
+            BubbleRail(model: model, ns: islandNS)
                 .offset(x: width, y: (model.barHeight - IslandMetrics.bubbleSize) / 2)
         }
         .offset(x: model.restShift)   // left ear only: keep the gap on the hardware notch
@@ -1563,8 +1603,9 @@ struct Island: View {
                 leftLabel
             }
             Spacer(minLength: model.notchWidth > 0 ? model.notchWidth + 8 : 6)
-            if model.isOpen && model.phase == .rest && !model.meeting.active && model.cards.isEmpty {
-                RightEarView(model: model)   // smart right ear (RightEar.swift); replaces the clock
+            if model.isOpen && model.phase == .rest && !model.tourOn {
+                PageDots(model: model)   // Home · Agents · Shelf (Pages.swift)
+                    .transition(.islandIn)
             } else if !(model.phase == .rest && !model.isOpen && model.liveStrip != nil) {
                 rightAccessory
             }
@@ -1700,7 +1741,7 @@ struct Island: View {
     }
 
     @ViewBuilder private var content: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: IslandMetrics.pad) {
             let h = hero
             HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
                     titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,

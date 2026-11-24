@@ -8,92 +8,166 @@
 import AppKit
 import SwiftUI
 
+/// The compact wings: slot #1 of the island state, balanced around the hardware notch.
+/// Left: the thing's symbol (or a person's initials). Right: its value ("6m", "2d", a ticking clock, music bars).
+/// Each half is as wide as its content needs (28–40 left, 28–56 right), snug to the notch, nothing padded between. On a narrow screen only the left
+/// wing is drawn and it carries the value when there is one.
 struct RestEars: View {
     @ObservedObject var model: NotchModel
-
-    private let amber = Color(red: 1.0, green: 0.74, blue: 0.30)
-    private let green = Color(red: 0.15, green: 0.80, blue: 0.25)
-
-    /// Only a running countdown or a call needs a clock; everything else is still.
-    private var tick: Double? {
-        switch model.liveStrip {
-        case .countdown?: return 1
-        case .meeting?: return 30
-        default: return nil
-        }
-    }
+    var ns: Namespace.ID
 
     var body: some View {
         Group {
-            if let tick {
-                TimelineView(.periodic(from: .now, by: tick)) { tl in ears(model.earValue(tl.date)) }
-            } else {
-                ears(model.earValue())
-            }
+            if let slot = model.island.wings { wings(slot) }
         }
         .frame(height: model.barHeight)
     }
 
-    private func ears(_ value: String?) -> some View {
-        let ear = NotchModel.ear
-        let isHint: Bool = { if case .hint? = model.liveStrip { return true }; return false }()
-        // One ear: it carries the value (the countdown, the time) unless the icon says more (a hint, music).
-        let leftValue = !model.restRightEar && !isHint ? value : nil
+    private func wings(_ slot: MomentSlot) -> some View {
+        let single = !model.restRightEar
+        let w = model.island.widths(single: single)
+        let valueOnLeft = single && slot.kind != .hint && slot.kind != .music && (slot.value != nil || slot.clock != nil)
         return HStack(spacing: 0) {
             Group {
-                if let v = leftValue { valueText(v) } else { icon }
+                if valueOnLeft { WingValue(slot: slot) } else { WingMark(slot: slot, dayAccent: model.dayPhase.accent, ns: ns) }
             }
-            .frame(width: ear - 8)
-            .padding(.leading, 8)                       // clear of the concave top corner
-            Color.clear.frame(width: model.notchWidth)  // the camera
-            if model.restRightEar, let v = value {
-                valueText(v)
-                    .frame(width: ear - 8)
-                    .padding(.trailing, 8)
+            .frame(width: w.left)
+            Color.clear.frame(width: model.notchWidth)   // the camera
+            if !single {
+                WingValue(slot: slot, accent: model.dayPhase.accent)
+                    .frame(width: w.right)
             }
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(slot.label)
     }
+}
 
-    private var tint: Color {
-        switch model.liveStrip {
-        case .countdown(let i)?: return i.kind == .timer ? amber : model.dayPhase.accent
-        case .meeting?: return green
-        case .agents(let a)?: return a.done ? mint : amber
-        default: return model.cards.contains { $0.draft != nil } ? amber : .white.opacity(0.85)
+/// The key-line (plans §2): a 1 pt line just inside the island's edge, in the live thing's colour at 35%.
+/// A new colour crossfades in (the old line fades out as the new one fades in); nothing at all is drawn when
+/// there is no tint. It is a 2 pt stroke clipped to the shape, so only the inner half shows, and the top edge
+/// (the screen's own edge) is masked off.
+struct IslandKeyline: View {
+    var tint: Color?
+    var topRadius: CGFloat
+    var bottomRadius: CGFloat
+
+    var body: some View {
+        ZStack {
+            if let line = IslandMetrics.keyline(tint) {
+                let shape = NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+                shape.stroke(line, lineWidth: IslandMetrics.keylineWidth * 2)
+                    .clipShape(shape)
+                    .mask(Rectangle().padding(.top, IslandMetrics.keylineWidth * 2))
+                    .id(IslandKeyline.key(tint))
+                    .transition(.opacity)
+            }
         }
+        .allowsHitTesting(false)
+        .animation(Motion.content, value: IslandKeyline.key(tint))
     }
 
-    private func valueText(_ s: String) -> some View {
-        Text(s).font(.system(size: 11, weight: .semibold).monospacedDigit())
-            .foregroundColor(tint.opacity(0.95))
-            .lineLimit(1).minimumScaleFactor(0.75)
-    }
+    /// Colours aren't Hashable; the key is what a change of tint is detected by.
+    static func key(_ c: Color?) -> String { c.map { "\($0.description)" } ?? "none" }
+}
 
-    @ViewBuilder private var icon: some View {
-        switch model.liveStrip {
-        case .countdown(let i)?:
-            Image(systemName: i.kind == .timer ? "timer" : "bell.fill")
-                .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
-        case .meeting?: InCallDot()
-        case .music(let m)?:
-            // v6 D7: a soft glow behind the music mark (plans §4). No album art yet: NowPlaying carries none.
-            MusicBars(color: model.dayPhase.accent, playing: m.playing)
-                .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(model.dayPhase.accent.opacity(0.35))
-                        .blur(radius: 10)
-                )
-        case .agents(let a)?:
-            Image(systemName: a.done ? "checkmark.circle.fill" : "circle.lefthalf.filled")
-                .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
-        case .hint(let h)?:
-            Image(systemName: h.symbol).font(.system(size: 11, weight: .semibold)).foregroundColor(model.dayPhase.accent)
-        case nil:
-            Reactor(mode: model.dayPhase == .night ? .sleep : .idle,
-                    color: model.cards.contains { $0.draft != nil } ? amber : model.dayPhase.accent,
-                    size: 18, running: false)
+/// The left wing: what it is.
+struct WingMark: View {
+    let slot: MomentSlot
+    var dayAccent: Color
+    var ns: Namespace.ID
+
+    var body: some View {
+        Group {
+            if slot.kind == .music {
+                AlbumMark(color: dayAccent)
+            } else if slot.kind == .liveCall {
+                InCallDot()
+            } else if let ini = slot.initials {
+                Text(ini)
+                    .font(Typo.micro).foregroundStyle(slot.tint ?? IslandInk.title)
+                    .frame(width: IslandMetrics.avatarChip, height: IslandMetrics.avatarChip)
+                    .background(Circle().fill(IslandMetrics.fill2))
+            } else if slot.kind == .agentAsking {
+                // Needs you: the one solid mark, so it reads at a glance.
+                Image(systemName: slot.symbol)
+                    .font(.system(size: IslandMetrics.glyph, weight: .heavy, design: .rounded))
+                    .foregroundStyle(Color.black)
+                    .frame(width: IslandMetrics.askMark, height: IslandMetrics.askMark)
+                    .background(Circle().fill(slot.tint ?? IslandInk.title))
+            } else {
+                Image(systemName: slot.symbol)
+                    .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                    .foregroundStyle(slot.tint ?? IslandInk.title)
+            }
         }
+        .matchedGeometryEffect(id: slot.kind, in: ns)
+        .id(slot.id)
+        .transition(.islandIn)
+    }
+}
+
+/// The right wing: how much / how long.
+struct WingValue: View {
+    let slot: MomentSlot
+    var accent: Color = IslandColor.thinking
+
+    var body: some View {
+        Group {
+            if let clock = slot.clock {
+                switch clock {
+                case .countdown(let end):
+                    TimelineView(.periodic(from: .now, by: 1)) { tl in text(Self.countdown(end, tl.date)) }
+                case .elapsed(let since):
+                    TimelineView(.periodic(from: .now, by: 30)) { tl in text(Self.elapsed(since, tl.date)) }
+                }
+            } else if let v = slot.value {
+                text(v)
+            } else if slot.kind == .music {
+                MusicBars(color: accent, playing: true)
+            }
+        }
+        .id(slot.id)
+        .transition(.islandIn)
+    }
+
+    private func text(_ s: String) -> some View {
+        Text(s)
+            .font(Typo.meta.weight(.semibold)).monospacedDigit()
+            .contentTransition(.numericText())
+            .foregroundStyle(slot.tint ?? IslandInk.title)
+            .lineLimit(1).minimumScaleFactor(IslandMetrics.minTextScale)
+    }
+
+    /// "4:59", "1h05m".
+    static func countdown(_ end: Date, _ now: Date) -> String {
+        let s = max(0, Int(end.timeIntervalSince(now)))
+        return s >= 3600 ? "\(s / 3600)h\(String(format: "%02d", s % 3600 / 60))m" : String(format: "%d:%02d", s / 60, s % 60)
+    }
+
+    /// "12m", "1h".
+    static func elapsed(_ since: Date, _ now: Date) -> String {
+        let m = max(1, Int(now.timeIntervalSince(since) / 60))
+        return m >= 60 ? "\(m / 60)h" : "\(m)m"
+    }
+}
+
+/// Now playing in the left wing: a 20 pt tile in the day's accent with a soft glow behind it
+/// (NowPlaying carries no artwork yet; when it does, the picture replaces the tile, same size, same glow).
+struct AlbumMark: View {
+    var color: Color
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: IslandMetrics.artRadius, style: .continuous)
+            .fill(LinearGradient(colors: [color.opacity(0.95), color.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
+            .frame(width: IslandMetrics.art, height: IslandMetrics.art)
+            .overlay(Image(systemName: "music.note")
+                .font(.system(size: IslandMetrics.glyph, weight: .bold, design: .rounded)).foregroundStyle(Color.black.opacity(0.55)))
+            .background(
+                RoundedRectangle(cornerRadius: IslandMetrics.artRadius, style: .continuous)
+                    .fill(color.opacity(IslandMetrics.albumGlowOpacity))
+                    .blur(radius: IslandMetrics.albumGlowBlur)
+            )
     }
 }
 
@@ -139,8 +213,8 @@ enum NotchDisplay {
 struct RestLine: View {
     @ObservedObject var model: NotchModel
 
-    private let amber = Color(red: 1.0, green: 0.74, blue: 0.30)
-    private let green = Color(red: 0.15, green: 0.80, blue: 0.25)
+    private let amber = IslandColor.asking
+    private let green = IslandColor.call
 
     struct Next { let title: String; let when: String; let spoken: String; let tint: Color }
 
