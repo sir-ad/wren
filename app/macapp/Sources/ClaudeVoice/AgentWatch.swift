@@ -3,7 +3,7 @@
 // `jarvis-agent hook` (fed by Claude Code hooks) keeps ~/.jarvis/state/agents.json current. This watches that
 // file with a file-system event source (no polling) and turns it into:
 //  • a held amber glow and "◐ project needs you" while any agent waits on you,
-//  • a green flash and "✓ project done" for 6 s when one finishes,
+//  • a green flash and "✓ project done" as a Peek (5 s, held on hover) when one finishes,
 //  • one row per session on hover (click jumps to its terminal).
 // During a screen share the notch is hidden; labels also fall back to counts only, never project names.
 // T5 adds the `asking` state (a permission prompt waiting on you; AgentAsk.swift shows the Allow/Deny panel).
@@ -35,7 +35,7 @@ struct AgentStrip: Equatable {
 
 struct AgentSnapshot: Equatable {
     var sessions: [AgentSession] = []
-    var finished: String?          // project that just finished: shown for 6 s
+    var finished: String?          // project that just finished: shown as a Peek
 
     var needs: [AgentSession] { sessions.filter { $0.needsYou } }
 
@@ -65,7 +65,6 @@ final class AgentWatch {
     private weak var model: NotchModel?
     private var source: DispatchSourceFileSystemObject?
     private var pending: DispatchWorkItem?
-    private var flash: DispatchWorkItem?
     private var previous: [String: AgentSession.State] = [:]
     private var lastData: Data?
     private let path = NSString(string: "~/.jarvis/state/agents.json").expandingTildeInPath
@@ -114,7 +113,7 @@ final class AgentWatch {
     private func load(initial: Bool) {
         guard let model else { return }
         guard Self.enabled else {
-            flash?.cancel(); previous = [:]; lastData = nil
+            PeekHost.shared.dismiss("disabled", kind: "agent-done"); previous = [:]; lastData = nil
             if !model.agents.sessions.isEmpty || model.agents.finished != nil { model.agents = AgentSnapshot() }
             model.clearHold(); onChange(); return
         }
@@ -140,8 +139,8 @@ final class AgentWatch {
         snap.sessions = sessions
         let needs = snap.needs.count
         if needs > 0 || sessions.isEmpty { snap.finished = nil; finished = nil }   // a waiting agent outranks a finish
-        else if let f = finished { snap.finished = f }
         model.agents = snap
+        if needs > 0 || sessions.isEmpty { PeekHost.shared.dismiss("needs you", kind: "agent-done") }
 
         if needs > 0 {
             if !hadNeeds { jarvisLog("agents: cue needsYou (held) · \(needs) waiting"); model.fire(.needsYou) }
@@ -149,16 +148,13 @@ final class AgentWatch {
             jarvisLog("agents: cue cleared"); model.clearHold()
         }
         if let f = finished, needs == 0 {
-            jarvisLog("agents: cue done · \(f) (shown 6 s)")
+            jarvisLog("agents: cue done · \(f) (peek)")
             model.fire(.done)
-            flash?.cancel()
-            let w = DispatchWorkItem { [weak self] in
-                guard let self, let m = self.model else { return }
-                m.agents.finished = nil
-                jarvisLog("agents: done flash ended"); self.onChange()
-            }
-            flash = w
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6, execute: w)
+            PeekHost.shared.present(kind: "agent-done", priority: 1, show: { [weak self] in
+                self?.model?.agents.finished = f; self?.onChange()
+            }, hide: { [weak self] in
+                self?.model?.agents.finished = nil; self?.onChange()
+            })
             if Self.speakDone { onFinished(f) }
         }
         onChange()

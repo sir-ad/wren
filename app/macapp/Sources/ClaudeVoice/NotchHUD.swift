@@ -259,7 +259,6 @@ final class JarvisHUD {
     private var pollTimer: Timer?
     private var hoverSince: Date?
     private var collapseWork: DispatchWorkItem?
-    private var peekWork: DispatchWorkItem?
     private let cards = CardFeed()
     let floating = FloatingCards()
 
@@ -822,8 +821,8 @@ final class JarvisHUD {
         RunLoop.main.add(refresh, forMode: .common)
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self, self.model.musicPeek else { return }
-            withAnimation(Motion.close) { self.model.musicPeek = false }
+            guard self != nil else { return }
+            PeekHost.shared.dismiss("app switch", kind: "music")
         }
     }
 
@@ -905,6 +904,7 @@ final class JarvisHUD {
                 ensureOnScreen()
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
                 withAnimation(Motion.open) { model.hovering = true }
+                PeekHost.shared.hover(true)
                 collapseWork?.cancel()
             }
         } else {
@@ -912,6 +912,7 @@ final class JarvisHUD {
             if panel.isKeyWindow || model.pinned { return }   // typing, or pinned open: stay open
             if model.hovering {
                 withAnimation(Motion.close) { model.hovering = false }
+                PeekHost.shared.hover(false)
                 switch model.phase {
                 case .done, .attention, .dictDone, .dictFailed: scheduleCollapse(after: 2.5)
                 default: break
@@ -947,15 +948,9 @@ final class JarvisHUD {
     }
 
     private func peek() {
-        peekWork?.cancel()
-        ensureOnScreen()
-        withAnimation(Motion.open) { model.peeking = true }
-        chime("Pop")
-        let w = DispatchWorkItem { [weak self] in
-            withAnimation(Motion.close) { self?.model.peeking = false }
-        }
-        peekWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
+        PeekHost.shared.present(kind: "card", show: { [weak self] in
+            self?.ensureOnScreen(); self?.model.peeking = true; self?.chime("Pop")
+        }, hide: { [weak self] in self?.model.peeking = false })
     }
 
     // Moments -----------------------------------------------------------------------
@@ -1058,11 +1053,12 @@ final class JarvisHUD {
         DispatchQueue.main.async {
             let changed = m?.title != self.model.music?.title
             self.model.music = m
-            if m == nil || m?.playing == false { withAnimation(Motion.close) { self.model.musicPeek = false } }
+            if m == nil || m?.playing == false { PeekHost.shared.dismiss("stopped", kind: "music") }
             guard changed, let m, m.playing, self.model.phase == .rest, !self.model.sharing, !self.model.meeting.active else { return }
-            // The bar stays while the song plays and steps aside the moment you switch apps.
-            self.ensureOnScreen()
-            withAnimation(Motion.state) { self.model.musicPeek = true }
+            // A peek like the rest; it also steps aside the moment you switch apps.
+            PeekHost.shared.present(kind: "music", show: { [weak self] in
+                self?.ensureOnScreen(); self?.model.musicPeek = true
+            }, hide: { [weak self] in self?.model.musicPeek = false })
         }
     }
 
@@ -1127,6 +1123,7 @@ final class JarvisHUD {
 
     private func dismissNow() {
         collapseWork?.cancel()
+        PeekHost.shared.dismiss("collapse")
         withAnimation(Motion.close) {
             model.hovering = false
             model.peeking = false
@@ -1415,7 +1412,7 @@ struct Island: View {
         .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)
         .animation(Motion.state, value: model.isWide)
         .animation(Motion.state, value: restLabel)
-        .animation(Motion.state, value: model.liveStrip)
+        .animation(model.liveStrip == nil ? Motion.close : (model.musicPeek || model.agents.finished != nil ? Motion.open : Motion.state), value: model.liveStrip)
         .animation(Motion.state, value: slimMeeting)
         .animation(model.visible ? Motion.open : Motion.close, value: model.visible)
         .environment(\.colorScheme, .dark)
@@ -1430,7 +1427,7 @@ struct Island: View {
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
                 LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
-                    .transition(.opacity)
+                    .transition(.peek)
             } else {
                 // Still when it's just showing a label (e.g. "In 2 min · Standup"): no idle ticking.
                 Reactor(mode: compactMode, color: compactColor, size: 24,
