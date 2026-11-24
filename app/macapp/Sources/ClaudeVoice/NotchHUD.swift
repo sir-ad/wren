@@ -111,6 +111,8 @@ final class NotchModel: ObservableObject {
     @Published var insights: [MeetingInsight] = []      // this call's live intelligence
     @Published var meetingSpan: (start: Date, end: Date)?
     @Published var momentPromoted: MomentKind?      // a bubble the user tapped (Moment.swift, Bubbles.swift)
+    @Published var page: IslandPage = .home         // Home / Agents / Shelf (Pages.swift)
+    var pageDelta = 1                               // +1 when the last page change went right
 
     /// The one live thing worth carrying in the closed notch, most urgent first.
     var liveStrip: LiveStrip.Content? {
@@ -261,6 +263,7 @@ final class JarvisHUD {
     private var islandRect: CGRect = .zero // window coords, top-left origin
     private var pollTimer: Timer?
     private var hoverSince: Date?
+    private var hoverOutSince: Date?       // v6 D5: when the pointer left the open sheet (0.10 s exit delay)
     private var collapseWork: DispatchWorkItem?
     private let cards = CardFeed()
     let floating = FloatingCards()
@@ -907,6 +910,7 @@ final class JarvisHUD {
         trail.append((ProcessInfo.processInfo.systemUptime, m))
         if trail.count > 8 { trail.removeFirst(trail.count - 8) }
         if inside {
+            hoverOutSince = nil
             if hoverSince == nil { hoverSince = Date() }
             let dwell = intentDwell(at: m, frame: f)
             if dwell == nil, !model.hovering { hoverSince = Date() }   // skimming: restart the clock
@@ -921,6 +925,12 @@ final class JarvisHUD {
             hoverSince = nil
             if panel.isKeyWindow || model.pinned { return }   // typing, or pinned open: stay open
             if model.hovering {
+                // v6 D5: the pointer must stay out for the hover-exit delay, so a twitch doesn't close the sheet.
+                let out = hoverOutSince ?? Date()
+                hoverOutSince = out
+                guard Date().timeIntervalSince(out) >= Motion.hoverExit else { return }
+                hoverOutSince = nil
+                model.page = .home
                 withAnimation(Motion.close) { model.hovering = false }
                 PeekHost.shared.hover(false)
                 switch model.phase {
@@ -1385,6 +1395,7 @@ struct Island: View {
 
     private var slimMeeting: Bool { model.slimMeeting }
     @Namespace private var avatarNS   // v6 D4: the avatar flies from the left wing to the Home header
+    @State private var pull: CGFloat = 0   // v6 D5: swipe-on-notch progress 0…1 (Pages.swift, NotchSwipe)
 
     private var width: CGFloat { baseWidth + (model.shelfHover ? 16 : 0) }   // ~8 pt each side while a drag hovers
 
@@ -1446,9 +1457,17 @@ struct Island: View {
                         insertion: .opacity.combined(with: .offset(y: Motion.reduce ? 0 : -4))
                             .animation(Motion.contentIn),
                         removal: .opacity.animation(Motion.contentOut)))
+                    .opacity(model.hovering ? 1 - 0.3 * pull : 1)   // v6 D5: content dims to 0.7 while a swipe-up closes it
             }
         }
         .frame(width: width, alignment: .top)
+        // v6 D5: swipe down on the notch opens it, swipe up closes it; the squeeze follows the drag.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 8)
+                .onChanged { pull = NotchSwipe.progress($0.translation.height, open: model.hovering) }
+                .onEnded { v in NotchSwipe.ended(v.translation.height, model: model); pull = 0 }
+        )
+        .scaleEffect(1 + pull * 0.01, anchor: .top)
         .animation(Motion.state, value: width)   // widgets arriving widen the sheet smoothly, not in a snap
         .overlay(ScanSweep(color: model.dayPhase.accent, trigger: model.isOpen))
         .colorMultiply(model.dayPhase == .night ? Color(white: 0.84) : .white) // dimmer at night
@@ -1678,9 +1697,11 @@ struct Island: View {
             case .rest where model.moment != nil:
                 if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
             case .rest:
-                // v6 Home (Home.swift): NOW · NEXT · LAST, then the ask field and the cards below.
-                HomeZones(model: model)
-                restPanel(agents: false)
+                // v6 pages (Pages.swift): Home = NOW · NEXT · LAST (Home.swift), the ask field and cards; Agents; Shelf.
+                IslandPages(model: model) {
+                    HomeZones(model: model)
+                    restPanel(agents: false)
+                }
             case .listening, .transcribing:
                 restPanel()
             default:

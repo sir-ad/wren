@@ -156,7 +156,7 @@ struct HomeZones: View {
 }
 
 /// One NOW row: an agent session with its state dot, title and live activity. Tap jumps to its window.
-private struct AgentNowRow: View {
+struct AgentNowRow: View {
     let session: AgentSession
 
     private var color: Color {
