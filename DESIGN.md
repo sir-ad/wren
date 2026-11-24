@@ -100,17 +100,28 @@ motion:
   # Responsive family: springs, interruptible. Defined once, in `enum Motion`
   # (NotchHUD.swift). bin/jarvis-design-tokens checks the code matches.
   open:
-    duration: 440ms
-    timingFunction: "spring(response: 0.44, dampingFraction: 0.86)"
-    reducedDuration: 180ms
+    duration: 420ms
+    timingFunction: "spring(response: 0.42, dampingFraction: 0.80)"
+    reducedDuration: 150ms
   close:
-    duration: 320ms
-    timingFunction: "spring(response: 0.32, dampingFraction: 0.95)"
-    reducedDuration: 140ms
+    duration: 450ms
+    timingFunction: "spring(response: 0.45, dampingFraction: 1.0)"
+    reducedDuration: 150ms
   state:
     duration: 300ms
     timingFunction: "spring(response: 0.3, dampingFraction: 0.9)"
     reducedDuration: 120ms
+  interactive:
+    duration: 380ms
+    timingFunction: "spring(response: 0.38, dampingFraction: 0.80)"
+    reducedDuration: 150ms
+  content:
+    duration: 350ms
+    timingFunction: ease-in-out
+  content-in:
+    duration: 220ms
+    delay: 60ms
+    timingFunction: ease-out
   hover:
     duration: 120ms
     timingFunction: ease-out
@@ -360,10 +371,14 @@ Depth is light over dark, not shadow.
 
 - **The authored moment:** the island grows out of the notch while the eyes open.
 - **Responsive family** (springs, interruptible). The token is `enum Motion` in `NotchHUD.swift`; don't redefine it:
-  - `Motion.open` `spring(0.44, 0.86)`; `Motion.close` `spring(0.32, 0.95)`, faster than open; `Motion.state` `spring(0.3, 0.9)`.
+  - `Motion.open` `spring(0.42, 0.80)` (the shape grows); `Motion.close` `spring(0.45, 1.0)` (shrinks, no overshoot); `Motion.state` `spring(0.3, 0.9)`; `Motion.interactive` `spring(0.38, 0.80)` (drag, swipe, hover nudge); `Motion.content` ease-in-out 0.35 s.
+  - `AnyTransition.contentIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn`, which starts 0.06 s after the shape.
+  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`).
+  - Nothing lasts longer than 2 s, except the ambient glow loop. Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
+  - Sizes, radii and the key-line live in `IslandMetrics` (IslandMetrics.swift).
   - Hover feedback: ease-out 0.12 s (`motion.hover`). Acknowledge "stop" and "not now" in under 150 ms.
 - **Ambient family** (authored, once per occasion): rings draw in over 0.7 s, the scan sweep takes 0.75 s, moments hold for 7 s.
-- **Reduce Motion:** `Motion.reduce` swaps every spring for a fade of 0.12–0.18 s. The eyes stop following the pointer and stop blinking. The scan sweep doesn't run.
+- **Reduce Motion:** `Motion.reduce` swaps every spring for a fade of 0.12–0.15 s. The eyes stop following the pointer and stop blinking. The scan sweep doesn't run.
 - **Nothing animates while the notch is closed.** Loops run only while visible. No polling loops to make things feel live.
 
 ## Voice & Content
@@ -641,5 +656,6 @@ A contract, not a goal. A component that breaks it isn't done.
 
 ## Change log
 
+- **2026-11-24 · v6 D0.** Motion tokens replaced per plans/v6-island.md §3 (`open` 0.42/0.80, `close` 0.45/1.0, new `interactive`, `content`, `stagger`, `hoverExit`, `dropClose`, `AnyTransition.contentIn`). Island sizes and radii moved to `IslandMetrics.swift`.
 - **2026-11-23 · v2.** Adopted Google Labs' DESIGN.md format: tokens in YAML front matter generating `Theme.swift` (`HUDColor`, `HUDInk`, `HUDType`, `HUDRadius`, `HUDSpace`); `enum Motion` documented as the motion token. Added Character, Surfaces (target six), component specs with states, Patterns (approval queue, confirmation, error, empty, memory receipt, undo, live slots), UI copy rules, the accessibility contract, budgets, `bin/jarvis-design-lint` with a baseline, and the contrast table. Type scale replaces "11–14.5 pt" (29 sizes in code) with eight steps, nothing under 10 pt. Night dimming gets a 0.5 floor after the contrast check found 3.8:1. All v1 identity rules, glass rules, moments and "Never" items carried over.
 - **2026-11-23 · v1.x.** Glass rules (one `Glass` component, always scrimmed, solid reading surfaces) and ambient-information rules (Phase 3).
