@@ -26,6 +26,7 @@ struct AgentSession: Equatable, Identifiable {
     var title: String? = nil       // v6: the session's name (its first prompt); the card falls back to the project
     var activity: String? = nil    // v6: the live phrase, e.g. "Editing Foo.swift"; crossfades when it changes
     var steps: Int? = nil
+    var started: Date? = nil       // v7: when this run began (the entry's `started`, else the first time we saw it)
     var needsYou: Bool { state == .needsYou || state == .asking }
 }
 
@@ -112,9 +113,42 @@ final class AgentWatch {
                                 agent: o["agent"] as? String,
                                 title: (o["title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
                                 activity: (o["activity"] as? String).flatMap { $0.isEmpty ? nil : $0 },
-                                steps: o["steps"] as? Int)
+                                steps: o["steps"] as? Int,
+                                started: (o["started"] as? Double).map { Date(timeIntervalSince1970: $0 > 1e11 ? $0 / 1000 : $0) })
         }
-        .sorted { ($0.needsYou ? 0 : 1, -$0.ts.timeIntervalSince1970) < ($1.needsYou ? 0 : 1, -$1.ts.timeIntervalSince1970) }
+        .filter { s in !(s.state == .done && (Self.dismissed[s.id].map { s.ts <= $0 } ?? false)) }   // swiped away, until it runs again
+        .sorted { AgentRows.before($0, $1) }
+    }
+
+    /// v7: `started` falls back to the first time we saw the run. It resets when a finished or waiting run goes back
+    /// to work, and is forgotten once the session leaves the file.
+    private var firstSeen: [String: Date] = [:]
+
+    private func resolveStarted(_ sessions: [AgentSession]) -> [AgentSession] {
+        let now = Date()
+        var out = sessions
+        for i in out.indices {
+            let s = out[i]
+            if s.started == nil {
+                if previous[s.id] != nil, previous[s.id] != .working, s.state == .working { firstSeen[s.id] = now }
+                else if firstSeen[s.id] == nil { firstSeen[s.id] = min(s.ts, now) }
+                out[i].started = firstSeen[s.id]
+            } else {
+                firstSeen[s.id] = s.started
+            }
+        }
+        firstSeen = firstSeen.filter { id, _ in out.contains { $0.id == id } }
+        return out
+    }
+
+    /// Done rows the user swiped away: id → the `ts` they were dismissed at. A newer event brings the row back.
+    static var dismissed: [String: Date] = [:]
+
+    /// Swipe-left on a Done row: remove it from the notch (the file is left alone).
+    static func dismiss(_ s: AgentSession, from model: NotchModel) {
+        dismissed[s.id] = s.ts
+        model.agents.sessions.removeAll { $0.id == s.id }
+        jarvisLog("agents: dismissed \(s.project) (done)")
     }
 
     private func load(initial: Bool) {
@@ -127,7 +161,7 @@ final class AgentWatch {
         let data = FileManager.default.contents(atPath: path) ?? Data()
         if !initial, data == lastData { return }
         lastData = data
-        let sessions = parse(data)
+        let sessions = resolveStarted(parse(data))
 
         // Transitions. The first read after launch only seeds the baseline: nothing flashes for history.
         var finished: String?
@@ -175,11 +209,14 @@ final class AgentWatch {
         "Hyper": "co.zeit.hyper", "kitty": "net.kovidgoyal.kitty", "alacritty": "org.alacritty",
         "cursor": "com.todesktop.230313mzl4w4u92", "zed": "dev.zed.Zed", "tmux": "com.apple.Terminal",
     ]
+    private static let fallbackBundle = "com.apple.Terminal"
 
+    /// v7 (L9): only terminals we know. A bundle id written into agents.json is accepted only if it is on this
+    /// list; anything else opens Terminal, so a planted `term` can't make Jarvis launch an arbitrary app.
     static func bundleID(for term: String) -> String {
         if let b = termBundles[term] { return b }
-        if term.contains("."), NSWorkspace.shared.urlForApplication(withBundleIdentifier: term) != nil { return term }
-        return "com.apple.Terminal"
+        if Set(termBundles.values).contains(term) { return term }
+        return fallbackBundle
     }
 
     static func jump(to s: AgentSession) {
@@ -193,164 +230,426 @@ final class AgentWatch {
     }
 }
 
-// MARK: - Hover rows
+// MARK: - Agent cards (v7)
 
-/// The agents list, as Glance-style cards: the terminal's icon, the project, a status pill and one muted line.
-/// Needs you first, then working, then done. Four rows at most, then "+N more". Click jumps to the terminal.
+/// The numbers the cards are drawn from (the rest come from IslandMetrics, Typo and IslandColor).
+enum CardMetrics {
+    static let chip: CGFloat = 28
+    static let chipTint: Double = 0.18
+    static let glyph: CGFloat = 14
+    static let ring: CGFloat = 14
+    static let ringLine: CGFloat = 1.8
+    static let ringArc: CGFloat = 0.25
+    static let ringLap: TimeInterval = 0.9
+    static let ringFPS: Double = 30
+    static let chipInset: CGFloat = (IslandMetrics.rowHeight - chip) / 2
+    static let trailInset: CGFloat = 12
+    static let textGap: CGFloat = 10
+    static let dismissAt: CGFloat = 64
+    static let dragSlop: CGFloat = 10
+    static let maxRows = 4
+}
+
+/// Who is running the session. Claude coral, Codex white, Cursor ion, OpenCode mint.
+enum AgentTool: Equatable {
+    case claude, codex, cursor, opencode, other(String)
+
+    init(_ raw: String?) {
+        switch raw ?? "claude-code" {
+        case "claude-code", "claude": self = .claude
+        case "codex": self = .codex
+        case "cursor": self = .cursor
+        case "opencode": self = .opencode
+        case let other: self = .other(other)
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .claude: return IslandColor.claude
+        case .codex: return IslandColor.codex
+        case .cursor: return IslandColor.cursor
+        case .opencode: return IslandColor.opencode
+        case .other: return IslandInk.meta
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .cursor: return "Cursor"
+        case .opencode: return "OpenCode"
+        case .other(let s): return s
+        }
+    }
+}
+
+/// The tool marks, drawn as vectors so they stay crisp at any scale and take the tool's colour.
+private struct ToolMark: View {
+    let tool: AgentTool
+    var body: some View {
+        Group {
+            switch tool {
+            case .claude: ClaudeBurst().stroke(tool.color, style: StrokeStyle(lineWidth: 1.7, lineCap: .round))
+            case .codex: CodexPrompt().stroke(tool.color, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+            case .cursor: CursorArrow().fill(tool.color).overlay(CursorArrow().stroke(tool.color, style: StrokeStyle(lineWidth: 1, lineJoin: .round)))
+            case .opencode: OpenCodeBlock().stroke(tool.color, style: StrokeStyle(lineWidth: 1.9, lineJoin: .round))
+                    .overlay(RoundedRectangle(cornerRadius: 1, style: .continuous).fill(tool.color).frame(width: 4, height: 4))
+            case .other: Image(systemName: "terminal").font(.system(size: 11, weight: .semibold)).foregroundStyle(tool.color)
+            }
+        }
+        .frame(width: CardMetrics.glyph, height: CardMetrics.glyph)
+    }
+}
+
+/// Claude's burst: eight rays, long and short, from a small hole in the middle.
+private struct ClaudeBurst: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: r.midX, y: r.midY), R = min(r.width, r.height) / 2
+        let lengths: [CGFloat] = [1, 0.78, 0.96, 0.7, 1, 0.78, 0.96, 0.7]
+        for (i, l) in lengths.enumerated() {
+            let a = CGFloat(i) * .pi / 4 - .pi / 2
+            p.move(to: CGPoint(x: c.x + cos(a) * R * 0.18, y: c.y + sin(a) * R * 0.18))
+            p.addLine(to: CGPoint(x: c.x + cos(a) * R * l, y: c.y + sin(a) * R * l))
+        }
+        return p
+    }
+}
+
+/// Codex's prompt: ">_".
+private struct CodexPrompt: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + r.width * x, y: r.minY + r.height * y) }
+        p.move(to: pt(0.1, 0.22)); p.addLine(to: pt(0.46, 0.5)); p.addLine(to: pt(0.1, 0.78))
+        p.move(to: pt(0.56, 0.82)); p.addLine(to: pt(0.92, 0.82))
+        return p
+    }
+}
+
+/// Cursor's pointer.
+private struct CursorArrow: Shape {
+    func path(in r: CGRect) -> Path {
+        var p = Path()
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + r.width * x, y: r.minY + r.height * y) }
+        p.move(to: pt(0.16, 0.06)); p.addLine(to: pt(0.16, 0.86)); p.addLine(to: pt(0.38, 0.66))
+        p.addLine(to: pt(0.54, 0.98)); p.addLine(to: pt(0.7, 0.9)); p.addLine(to: pt(0.55, 0.6))
+        p.addLine(to: pt(0.86, 0.58)); p.closeSubpath()
+        return p
+    }
+}
+
+/// OpenCode's block "O".
+private struct OpenCodeBlock: Shape {
+    func path(in r: CGRect) -> Path {
+        Path(roundedRect: r.insetBy(dx: r.width * 0.1, dy: r.height * 0.06), cornerRadius: 2.5, style: .continuous)
+    }
+}
+
+/// "3m", "<1m", "2h": the one clock format on a card.
+enum AgentClock {
+    static func short(_ secs: TimeInterval, floor0: String = "<1m") -> String {
+        let s = max(0, Int(secs))
+        if s < 60 { return floor0 }
+        if s < 3600 { return "\(s / 60)m" }
+        return "\(s / 3600)h"
+    }
+}
+
+/// Working: a 14 pt ring with a quarter arc turning round it. It turns only while the notch is visible
+/// (and not under Reduce Motion, where it holds still).
+struct WorkRing: View {
+    var color: Color = IslandColor.thinking
+    var visible: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / CardMetrics.ringFPS, paused: !visible || Motion.reduce)) { tl in
+            let t = tl.date.timeIntervalSinceReferenceDate
+            let turn = Motion.reduce ? 0 : (t / CardMetrics.ringLap).truncatingRemainder(dividingBy: 1) * 360
+            ZStack {
+                Circle().stroke(IslandMetrics.fill2, lineWidth: CardMetrics.ringLine)
+                Circle().trim(from: 0, to: CardMetrics.ringArc)
+                    .stroke(color, style: StrokeStyle(lineWidth: CardMetrics.ringLine, lineCap: .round))
+                    .rotationEffect(.degrees(turn - 90))
+            }
+            .frame(width: CardMetrics.ring, height: CardMetrics.ring)
+        }
+    }
+}
+
+/// One agent: a 44 pt row. Pure: everything it shows comes in as arguments (`now` ticks with the minute).
+struct AgentCardView: View {
+    let session: AgentSession
+    var now: Date
+    var sharing = false
+    var index = 1
+    var visible = true
+    var onOpen: () -> Void = {}
+    /// Set on Done rows only: swipe left to dismiss.
+    var onDismiss: (() -> Void)?
+
+    @State private var hover = false
+    @State private var drag: CGFloat = 0
+
+    private var tool: AgentTool { AgentTool(session.agent) }
+    private var rowShape: RoundedRectangle { RoundedRectangle(cornerRadius: IslandMetrics.rowRadius, style: .continuous) }
+
+    /// The one muted line. Never empty, so the row never changes height. Nothing identifying during a screen share.
+    private var activity: String {
+        if sharing {
+            switch session.state {
+            case .needsYou, .asking: return "Needs you"
+            case .working: return "Working"
+            case .done: return "Done"
+            }
+        }
+        switch session.state {
+        case .asking:
+            let line = [session.tool, session.preview].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return line.isEmpty ? "Waiting for you" : line
+        case .needsYou: return session.message ?? "Waiting for you"
+        case .working: return session.activity ?? session.message ?? "Working"
+        case .done: return session.message ?? "Finished"
+        }
+    }
+
+    private var title: String { sharing ? "Agent \(index)" : (session.title ?? session.project) }
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: CardMetrics.textGap) {
+                chip
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(Typo.body.weight(.semibold)).foregroundStyle(IslandInk.title).lineLimit(1)
+                    Text(activity)
+                        .typoMeta().lineLimit(1).truncationMode(.tail)
+                        .id(activity)
+                        .transition(.opacity)
+                }
+                .animation(Motion.content, value: activity)
+                Spacer(minLength: IslandMetrics.gap)
+                trailing
+            }
+            .padding(.leading, CardMetrics.chipInset)
+            .padding(.trailing, CardMetrics.trailInset)
+            .frame(height: IslandMetrics.rowHeight)
+            .background(rowShape.fill(hover ? IslandMetrics.fill2 : IslandMetrics.fill1))
+            .overlay {
+                if session.needsYou, let k = IslandMetrics.keyline(IslandColor.asking) {
+                    rowShape.inset(by: IslandMetrics.keylineWidth / 2).stroke(k, lineWidth: IslandMetrics.keylineWidth)
+                }
+            }
+            .contentShape(rowShape)
+        }
+        .buttonStyle(CardPress(shape: rowShape))
+        .onHover { hover = $0 }
+        .animation(Motion.state, value: hover)
+        .offset(x: drag)
+        .opacity(1 - min(0.6, abs(drag) / CardMetrics.dismissAt * 0.6))
+        .simultaneousGesture(onDismiss == nil ? nil : swipe)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var swipe: some Gesture {
+        DragGesture(minimumDistance: CardMetrics.dragSlop)
+            .onChanged { v in drag = min(0, v.translation.width) }
+            .onEnded { v in
+                if v.translation.width < -CardMetrics.dismissAt { withAnimation(Motion.state) { onDismiss?() } }
+                withAnimation(Motion.interactive) { drag = 0 }
+            }
+    }
+
+    /// The tool's mark on a rounded square tinted with the tool colour at 18%.
+    private var chip: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: IslandMetrics.radius(outer: IslandMetrics.rowRadius, pad: CardMetrics.chipInset / 2), style: .continuous)
+                .fill(tool.color.opacity(CardMetrics.chipTint))
+            ToolMark(tool: tool)
+        }
+        .frame(width: CardMetrics.chip, height: CardMetrics.chip)
+    }
+
+    @ViewBuilder private var trailing: some View {
+        switch session.state {
+        case .needsYou, .asking:
+            Text("Review")
+                .font(Typo.meta.weight(.semibold)).foregroundStyle(Color.black.opacity(0.85))
+                .padding(.horizontal, IslandMetrics.pad - 4).padding(.vertical, 4)
+                .background(Capsule().fill(IslandColor.asking))
+        case .working:
+            HStack(spacing: IslandMetrics.gap) {
+                WorkRing(visible: visible)
+                let elapsed = AgentClock.short(now.timeIntervalSince(session.started ?? session.ts))
+                Text(session.steps.map { $0 > 0 ? "\($0) · \(elapsed)" : elapsed } ?? elapsed)
+                    .typoMeta().islandNumber().lineLimit(1)
+            }
+        case .done:
+            HStack(spacing: IslandMetrics.gap - 2) {
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(IslandColor.done)
+                Text(AgentClock.short(now.timeIntervalSince(session.ts), floor0: "now"))
+                    .typoMeta().islandNumber().lineLimit(1)
+            }
+        }
+    }
+}
+
+/// Pressed = the third fill.
+private struct CardPress: ButtonStyle {
+    let shape: RoundedRectangle
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(shape.fill(configuration.isPressed ? IslandMetrics.fill3 : Color.clear))
+            .animation(Motion.state, value: configuration.isPressed)
+    }
+}
+
+/// The grouped list: NEEDS YOU / WORKING / DONE, in a stable order. A row that changes group moves there
+/// (`matchedGeometryEffect`), it doesn't pop.
+struct AgentCardList: View {
+    var sessions: [AgentSession]
+    var now: Date
+    var sharing = false
+    var visible = true
+    var limit = CardMetrics.maxRows
+    var onOpen: (AgentSession) -> Void = { _ in }
+    var onDismiss: ((AgentSession) -> Void)?
+
+    @Namespace private var ns
+
+    private enum Group: CaseIterable {
+        case needs, working, done
+        var title: String { self == .needs ? "Needs you" : (self == .working ? "Working" : "Done") }
+        func has(_ s: AgentSession) -> Bool {
+            switch self { case .needs: return s.needsYou; case .working: return s.state == .working; case .done: return s.state == .done }
+        }
+    }
+
+    var body: some View {
+        let all = AgentRows.ordered(sessions)
+        let shown = Array(all.prefix(limit))
+        VStack(alignment: .leading, spacing: IslandMetrics.gap) {
+            if all.isEmpty { Text("No agents running").typoMeta().padding(.leading, CardMetrics.chipInset) }
+            ForEach(Group.allCases, id: \.self) { g in
+                let rows = shown.filter { g.has($0) }
+                if !rows.isEmpty {
+                    VStack(alignment: .leading, spacing: IslandMetrics.gap) {
+                        HStack(spacing: IslandMetrics.gap - 2) {
+                            Text(g.title).typoMicro()
+                            Text("\(all.filter { g.has($0) }.count)").typoMicro().islandNumber()
+                        }
+                        .padding(.leading, CardMetrics.chipInset)
+                        ForEach(rows) { s in
+                            AgentCardView(session: s, now: now, sharing: sharing,
+                                          index: (all.firstIndex(where: { $0.id == s.id }) ?? 0) + 1, visible: visible,
+                                          onOpen: { onOpen(s) },
+                                          onDismiss: g == .done ? onDismiss.map { d in { d(s) } } : nil)
+                                .matchedGeometryEffect(id: s.id, in: ns)
+                                .transition(.islandIn)
+                        }
+                    }
+                }
+            }
+            if all.count > shown.count {
+                Text("+\(all.count - shown.count) more").typoMeta().padding(.leading, CardMetrics.chipInset)
+            }
+        }
+        .animation(Motion.state, value: shown.map { "\($0.id)\($0.state.rawValue)" })
+    }
+}
+
+/// The hover list in the notch: the cards, ticking with the minute. Click jumps to the terminal.
 struct AgentRows: View {
     @ObservedObject var model: NotchModel
 
-    /// Needs you, then working, then done; the newest first within each group.
-    static func ordered(_ s: [AgentSession]) -> [AgentSession] {
+    /// Needs you, then working, then done; within a group the oldest run first (by `started`), so a row never
+    /// moves because of a tool call. Only a state change moves a row.
+    static func ordered(_ s: [AgentSession]) -> [AgentSession] { s.sorted(by: before) }
+
+    static func before(_ a: AgentSession, _ b: AgentSession) -> Bool {
         func rank(_ x: AgentSession) -> Int { x.needsYou ? 0 : (x.state == .working ? 1 : 2) }
-        return s.sorted { a, b in rank(a) != rank(b) ? rank(a) < rank(b) : a.ts > b.ts }
+        if rank(a) != rank(b) { return rank(a) < rank(b) }
+        let sa = a.started ?? a.ts, sb = b.started ?? b.ts
+        return sa != sb ? sa < sb : a.id < b.id
     }
 
     var body: some View {
         if !model.agents.sessions.isEmpty {
-            let all = Self.ordered(model.agents.sessions)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Agents")
-                    .font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.5))
-                    .padding(.leading, 9)
-                ForEach(Array(all.prefix(4).enumerated()), id: \.element.id) { i, s in
-                    AgentCard(session: s, index: i + 1, sharing: model.sharing, visible: model.visible)
-                }
-                if all.count > 4 {
-                    Text("+\(all.count - 4) more")
-                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.4))
-                        .padding(.leading, 9)
-                }
+            TimelineView(.everyMinute) { tl in
+                AgentCardList(sessions: model.agents.sessions, now: tl.date, sharing: model.sharing, visible: model.visible,
+                              onOpen: { AgentWatch.jump(to: $0) },
+                              onDismiss: { AgentWatch.dismiss($0, from: model) })
             }
         }
     }
 }
 
-private struct AgentCard: View {
-    let session: AgentSession
-    let index: Int
-    let sharing: Bool
-    let visible: Bool
-    @State private var hover = false
+// MARK: - Gallery samples
 
-    private static var icons: [String: NSImage] = [:]
-
-    /// The terminal app's own icon, 16 pt (cached per bundle).
-    private var icon: NSImage? {
-        let id = AgentWatch.bundleID(for: session.term)
-        if let c = Self.icons[id] { return c }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
-        let img = NSWorkspace.shared.icon(forFile: url.path)
-        Self.icons[id] = img
-        return img
+/// Every state a card can be in, for the Island Gallery.
+enum AgentCardSamples {
+    static func session(_ id: String, _ project: String, _ state: AgentSession.State, agent: String? = nil, title: String? = nil,
+                        activity: String? = nil, steps: Int? = nil, startedAgo: TimeInterval = 180, doneAgo: TimeInterval = 120,
+                        tool: String? = nil, preview: String? = nil, term: String = "Apple_Terminal", now: Date) -> AgentSession {
+        AgentSession(id: id, project: project, state: state, term: term, ts: now.addingTimeInterval(state == .done ? -doneAgo : -5),
+                     message: nil, tool: tool, preview: preview, agent: agent, title: title, activity: activity, steps: steps,
+                     started: now.addingTimeInterval(-startedAgo))
     }
 
-    private var secs: Int { max(0, Int(Date().timeIntervalSince(session.ts))) }
-
-    /// The one muted line: the tool and what it wants to run when asking, else the last message.
-    /// Nothing during a screen share.
-    private var subline: String {
-        if sharing { return "" }
-        if session.state == .asking {
-            return [session.tool, session.preview].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-        }
-        if session.state == .working, let a = session.activity { return a }   // v6: the live activity
-        return session.message ?? ""
-    }
-
-    /// v6: a small tool mark per agent (Claude Code, Codex, OpenCode, Cursor); anything else gets its first two letters.
-    private var toolMark: String {
-        switch session.agent ?? "claude-code" {
-        case "claude-code": return "CC"
-        case "codex": return "CX"
-        case "opencode": return "OC"
-        case "cursor": return "CU"
-        case let other: return String(other.prefix(2)).uppercased()
-        }
-    }
-
-    var body: some View {
-        Button { AgentWatch.jump(to: session) } label: {
-            HStack(spacing: 9) {
-                Group {
-                    if let icon { Image(nsImage: icon).resizable() }
-                    else { Image(systemName: "terminal").font(.system(size: 13)).foregroundColor(.white.opacity(0.6)) }
-                }
-                .frame(width: 16, height: 16)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        // v6: the session's title (bold), falling back to the project.
-                        Text(sharing ? "Agent \(index)" : (session.title ?? session.project))
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
-                        if !sharing {
-                            Text(toolMark)
-                                .font(.system(size: 8.5, weight: .bold)).foregroundColor(.white.opacity(0.6))
-                                .padding(.horizontal, 4).padding(.vertical, 1)
-                                .background(Capsule().fill(IslandMetrics.chipFill))
-                        }
-                    }
-                    // v6: the live activity (muted), crossfading when it changes.
-                    Text(subline.isEmpty ? " " : subline)
-                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.45))
-                        .lineLimit(1).truncationMode(.tail)
-                        .contentTransition(.opacity)
-                        .animation(Motion.content, value: subline)
-                }
-                Spacer(minLength: 6)
-                pill
-            }
-            .padding(.horizontal, 9)
-            .frame(height: 40)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(Color.white.opacity(hover ? 0.06 : 0)))
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .onHover { hover = $0 }
-    }
-
-    @ViewBuilder private var pill: some View {
-        switch session.state {
-        case .needsYou, .asking:
-            Text("Needs you")
-                .font(.system(size: 10.5, weight: .semibold)).foregroundColor(Color.black.opacity(0.85))
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(amber))
-        case .working:
-            HStack(spacing: 5) {
-                AgentShimmer(text: "Working", visible: visible)
-                Text(secs < 60 ? "<1m" : "\(secs / 60)m")
-                    .font(.system(size: 10.5).monospacedDigit()).foregroundColor(.white.opacity(0.4))
-            }
-        case .done:
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)).foregroundColor(mint)
-                Text(secs < 60 ? "just now" : secs < 3600 ? "\(secs / 60)m ago" : "\(secs / 3600)h ago")
-                    .font(.system(size: 10.5).monospacedDigit()).foregroundColor(.white.opacity(0.5))
-            }
-        }
+    static func all(now: Date = Date()) -> [AgentSession] {
+        [
+            session("n1", "jarvis", .asking, agent: "claude-code", title: "Fix the notch hover flicker", tool: "Bash", preview: "rm -rf .build", now: now),
+            session("n2", "acme-web", .needsYou, agent: "codex", title: "Add leave-balance export", now: now),
+            session("w1", "claude-voice", .working, agent: "claude-code", title: "Redesign the avatar", activity: "Editing Avatar.swift", steps: 14, startedAgo: 260, now: now),
+            session("w2", "acme-api", .working, agent: "cursor", title: "Migrate payroll queue", activity: "Running npm test", steps: 3, startedAgo: 30, now: now),
+            session("w3", "docs", .working, agent: "opencode", title: "Draft release notes", activity: "Reading CHANGELOG.md", startedAgo: 3700, now: now),
+            session("d1", "infra", .done, agent: "claude-code", title: "Rotate staging certificates", startedAgo: 900, doneAgo: 120, now: now),
+            session("d2", "jarvis-cli", .done, agent: "gemini", title: "Tidy the shell completions", startedAgo: 4000, doneAgo: 7300, term: "kitty", now: now),
+        ]
     }
 }
 
-/// "Working": muted text with a slow highlight sweeping across. Runs only while the notch is visible.
-private struct AgentShimmer: View {
-    let text: String
-    let visible: Bool
+// MARK: - Island Gallery
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 15, paused: !visible || Motion.reduce)) { tl in
-            let p = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
-            Text(text)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundColor(.white.opacity(0.42))
-                .overlay(
-                    GeometryReader { g in
-                        LinearGradient(colors: [.clear, .white.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: g.size.width * 0.5)
-                            .offset(x: CGFloat(p) * g.size.width * 1.5 - g.size.width * 0.5)
-                    }
-                    .mask(Text(text).font(.system(size: 10.5, weight: .semibold)))
-                )
+/// The gallery's agent tiles: each state as a single row, the grouped list, and the odd cases.
+@objc(JarvisGalleryAgents)
+final class GalleryAgents: NSObject, GalleryProvider {
+    var galleryTitle: String { "Agent cards" }
+    private static let row = CGSize(width: 520, height: IslandMetrics.rowHeight)
+
+    @MainActor func galleryTiles() -> [GalleryTile] {
+        let now = Date()
+        let s = AgentCardSamples.all(now: now)
+        func one(_ title: String, _ x: AgentSession, sharing: Bool = false, dismiss: Bool = false) -> GalleryTile {
+            GalleryTile(title, size: Self.row) {
+                AgentCardView(session: x, now: now, sharing: sharing, visible: false, onDismiss: dismiss ? {} : nil)
+            }
         }
+        let long = AgentCardSamples.session("L", "a-very-long-project-name", .working, agent: "claude-code",
+                                           title: "Refactor the entire payroll reconciliation pipeline so that the nightly job can resume",
+                                           activity: "Editing packages/payroll/reconciliation/src/ledger/PostingEngine.swift", steps: 128, startedAgo: 7500, now: now)
+        let hover = AgentCardSamples.session("H", "claude-voice", .done, agent: "opencode", title: "Hover row", now: now)
+        return [
+            one("needs you · asking", s[0]), one("needs you · plain", s[1]),
+            one("working · Claude", s[2]), one("working · Cursor", s[3]), one("working · OpenCode, no steps", s[4]),
+            one("working · Codex", AgentCardSamples.session("W4", "acme-web", .working, agent: "codex", title: "Add leave-balance export", activity: "Reading schema.sql", steps: 6, now: now)),
+            one("done · 2m", s[5], dismiss: true), one("done · unknown tool, 2h", s[6], dismiss: true), one("done · OpenCode", hover),
+            one("long text", long),
+            one("screen share · working", s[2], sharing: true), one("screen share · needs you", s[0], sharing: true),
+            GalleryTile("list · grouped", size: CGSize(width: 520, height: 520)) {
+                AgentCardList(sessions: s, now: now, visible: false, limit: 8)
+            },
+            GalleryTile("list · four + more", size: CGSize(width: 520, height: 420)) {
+                AgentCardList(sessions: s, now: now, visible: false)
+            },
+            GalleryTile("list · one", size: CGSize(width: 520, height: 100)) {
+                AgentCardList(sessions: [s[2]], now: now, visible: false)
+            },
+            GalleryTile("list · empty", size: CGSize(width: 520, height: 28)) {
+                AgentCardList(sessions: [], now: now)
+            },
+        ]
     }
 }
