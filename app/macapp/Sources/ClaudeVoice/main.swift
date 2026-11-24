@@ -587,6 +587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let liveSources = LiveSources()
     private let agentWatch = AgentWatch()
     private let agentAsk = AgentAsk()
+    private let systemCues = SystemCues()
     private let sense = Sense()
     private let edgeGlow = EdgeGlow()
     private let nuggets = NuggetEngine()
@@ -1509,6 +1510,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         agentWatch.start(model: hud.model)
         agentAsk.start(model: hud.model)
+        systemCues.start(model: hud.model)
         sense.show = { [weak self] h in AmbientBudget.spend(); self?.hud.showHint(h); self?.edgeGlow.pulse() }
         sense.allowed = { [weak self] in
             guard let self else { return false }
@@ -3687,6 +3689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if is_("agentWatch.enabled") { agentWatch.reload() }
         if is_("agentWatch.enabled") || is_("agentWatch.ask") { agentAsk.reload() }
+        if is_("cues.copy") || is_("cues.screenshot") || is_("cues.charging") { systemCues.reload() }
         if is_("edgeGlow"), !EdgeGlow.enabled { edgeGlow.set(.off) }
         if is_("notch.hideInFullscreen") { hud.refreshFullscreen() }
         if is_("writing.assist"), !WritingAssist.enabled { writingAssist.hidePill() }
