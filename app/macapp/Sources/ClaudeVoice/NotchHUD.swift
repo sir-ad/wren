@@ -105,6 +105,7 @@ final class NotchModel: ObservableObject {
     @Published var liveItems: [LiveItem] = []     // Jarvis timers and reminders
     @Published var music: NowPlaying?
     @Published var musicPeek = false
+    @Published var agents = AgentSnapshot()          // AgentWatch.swift
     @Published var hint: NotchHint?
     @Published var insights: [MeetingInsight] = []      // this call's live intelligence
     @Published var meetingSpan: (start: Date, end: Date)?
@@ -127,6 +128,7 @@ final class NotchModel: ObservableObject {
             return .meeting(title: n > 0 ? "\(name) · \(n) insight\(n == 1 ? "" : "s")" : name, start: span.start, end: span.end)
         }
         if let h = hint { return .hint(h) }
+        if let a = agents.strip(private: sharing) { return .agents(a) }
         if musicPeek, let m = music { return .music(m) }
         return nil
     }
@@ -205,6 +207,7 @@ final class NotchModel: ObservableObject {
             return m > 0 ? "\(m)m" : "+\(max(1, -m))m"
         case .hint?: return "Ask"
         case .music?: return nil
+        case .agents(let a)?: return a.done ? "✓" : "\(a.needs)"
         case nil: return restLabel.flatMap(Self.timeLead)
         }
     }
@@ -1679,6 +1682,7 @@ struct Island: View {
 
     @ViewBuilder private var restPanel: some View {
         insightList
+        AgentRows(model: model)
         if let m = model.music { NowPlayingRow(song: m, accent: model.dayPhase.accent) }
         AskField(model: model, placeholder: model.meeting.active ? "Ask quietly…" : "Ask Jarvis anything…", onAsk: onAsk)
         if model.askText.isEmpty { suggestions }

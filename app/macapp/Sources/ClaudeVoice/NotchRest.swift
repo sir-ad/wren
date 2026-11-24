@@ -58,6 +58,7 @@ struct RestEars: View {
         switch model.liveStrip {
         case .countdown(let i)?: return i.kind == .timer ? amber : model.dayPhase.accent
         case .meeting?: return green
+        case .agents(let a)?: return a.done ? mint : amber
         default: return model.cards.contains { $0.draft != nil } ? amber : .white.opacity(0.85)
         }
     }
@@ -75,6 +76,9 @@ struct RestEars: View {
                 .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         case .meeting?: InCallDot()
         case .music(let m)?: MusicBars(color: model.dayPhase.accent, playing: m.playing)
+        case .agents(let a)?:
+            Image(systemName: a.done ? "checkmark.circle.fill" : "circle.lefthalf.filled")
+                .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         case .hint(let h)?:
             Image(systemName: h.symbol).font(.system(size: 11, weight: .semibold)).foregroundColor(model.dayPhase.accent)
         case nil:

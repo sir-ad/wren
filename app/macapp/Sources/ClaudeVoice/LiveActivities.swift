@@ -100,6 +100,7 @@ struct LiveStrip: View {
         case countdown(LiveItem)
         case music(NowPlaying)
         case hint(NotchHint)
+        case agents(AgentStrip)
     }
     var content: Content
     var accent: Color
@@ -141,6 +142,7 @@ struct LiveStrip: View {
         case .meeting: return Color(red: 0.15, green: 0.80, blue: 0.25)
         case .countdown(let i): return i.kind == .timer ? Color(red: 1.0, green: 0.74, blue: 0.30) : accent
         case .music, .hint: return accent
+        case .agents(let a): return a.done ? mint : amber
         }
     }
 
@@ -151,6 +153,7 @@ struct LiveStrip: View {
             Image(systemName: i.kind == .timer ? "timer" : "bell.fill").font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         case .music(let m): MusicBars(color: tint, playing: m.playing)
         case .hint(let h): Image(systemName: h.symbol).font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
+        case .agents(let a): Image(systemName: a.done ? "checkmark.circle.fill" : "circle.lefthalf.filled").font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         }
     }
 
@@ -160,6 +163,7 @@ struct LiveStrip: View {
         case .countdown(let i): return i.label
         case .music(let m): return m.artist.isEmpty ? m.title : "\(m.title) · \(m.artist)"
         case .hint(let h): return h.text
+        case .agents(let a): return a.label
         }
     }
 
@@ -174,6 +178,7 @@ struct LiveStrip: View {
             return s >= 3600 ? "\(s / 3600)h \(s % 3600 / 60)m" : String(format: "%d:%02d", s / 60, s % 60)
         case .music(let m): return m.playing ? "" : "paused"
         case .hint: return "Ask ↩"
+        case .agents: return ""
         }
     }
 
@@ -182,7 +187,7 @@ struct LiveStrip: View {
         switch content {
         case .meeting(_, let s, let e): span = (s, e, false)
         case .countdown(let i): span = (i.start, i.end, true)
-        case .music, .hint: span = nil
+        case .music, .hint, .agents: span = nil
         }
         guard let (s, e, drains) = span else { return nil }
         let total = e.timeIntervalSince(s)

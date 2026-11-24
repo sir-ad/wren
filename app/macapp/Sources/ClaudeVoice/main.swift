@@ -585,6 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let listener = Listener()
     private let nudges = Nudges()
     private let liveSources = LiveSources()
+    private let agentWatch = AgentWatch()
     private let sense = Sense()
     private let edgeGlow = EdgeGlow()
     private let nuggets = NuggetEngine()
@@ -1500,6 +1501,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !self.meeting.active && !self.shareGuard.sharing { Earcon.done.play() }
         }
         liveSources.start()
+        agentWatch.onChange = { [weak self] in guard let self else { return }; self.hud.setLive(self.hud.model.liveItems) }
+        agentWatch.onFinished = { [weak self] p in
+            guard let self, !self.meeting.active, !self.shareGuard.sharing else { return }
+            self.speaker.enqueue("\(p) is done.")
+        }
+        agentWatch.start(model: hud.model)
         sense.show = { [weak self] h in AmbientBudget.spend(); self?.hud.showHint(h); self?.edgeGlow.pulse() }
         sense.allowed = { [weak self] in
             guard let self else { return false }
@@ -3675,6 +3682,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if Listener.enabled, !Silence.killed { Silence.unmute(); listener.start() } else { listener.stop() }
             updateListenerPause()
         }
+        if is_("agentWatch.enabled") { agentWatch.reload() }
         if is_("edgeGlow"), !EdgeGlow.enabled { edgeGlow.set(.off) }
         if is_("notch.hideInFullscreen") { hud.refreshFullscreen() }
         if is_("writing.assist"), !WritingAssist.enabled { writingAssist.hidePill() }
