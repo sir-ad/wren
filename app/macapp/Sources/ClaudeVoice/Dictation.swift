@@ -239,14 +239,16 @@ enum DictationCleanup {
         return out
     }
 
-    static func polishPrompt(_ text: String, app: String?, names: String = "") -> String {
+    static func polishPrompt(_ text: String, app: String?, names: String = "", style: DictationStyle = .plain) -> String {
         """
         You clean up dictated text so it reads as if the speaker typed it carefully\(app.map { " into \($0)" } ?? "").
         - Fix grammar, punctuation, capitalisation and obvious speech-recognition slips (wrong homophones, split words).
         - Remove filler words, false starts and repetitions.
         - People correct themselves while talking ("no wait", "I mean", "sorry", "actually, make that", "not X, Y"): \
         keep only the final version and drop what they took back. Letters said one by one are the spelling of the word before them.
-        \(names.isEmpty ? "" : "- These names and terms are spelled exactly like this; if a word sounds like one, use it: \(names).\n")        - If a sentence doesn't flow, you may reorder or reword a few words, but never change the meaning, \
+        \(names.isEmpty ? "" : "- These names and terms are spelled exactly like this; if a word sounds like one, use it: \(names).\n")\
+        \(style.instruction.isEmpty ? "" : "- \(style.instruction)\n")\
+        - If a sentence doesn't flow, you may reorder or reword a few words, but never change the meaning, \
         intent, facts, names, numbers or tone, and never add anything.
         - Keep the speaker's language and line breaks. Don't answer questions in the text; just clean them up.
         Output ONLY the cleaned text.

@@ -1729,7 +1729,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 jarvisLog("dictation: nothing transcribed")
                 hud.dictation(.failed("Didn't catch that")); return
             }
-            jarvisLog("dictation: transcribed \(raw.count) chars in \(Int(Date().timeIntervalSince(released) * 1000)) ms after release (\(stream?.chunks ?? 0) phrase(s) done while speaking)")
+            let asrMs = Int(Date().timeIntervalSince(released) * 1000)
+            jarvisLog("dictation: transcribed \(raw.count) chars in \(asrMs) ms after release (\(stream?.chunks ?? 0) phrase(s) done while speaking)")
             let understood = DictationCleanup.understand(raw)
             var text = understood.text
             for n in understood.edits.notes { jarvisLog("dictation: understood: \(n)") }
@@ -1739,20 +1740,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let pressKeys = understood.edits.keys
             let names = Vocabulary.whisperPrompt()
+            let style = DictationStyles.style(for: target?.bundleIdentifier)   // casual / formal / prompt, by app
             let unpolished = text
             var polished = false
             // Polish only when there's something to fix that the local cleanup can't (a correction, a false
             // start, a run-on). Whisper's own punctuation is already good; polishing everything cost 2–3 s.
+            let refineStart = Date()
             let polish = polishDictation && DictationCleanup.needsPolish(text)
             if polish, !text.isEmpty, TypedBrain.isAvailable,
-               let out = TypedBrain.polish(DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names)),
+               let out = TypedBrain.polish(DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names, style: style)),
                !out.isEmpty, out.count < text.count * 2 + 40 {
                 text = out; polished = true
                 jarvisLog("dictation: polished on-device (Apple model)")
             }
             if polish, !polished, !text.isEmpty, LocalBrain.shared.isAvailable, LocalBrain.shared.isWarm,
                let out = LocalBrain.shared.complete(system: "You clean up dictated text. Output only the cleaned text.",
-                                                    user: DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names)),
+                                                    user: DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names, style: style)),
                !out.isEmpty, out.count < text.count * 2 + 40 {
                 text = out; polished = true
                 jarvisLog("dictation: polished on-device")
@@ -1760,7 +1763,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if polish, !polished, let claudePath, !text.isEmpty {
                 let dir = NSString(string: "~/.jarvis/work").expandingTildeInPath
                 try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                let r = runProcess(claudePath, ["-p", DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names),
+                let r = runProcess(claudePath, ["-p", DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names, style: style),
                                                 "--model", "haiku", "--max-turns", "1", "--output-format", "text"],
                                    cwd: dir, timeout: 15)
                 let out = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1776,6 +1779,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let once = DictationCleanup.dropRepeats(text)
                 if once != text { jarvisLog("dictation: the polish repeated itself; dropped the repeat"); text = once }
             }
+            let refineMs = Int(Date().timeIntervalSince(refineStart) * 1000)
+            jarvisLog("dictation: keyup→text \(Int(Date().timeIntervalSince(released) * 1000)) ms (asr \(asrMs) ms, refine \(refineMs) ms, chars \(text.count))")
+            text = DictationStyles.finish(text, style: style)   // custom dictionary + the app's register (DictationStyle.swift)
+            jarvisLog("dictation: style \(style.rawValue) for \(target?.localizedName ?? "?")")
             if text.isEmpty, !pressKeys.isEmpty {        // only "press enter": no text to paste
                 DispatchQueue.main.async {
                     target?.activate()
