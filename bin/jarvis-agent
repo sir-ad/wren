@@ -8,16 +8,21 @@
   jarvis-agent ask             # PermissionRequest hook: lets you answer a permission prompt from the notch
   jarvis-agent codex-notify '<json>'  # Codex `notify` target: marks a finished Codex turn as done
   jarvis-agent install-snippet --codex  # print the config.toml line for Codex (never writes it)
+  jarvis-agent scan            # pull-based: read Codex rollouts + check opencode/cursor-agent processes.
+                               # Call it only while the notch is hovered (no background polling).
 
 States: working (UserPromptSubmit, PreToolUse, PostToolUse), needsYou (Notification), done (Stop),
-asking (while `ask` waits for you; carries tool + 120-char preview).
-Each entry has an `agent` field: "claude-code" (the default when absent) or "codex".
+asking (while `ask` waits for you; carries tool + 120-char preview), running (scan: process seen, no detail).
+Each entry has an `agent` field: "claude-code" (default when absent), "codex", "opencode" or "cursor".
+Live fields (v5c): `title` (session name, from the first user prompt in the transcript, ~40 chars; falls back
+to the project folder in the UI), `activity` (short human phrase from the latest tool: "Editing Foo.swift"),
+`steps` (tool calls this turn). Nothing else from the transcript or the tool input is stored.
 (`tool` stays the permission tool name that `ask` writes, so it isn't reused for this.)
 SessionEnd removes the session. Entries older than 3 h are dropped.
 `hook` must be fast and must never break a session: it prints nothing on stdout,
 gives up silently on bad input or lock contention, and is cut off after 90 ms.
 """
-import ctypes, fcntl, json, os, plistlib, select, signal, socket, struct, sys, time
+import ctypes, fcntl, glob, json, os, plistlib, select, signal, socket, struct, subprocess, sys, time
 
 os.umask(0o077)
 DIR = os.path.expanduser("~/.jarvis/state")
@@ -72,6 +77,14 @@ DENY_MESSAGE = "Denied from the Jarvis notch"
 SNIPPET_ASK = {"timeout": ASK_MAX_WAIT + 5}
 AGENT_CLAUDE = "claude-code"
 AGENT_CODEX = "codex"
+AGENT_OPENCODE = "opencode"
+AGENT_CURSOR = "cursor"
+TITLE_MAX = 40
+TRANSCRIPT_READ = 96 * 1024          # title = first user prompt; never read more than this from a transcript
+CODEX_DIR = os.path.expanduser("~/.codex/sessions")
+CODEX_IDLE_DONE = 15 * 60            # a Codex rollout silent this long counts as finished, even without task_complete
+# Process-only agents (no readable local event store): shown as "running" while the notch is hovered.
+PROCESS_AGENTS = {"opencode": (AGENT_OPENCODE, "opencode"), "cursor-agent": (AGENT_CURSOR, "cursor-agent")}
 
 
 def ask_wait():
@@ -346,6 +359,75 @@ def read_hook_input():
     return data if isinstance(data, dict) else None
 
 
+def _squash(text):
+    return " ".join(str(text).split())
+
+
+def title_from_transcript(path):
+    """First real user prompt in a Claude Code transcript (JSONL), cut to TITLE_MAX chars. "" if none.
+    Reads at most TRANSCRIPT_READ bytes from the head of the file, and only under ~/.claude/."""
+    if not isinstance(path, str) or not path:
+        return ""
+    real = os.path.realpath(os.path.expanduser(path))
+    if not real.startswith(os.path.realpath(os.path.expanduser("~/.claude")) + os.sep):
+        return ""
+    try:
+        with open(real, "rb") as f:
+            head = f.read(TRANSCRIPT_READ)
+    except OSError:
+        return ""
+    for line in head.split(b"\n")[:400]:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or obj.get("type") != "user" or obj.get("isMeta"):
+            continue
+        content = (obj.get("message") or {}).get("content")
+        if isinstance(content, list):
+            content = " ".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
+        if not isinstance(content, str):
+            continue
+        text = _squash(content)
+        if not text or text.startswith("<") or text.startswith("Caveat:"):
+            continue      # slash-command wrappers and caveats are not the session's name
+        return text[:TITLE_MAX] + ("…" if len(text) > TITLE_MAX else "")
+    return ""
+
+
+def activity_for(tool, tin):
+    """Short human phrase for a tool call. Only names, basenames, and a 30-char command head are kept."""
+    tin = tin if isinstance(tin, dict) else {}
+
+    def base(key):
+        v = tin.get(key)
+        return os.path.basename(v.rstrip("/")) if isinstance(v, str) and v else ""
+
+    if tool in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+        f = base("file_path") or base("notebook_path")
+        return f"Editing {f}" if f else "Editing files"
+    if tool == "Bash":
+        cmd = tin.get("command")
+        return f"Running `{_squash(cmd)[:30].rstrip()}`" if isinstance(cmd, str) and cmd.strip() else "Running a command"
+    if tool == "Read":
+        f = base("file_path")
+        return f"Reading {f}" if f else "Reading a file"
+    if tool == "Grep":
+        p = tin.get("pattern")
+        return f"Searching for {_squash(p)[:24]}" if isinstance(p, str) and p.strip() else "Searching code"
+    if tool == "Glob":
+        return "Searching files"
+    if tool == "WebFetch":
+        return "Reading web page"
+    if tool == "WebSearch":
+        return "Searching the web"
+    if tool in ("Task", "Agent"):
+        return "Running a subagent"
+    if tool == "TodoWrite":
+        return "Updating the plan"
+    return f"Using {tool}"[:60] if isinstance(tool, str) and tool else ""
+
+
 def cmd_hook():
     signal.signal(signal.SIGALRM, _bail)
     signal.setitimer(signal.ITIMER_REAL, 0.09)
@@ -364,16 +446,34 @@ def cmd_hook():
         now = int(time.time())
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
         with Lock(patient=False):
+            prev = next((e for e in load(now) if e.get("session_id") == sid), {})
             entries = [e for e in load(now) if e.get("session_id") != sid]
             if event != "SessionEnd":
+                project = os.path.basename(cwd.rstrip("/")) or "unknown"
                 entry = {
                     "session_id": sid,
-                    "project": os.path.basename(cwd.rstrip("/")) or "unknown",
+                    "project": project,
                     "state": STATE_FOR_EVENT[event],
                     "term": os.environ.get("TERM_PROGRAM") or os.environ.get("__CFBundleIdentifier") or "",
                     "ts": now,
                     "agent": AGENT_CLAUDE,
                 }
+                # Live fields carried across events. Title is read once per session (retried until found).
+                title = prev.get("title") or title_from_transcript(payload.get("transcript_path"))
+                if title:
+                    entry["title"] = title
+                steps = prev.get("steps") if isinstance(prev.get("steps"), int) else 0
+                activity = prev.get("activity") if isinstance(prev.get("activity"), str) else ""
+                if event == "UserPromptSubmit":
+                    steps, activity = 0, ""          # a new turn starts with no tool history
+                elif event == "PostToolUse":
+                    steps += 1
+                    activity = activity_for(payload.get("tool_name"), payload.get("tool_input"))
+                elif event == "Stop":
+                    activity = ""
+                entry["steps"] = steps
+                if activity:
+                    entry["activity"] = activity
                 msg = payload.get("message")
                 if event == "Notification" and isinstance(msg, str):
                     entry["message"] = msg[:200]
@@ -416,6 +516,141 @@ def cmd_codex_notify(raw):
         pass
 
 
+# ---- `scan`: Codex rollouts + process-only agents. Pull-based: the notch calls it only while hovered. ----------
+# Codex rollout format is UNVERIFIED on this Mac (no ~/.codex here). Parsed loosely: event_msg payload types
+# task_started / task_complete / user_message / exec_command_begin / patch_apply_begin, and response_item
+# function_call. Anything else is ignored. Stored: title (first user message, cut), state, activity phrase.
+def _tail_lines(path, nbytes):
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - nbytes))
+        data = f.read()
+    lines = data.split(b"\n")
+    return lines[1:] if size > nbytes else lines      # drop the partial first line
+
+
+def _json_lines(lines):
+    for line in lines:
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            yield obj
+
+
+def _codex_activity(payload):
+    t = payload.get("type")
+    if t == "exec_command_begin":
+        cmd = payload.get("command")
+        if isinstance(cmd, list):
+            cmd = " ".join(str(c) for c in cmd)
+        return f"Running `{_squash(cmd or '')[:30].rstrip()}`"
+    if t == "patch_apply_begin":
+        return "Editing files"
+    if t == "function_call":
+        name = payload.get("name") or ""
+        if name in ("shell", "exec_command"):
+            try:
+                args = json.loads(payload.get("arguments") or "{}")
+                cmd = args.get("command") if isinstance(args, dict) else ""
+                if isinstance(cmd, list):
+                    cmd = " ".join(str(c) for c in cmd)
+            except ValueError:
+                cmd = ""
+            return f"Running `{_squash(cmd or '')[:30].rstrip()}`" if cmd else "Running a command"
+        return f"Using {name}"[:60] if name else ""
+    return ""
+
+
+def scan_codex(now):
+    files = glob.glob(os.path.join(CODEX_DIR, "**", "rollout-*.jsonl"), recursive=True)
+    if not files:
+        return []
+    path = max(files, key=lambda p: os.path.getmtime(p))
+    mtime = os.path.getmtime(path)
+    if now - mtime > MAX_AGE:
+        return []
+    cwd, title = "", ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(TRANSCRIPT_READ)
+    except OSError:
+        return []
+    for obj in _json_lines(head.split(b"\n")[:400]):
+        p = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        if not cwd and isinstance(p.get("cwd"), str):
+            cwd = p["cwd"]
+        if not title and obj.get("type") == "event_msg" and p.get("type") == "user_message":
+            msg = p.get("message")
+            if isinstance(msg, str) and _squash(msg):
+                title = _squash(msg)[:TITLE_MAX]
+    state, activity = "", ""
+    try:
+        tail = _tail_lines(path, 32 * 1024)
+    except OSError:
+        tail = []
+    for obj in _json_lines(tail):
+        p = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
+        kind = p.get("type")
+        if obj.get("type") == "event_msg" and kind == "task_started":
+            state, activity = "working", ""
+        elif obj.get("type") == "event_msg" and kind == "task_complete":
+            state, activity = "done", ""
+        elif kind in ("exec_command_begin", "patch_apply_begin", "function_call"):
+            activity = _codex_activity(p) or activity
+            state = "working"
+        elif obj.get("type") == "event_msg" and kind == "user_message":
+            state = "working"
+    if not state:
+        state = "working" if now - mtime < CODEX_IDLE_DONE else "done"
+    if state == "working" and now - mtime > CODEX_IDLE_DONE:
+        state, activity = "done", ""
+    stem = os.path.basename(path)[:-len(".jsonl")]
+    entry = {
+        "session_id": "codex:" + stem,
+        "project": os.path.basename(cwd.rstrip("/")) or "codex",
+        "state": state,
+        "term": "",
+        "ts": int(mtime),
+        "agent": AGENT_CODEX,
+        "title": title or "Codex session",
+        "steps": 0,
+    }
+    if activity and state == "working":
+        entry["activity"] = activity
+    return [entry]
+
+
+def scan_processes(now):
+    out = []
+    for pname, (agent, _) in PROCESS_AGENTS.items():
+        try:
+            r = subprocess.run(["/usr/bin/pgrep", "-x", pname], capture_output=True, timeout=0.5)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if r.returncode == 0:
+            out.append({"session_id": "proc:" + pname, "project": pname, "state": "running", "term": "",
+                        "ts": now, "agent": agent, "title": pname})
+    return out
+
+
+def cmd_scan():
+    now = int(time.time())
+    fresh = []
+    for fn in (scan_codex, scan_processes):
+        try:
+            fresh += fn(now)
+        except Exception:
+            pass                                # a broken local store never breaks the notch
+    with Lock(patient=True):
+        kept = [e for e in load(now)
+                if not str(e.get("session_id", "")).startswith(("codex:", "proc:"))]
+        save(kept + fresh)
+    print(f"scanned: {len(fresh)} agent(s)")
+
+
 def cmd_list(as_json):
     entries = load(int(time.time()))
     if as_json:
@@ -425,9 +660,11 @@ def cmd_list(as_json):
         print("No agents tracked.")
         return
     for e in sorted(entries, key=lambda e: e.get("ts", 0), reverse=True):
-        line = f"{e.get('project', '?')} · {e.get('state', '?')}"
+        line = f"{e.get('title') or e.get('project', '?')} · {e.get('state', '?')}"
         if e.get("message"):
             line += f"  — {e['message']}"
+        elif e.get("activity"):
+            line += f"  — {e['activity']}"
         elif e.get("tool"):
             line += f"  — {e['tool']}: {e.get('preview', '')}"
         if e.get("agent") not in (None, AGENT_CLAUDE):
@@ -454,6 +691,9 @@ def main(argv):
         return 0
     if cmd == "clear":
         cmd_clear()
+        return 0
+    if cmd == "scan":
+        cmd_scan()
         return 0
     if cmd == "ask":
         cmd_ask()
