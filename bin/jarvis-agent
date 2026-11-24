@@ -6,9 +6,13 @@
   jarvis-agent clear           # forget every session
   jarvis-agent install-snippet [--ask]  # print hooks JSON to MERGE into ~/.claude/settings.json (never writes it)
   jarvis-agent ask             # PermissionRequest hook: lets you answer a permission prompt from the notch
+  jarvis-agent codex-notify '<json>'  # Codex `notify` target: marks a finished Codex turn as done
+  jarvis-agent install-snippet --codex  # print the config.toml line for Codex (never writes it)
 
 States: working (UserPromptSubmit, PreToolUse, PostToolUse), needsYou (Notification), done (Stop),
 asking (while `ask` waits for you; carries tool + 120-char preview).
+Each entry has an `agent` field: "claude-code" (the default when absent) or "codex".
+(`tool` stays the permission tool name that `ask` writes, so it isn't reused for this.)
 SessionEnd removes the session. Entries older than 3 h are dropped.
 `hook` must be fast and must never break a session: it prints nothing on stdout,
 gives up silently on bad input or lock contention, and is cut off after 90 ms.
@@ -66,6 +70,8 @@ ASK_MAX_WAIT = 45
 ASK_DEFAULT_WAIT = 20
 DENY_MESSAGE = "Denied from the Jarvis notch"
 SNIPPET_ASK = {"timeout": ASK_MAX_WAIT + 5}
+AGENT_CLAUDE = "claude-code"
+AGENT_CODEX = "codex"
 
 
 def ask_wait():
@@ -366,6 +372,7 @@ def cmd_hook():
                     "state": STATE_FOR_EVENT[event],
                     "term": os.environ.get("TERM_PROGRAM") or os.environ.get("__CFBundleIdentifier") or "",
                     "ts": now,
+                    "agent": AGENT_CLAUDE,
                 }
                 msg = payload.get("message")
                 if event == "Notification" and isinstance(msg, str):
@@ -376,6 +383,37 @@ def cmd_hook():
         pass  # never let a hook fail the session
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def cmd_codex_notify(raw):
+    """Codex's `notify` program: Codex runs `jarvis-agent codex-notify <json>` when a turn completes.
+    UNVERIFIED: the fetched copy of openai/codex docs/config.md has no `notify` section, so the payload is read
+    loosely (any JSON object; cwd and a thread/turn id are used when present). Silent on bad input, never raises.
+    It stores only the project name and state, never the assistant's message."""
+    try:
+        payload = json.loads(raw)
+    except Exception:
+        return
+    if not isinstance(payload, dict):
+        return
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+    thread = next((payload[k] for k in ("thread-id", "thread_id", "turn-id", "turn_id") if isinstance(payload.get(k), str) and payload[k]), "")
+    key = "codex:" + (thread or cwd or "unknown")
+    now = int(time.time())
+    try:
+        with Lock(patient=True):
+            entries = [e for e in load(now) if e.get("session_id") != key]
+            entries.append({
+                "session_id": key,
+                "project": os.path.basename(cwd.rstrip("/")) or "codex",
+                "state": "done",
+                "term": os.environ.get("TERM_PROGRAM") or "",
+                "ts": now,
+                "agent": AGENT_CODEX,
+            })
+            save(entries)
+    except BaseException:
+        pass
 
 
 def cmd_list(as_json):
@@ -392,6 +430,8 @@ def cmd_list(as_json):
             line += f"  — {e['message']}"
         elif e.get("tool"):
             line += f"  — {e['tool']}: {e.get('preview', '')}"
+        if e.get("agent") not in (None, AGENT_CLAUDE):
+            line += f"  [{e['agent']}]"
         print(line)
 
 
@@ -417,6 +457,17 @@ def main(argv):
         return 0
     if cmd == "ask":
         cmd_ask()
+        return 0
+    if cmd == "codex-notify":
+        cmd_codex_notify(rest[-1] if rest else "")   # Codex appends its JSON as the last argument
+        return 0
+    if cmd == "install-snippet" and "--codex" in rest:
+        exe = os.path.expanduser("~/.local/bin/jarvis-agent")
+        if not os.path.exists(exe):
+            exe = os.path.abspath(__file__)
+        print("# Add this top-level line to ~/.codex/config.toml (outside any [table]). Not written for you.")
+        print("# UNVERIFIED against current Codex docs: Codex is expected to append its JSON as the last argument.")
+        print("notify = [\"%s\", \"codex-notify\"]" % exe)
         return 0
     if cmd == "install-snippet" and "--ask" in rest:
         exe = os.path.expanduser("~/.local/bin/jarvis-agent")
