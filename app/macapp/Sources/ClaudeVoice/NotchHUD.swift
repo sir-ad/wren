@@ -1432,7 +1432,7 @@ struct NotchRoot: View {
                     let r = g.frame(in: .named("root")).offsetBy(dx: model.restShift, dy: 0)
                     Color.clear
                         .onAppear { onRect(r) }
-                        .onChange(of: r) { onRect($0) }
+                        .onChange(of: r) { _, new in onRect(new) }
                 })
             Spacer(minLength: 0)
         }
@@ -2174,12 +2174,12 @@ struct QuoteView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("“\(quote.text)”")
-                .font(.system(size: size, weight: .regular, design: .serif).italic())
+                .font(Typo.quote(size))
                 .foregroundColor(.white.opacity(dim ? 0.55 : 0.86))
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
             if let a = quote.author {
-                Text(a).font(.system(size: size - 2.5, weight: .medium))
+                Text(a).font(.system(size: size - IslandMetrics.quoteAuthorStep, weight: .medium, design: .rounded))
                     .foregroundColor(.white.opacity(dim ? 0.35 : 0.5))
             }
         }
@@ -2278,8 +2278,8 @@ struct ReplyText: View {
         ScrollViewReader { proxy in
             ScrollView(.vertical, showsIndicators: false) {
                 Text(rendered)
-                    .font(.system(size: 15.5, weight: .regular))
-                    .lineSpacing(4.5)
+                    .font(Typo.answer)
+                    .lineSpacing(Typo.answerLineSpacing)
                     .foregroundColor(.white.opacity(0.93))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2300,7 +2300,7 @@ struct ReplyText: View {
                                          .init(color: .black, location: 0.85),
                                          .init(color: .black.opacity(text.count > 260 ? 0.2 : 1), location: 1)],
                                  startPoint: .top, endPoint: .bottom))
-            .onChange(of: text) { _ in proxy.scrollTo("end", anchor: .bottom) }
+            .onChange(of: text) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
         }
     }
 }
@@ -2350,11 +2350,11 @@ struct Chip: View {
     var text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .medium))
-            .foregroundColor(.white.opacity(0.55))
+            .font(Typo.meta)
+            .foregroundStyle(IslandInk.meta)
             .lineLimit(1)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .padding(.horizontal, IslandMetrics.chipPadH).padding(.vertical, IslandMetrics.chipPadV)
+            .background(Capsule().fill(IslandMetrics.fill1))
     }
 }
 
