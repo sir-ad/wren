@@ -22,7 +22,10 @@ struct AgentSession: Equatable, Identifiable {
     var message: String?
     var tool: String?              // asking only
     var preview: String?           // asking only: up to 120 chars of what it wants to do
-    var agent: String? = nil       // "claude-code" (or absent) | "codex"; anything else is shown as a label
+    var agent: String? = nil       // "claude-code" (or absent) | "codex" | "opencode" | "cursor"; anything else is a label
+    var title: String? = nil       // v6: the session's name (its first prompt); the card falls back to the project
+    var activity: String? = nil    // v6: the live phrase, e.g. "Editing Foo.swift"; crossfades when it changes
+    var steps: Int? = nil
     var needsYou: Bool { state == .needsYou || state == .asking }
 }
 
@@ -93,7 +96,8 @@ final class AgentWatch {
         pending?.cancel()
         let w = DispatchWorkItem { [weak self] in self?.load(initial: false) }
         pending = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: w)
+        // v6: a 300 ms trailing debounce, so a burst of writes makes one UI update.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: w)
     }
 
     private func parse(_ d: Data) -> [AgentSession] {
@@ -105,7 +109,10 @@ final class AgentWatch {
             return AgentSession(id: id, project: (o["project"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "agent",
                                 state: st, term: o["term"] as? String ?? "", ts: ts, message: msg?.isEmpty == true ? nil : msg,
                                 tool: o["tool"] as? String, preview: o["preview"] as? String,
-                                agent: o["agent"] as? String)
+                                agent: o["agent"] as? String,
+                                title: (o["title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                activity: (o["activity"] as? String).flatMap { $0.isEmpty ? nil : $0 },
+                                steps: o["steps"] as? Int)
         }
         .sorted { ($0.needsYou ? 0 : 1, -$0.ts.timeIntervalSince1970) < ($1.needsYou ? 0 : 1, -$1.ts.timeIntervalSince1970) }
     }
@@ -247,7 +254,19 @@ private struct AgentCard: View {
         if session.state == .asking {
             return [session.tool, session.preview].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         }
+        if session.state == .working, let a = session.activity { return a }   // v6: the live activity
         return session.message ?? ""
+    }
+
+    /// v6: a small tool mark per agent (Claude Code, Codex, OpenCode, Cursor); anything else gets its first two letters.
+    private var toolMark: String {
+        switch session.agent ?? "claude-code" {
+        case "claude-code": return "CC"
+        case "codex": return "CX"
+        case "opencode": return "OC"
+        case "cursor": return "CU"
+        case let other: return String(other.prefix(2)).uppercased()
+        }
     }
 
     var body: some View {
@@ -259,11 +278,23 @@ private struct AgentCard: View {
                 }
                 .frame(width: 16, height: 16)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(sharing ? "Agent \(index)" : session.project)
-                        .font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
+                    HStack(spacing: 5) {
+                        // v6: the session's title (bold), falling back to the project.
+                        Text(sharing ? "Agent \(index)" : (session.title ?? session.project))
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
+                        if !sharing {
+                            Text(toolMark)
+                                .font(.system(size: 8.5, weight: .bold)).foregroundColor(.white.opacity(0.6))
+                                .padding(.horizontal, 4).padding(.vertical, 1)
+                                .background(Capsule().fill(IslandMetrics.chipFill))
+                        }
+                    }
+                    // v6: the live activity (muted), crossfading when it changes.
                     Text(subline.isEmpty ? " " : subline)
                         .font(.system(size: 11)).foregroundColor(.white.opacity(0.45))
                         .lineLimit(1).truncationMode(.tail)
+                        .contentTransition(.opacity)
+                        .animation(Motion.content, value: subline)
                 }
                 Spacer(minLength: 6)
                 pill

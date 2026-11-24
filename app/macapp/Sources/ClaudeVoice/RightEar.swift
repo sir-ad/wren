@@ -69,11 +69,25 @@ struct RightEarView: View {
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 60, paused: !model.visible)) { tl in
-            if let item = RightEar.pick(model, now: tl.date) {
-                content(item)
-            } else {
-                Color.clear.frame(width: 1, height: 1)   // nothing to say: an empty ear, no clock
+            let item = RightEar.pick(model, now: tl.date)
+            Group {
+                if let item {
+                    // v6: a new kind of ear text arrives as a contentIn block (0.06 s after the shape).
+                    content(item).id(Self.key(item)).transition(.contentIn)
+                } else {
+                    Color.clear.frame(width: 1, height: 1)   // nothing to say: an empty ear, no clock
+                }
             }
+            .animation(Motion.contentIn, value: item.map(Self.key))
+        }
+    }
+
+    static func key(_ item: EarItem) -> String {
+        switch item {
+        case .agent: return "agent"
+        case .meeting: return "meeting"
+        case .waiting: return "waiting"
+        case .working: return "working"
         }
     }
 

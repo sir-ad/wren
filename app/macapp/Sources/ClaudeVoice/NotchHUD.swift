@@ -1457,6 +1457,13 @@ struct Island: View {
                                        startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         )
         .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+        .overlay(
+            // v6 key-line (IslandMetrics): 1 pt inside the edge, in the live thing's colour at 35%.
+            // Only while the closed island shows a wing; idle draws none.
+            NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+                .stroke(IslandMetrics.keyline(model.compactRest ? Moment.now(model).first?.tint : nil) ?? .clear,
+                        lineWidth: IslandMetrics.keylineWidth)
+        )
         .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
         .opacity(model.visible ? 1 : 0)
         .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
