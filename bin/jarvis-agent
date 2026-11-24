@@ -6,7 +6,7 @@
   jarvis-agent clear           # forget every session
   jarvis-agent install-snippet # print hooks JSON to MERGE into ~/.claude/settings.json (never writes it)
 
-States: working (UserPromptSubmit, PreToolUse), needsYou (Notification), done (Stop).
+States: working (UserPromptSubmit, PreToolUse, PostToolUse), needsYou (Notification), done (Stop).
 SessionEnd removes the session. Entries older than 3 h are dropped.
 `hook` must be fast and must never break a session: it prints nothing on stdout,
 gives up silently on bad input or lock contention, and is cut off after 90 ms.
@@ -22,13 +22,14 @@ MAX_STDIN = 256 * 1024
 STATE_FOR_EVENT = {
     "UserPromptSubmit": "working",
     "PreToolUse": "working",
+    "PostToolUse": "working",  # clears needsYou once a permission prompt is answered
     "Notification": "needsYou",
     "Stop": "done",
 }
 SNIPPET = {
     "hooks": {
         event: [{"hooks": [{"type": "command", "command": "jarvis-agent hook"}]}]
-        for event in ("Notification", "Stop", "UserPromptSubmit", "SessionEnd")
+        for event in ("Notification", "PostToolUse", "Stop", "UserPromptSubmit", "SessionEnd")
     }
 }
 
