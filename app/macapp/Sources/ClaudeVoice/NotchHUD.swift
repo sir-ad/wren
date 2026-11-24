@@ -120,6 +120,9 @@ final class NotchModel: ObservableObject {
     @Published private(set) var island = IslandState()
     var autoIsland = true
     var galleryShelf: [ShelfEntry]?   // the gallery shows fixtures on the Shelf page
+    /// v7r: eyes in the closed notch's left wing for a mood moment (Avatar.swift `peekEyes`); nil = the bare notch.
+    @Published var eyesPeek: VisorMood?
+    let eyes = EyesPeekState()
     private var islandBag = Set<AnyCancellable>()
 
     init() {
@@ -142,6 +145,7 @@ final class NotchModel: ObservableObject {
         t.tolerance = 10
         RunLoop.main.add(t, forMode: .common)
         DispatchQueue.main.async { [weak self] in self?.refreshIsland() }
+        watchEyes()
     }
 
     /// Recompute `island` from the inputs. Cheap, and a no-op when nothing changed.
@@ -254,7 +258,7 @@ final class NotchModel: ObservableObject {
 
     /// Closed at rest with something live: the wings (slot #1) beside the notch.
     var compactRest: Bool {
-        phase == .rest && !isOpen && !slimMeeting && !island.slots.isEmpty
+        phase == .rest && !isOpen && !slimMeeting && (!island.slots.isEmpty || (eyesPeek != nil && !noNotch))
     }
 
     /// "In 2 min · Standup" → "2m", "Now · Standup" → "Now", "18:30 Standup" → "18:30"; nil without a time.
@@ -289,7 +293,7 @@ final class NotchModel: ObservableObject {
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil || tourOn
             || (imminentCard != nil && !meeting.active) || liveStrip != nil || island.slots.contains { $0.kind != .card }
-            || (noNotch && !meeting.active) || cueLinger || shelfHover
+            || (noNotch && !meeting.active) || cueLinger || shelfHover || (eyesPeek != nil && !noNotch)
     }
 }
 
@@ -1197,7 +1201,7 @@ final class JarvisHUD {
             return
         }
         withAnimation(model.pinned ? Motion.close : Motion.open) { model.pinned.toggle() }
-        if !model.pinned { panel?.resignKey() }
+        if !model.pinned { panel?.resignKey(); model.peekAfterClick() }   // a click that closes: the eyes say hi once it has closed
     }
 
     private func copyReply() {
@@ -1463,6 +1467,7 @@ struct Island: View {
 
     private var slimMeeting: Bool { model.slimMeeting }
     @Namespace private var avatarNS   // v6 D4: the avatar flies from the left wing to the Home header
+    @Namespace private var headerNS   // v7r: the Home hero and the compact Agents / Shelf header share their mark and title
     @Namespace private var islandNS   // v7: a promoted bubble's glyph flies into the wing, the wing's into a bubble
     @State private var pull: CGFloat = 0   // v6 D5: swipe-on-notch progress 0…1 (Pages.swift, NotchSwipe)
 
@@ -1740,14 +1745,25 @@ struct Island: View {
         }
     }
 
+    /// Agents and Shelf show the compact one-line header; everything else (Home, a moment, a turn) keeps the hero.
+    private var compactPage: Bool {
+        model.phase == .rest && !model.tourOn && model.moment == nil && model.page != .home
+    }
+
     @ViewBuilder private var content: some View {
         VStack(alignment: .leading, spacing: IslandMetrics.pad) {
             let h = hero
-            HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
-                    titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
-                    quiet: model.phase == .speaking || model.phase == .done)
+            if compactPage {
+                // v7r: the greeting belongs to Home; Agents and Shelf get a one-line title with the eyes mark.
+                PageHeader(page: model.page, agents: model.agents.sessions.count, shelf: model.galleryShelf,
+                           color: heroColor, ns: headerNS)
+            } else {
+                HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
+                        titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
+                        quiet: model.phase == .speaking || model.phase == .done, ns: headerNS)
+            }
             if !(model.phase == .rest && model.moment != nil && model.moment?.quote == nil) {
-                HUDRule(color: heroColor)
+                HUDRule()
             }
             switch model.phase {
             case .attention(let msg):

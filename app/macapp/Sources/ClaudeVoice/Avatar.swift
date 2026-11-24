@@ -15,9 +15,13 @@
 //
 // Click: a squash (scaleY 0.7 → 1.1 → 1) and the notch opens. Reduce Motion: shapes swap on the 0.15 s ease
 // of `Motion.interactive`; no follow, no scan, no blink, no hop, no squash.
+// Peek (closed notch): the bare notch stays bare. Eyes appear in the left wing only for a mood moment: ^ ^ when an
+// agent finishes, amber with a double blink when one needs you, a squash when you click the notch. Then they go
+// (`NotchModel.peekEyes`, `PeekEyes`). Reduce Motion: they fade in and out, nothing moves.
 // Idle is static: there is no TimelineView in this file. The only things that ever run are one-shot
 // dispatches (blink, happy, sleepy) and the thinking scan, which stops the moment it is not thinking.
 
+import Combine
 import SwiftUI
 
 enum VisorMood: String, CaseIterable, Identifiable {
@@ -72,6 +76,13 @@ enum Visor {
     static let squashDown: CGFloat = 0.7
     static let squashUp: CGFloat = 1.1
     static let squashStep: TimeInterval = 0.09
+
+    // Peek at rest: how long the eyes stay in the left wing for each moment (the ^ ^ itself holds `happyFor`).
+    static let peekHappy: TimeInterval = happyFor + 0.35
+    static let peekNeeds: TimeInterval = 1.8
+    static let peekClick: TimeInterval = 1.0
+    /// The eyes settle into the shape a beat after they appear, so the change is seen.
+    static let peekSettle: TimeInterval = 0.12
 }
 
 // MARK: - The face (pure: gallery and the live avatar both draw this)
@@ -180,6 +191,112 @@ struct EyeGlyph: Shape {
     }
 }
 
+// MARK: - Peek at rest (eyes in the closed notch's left wing for a mood moment)
+
+/// Who is peeking and for how long; lives on the model (`NotchModel.eyes`).
+final class EyesPeekState {
+    var work: DispatchWorkItem?
+    var bag = Set<AnyCancellable>()
+    var needs = false
+    var finished = false
+    /// A click closed the sheet: the eyes say hi once the notch is closed again.
+    var clickPending = false
+}
+
+extension NotchModel {
+    /// Wire the triggers: an agent finishing (^ ^) and one starting to need you (amber). Called once from `init`.
+    func watchEyes() {
+        $agents
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] a in
+                guard let self else { return }
+                let needs = !a.needs.isEmpty, finished = a.finished != nil
+                defer { self.eyes.needs = needs; self.eyes.finished = finished }
+                if needs && !self.eyes.needs { self.peekEyes(.needs, for: Visor.peekNeeds) }
+                else if finished && !self.eyes.finished && !needs { self.peekEyes(.happy, for: Visor.peekHappy) }
+            }
+            .store(in: &eyes.bag)
+        // A click that closed the sheet: peek once it has actually closed (the pointer may still be over it for a moment).
+        $hovering.combineLatest($pinned, $peeking)
+            .map { $0 || $1 || $2 }
+            .removeDuplicates()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] open in
+                guard let self, !open, self.eyes.clickPending else { return }
+                self.eyes.clickPending = false
+                self.peekEyes(.idle, for: Visor.peekClick)
+            }
+            .store(in: &eyes.bag)
+    }
+
+    /// Called when a click on the island closes it.
+    func peekAfterClick() { eyes.clickPending = true; if !isOpen { eyes.clickPending = false; peekEyes(.idle, for: Visor.peekClick) } }
+
+    /// Show the eyes in the left wing of the closed notch for `seconds`, then let them go. Does nothing while the
+    /// sheet is open (the header's own avatar is there) or on a screen without a notch.
+    func peekEyes(_ mood: VisorMood, for seconds: TimeInterval) {
+        guard !isOpen, !noNotch, phase == .rest else { return }
+        eyes.work?.cancel()
+        withAnimation(Motion.open) { eyesPeek = mood }
+        let w = DispatchWorkItem { [weak self] in withAnimation(Motion.close) { self?.eyesPeek = nil } }
+        eyes.work = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
+    }
+}
+
+/// The eyes for one moment. `settled` draws the final pose at once (the gallery's still frames).
+struct PeekEyes: View {
+    var mood: VisorMood
+    var settled = false
+    @State private var face: VisorMood
+    @State private var blink = false
+    @State private var hop: CGFloat = 0
+    @State private var squash: CGFloat = 1
+
+    init(mood: VisorMood, settled: Bool = false) {
+        self.mood = mood
+        self.settled = settled
+        _face = State(initialValue: settled || mood != .happy ? mood : .idle)
+    }
+
+    var body: some View {
+        VisorFace(mood: face, blink: blink, squash: squash, hop: hop)
+            .onAppear { guard !settled else { return }; play() }
+            .accessibilityHidden(true)
+    }
+
+    private func play() {
+        switch mood {
+        case .happy:
+            DispatchQueue.main.asyncAfter(deadline: .now() + Visor.peekSettle) {
+                face = .happy
+                guard !Motion.reduce else { return }
+                hop = -Visor.hop
+                DispatchQueue.main.asyncAfter(deadline: .now() + Visor.hopHold) { hop = 0 }
+            }
+        case .needs:
+            guard !Motion.reduce else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + Visor.peekSettle * 2) {
+                blink = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + Visor.blinkHold) {
+                    blink = false
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Visor.doubleBlinkGap - Visor.blinkHold) {
+                        blink = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + Visor.blinkHold) { blink = false }
+                    }
+                }
+            }
+        default:
+            guard !Motion.reduce else { return }
+            squash = Visor.squashDown
+            DispatchQueue.main.asyncAfter(deadline: .now() + Visor.squashStep) {
+                squash = Visor.squashUp
+                DispatchQueue.main.asyncAfter(deadline: .now() + Visor.squashStep) { squash = 1 }
+            }
+        }
+    }
+}
+
 // MARK: - The live avatar (drives the face from the model)
 
 struct RestAvatar: View {
@@ -230,12 +347,12 @@ struct RestAvatar: View {
             .onTapGesture { press() }
             .onAppear { touch(); scheduleBlink(); syncScan() }
             .onDisappear { drive.blink?.cancel() }
-            .onChange(of: model.visible) { _ in scheduleBlink(); syncScan() }
-            .onChange(of: mood) { _ in syncScan() }
-            .onChange(of: model.phase) { _ in touch() }
-            .onChange(of: model.agents.finished) { f in if f != nil { celebrate() } }
-            .onChange(of: model.agents.needs.isEmpty) { empty in if !empty { doubleBlink() } }
-            .onChange(of: model.level) { l in track(l) }
+            .onChange(of: model.visible) { _, _ in scheduleBlink(); syncScan() }
+            .onChange(of: mood) { _, _ in syncScan() }
+            .onChange(of: model.phase) { _, _ in touch() }
+            .onChange(of: model.agents.finished) { _, f in if f != nil { celebrate() } }
+            .onChange(of: model.agents.needs.isEmpty) { _, empty in if !empty { doubleBlink() } }
+            .onChange(of: model.level) { _, l in track(l) }
             .accessibilityLabel("Jarvis")
     }
 

@@ -18,9 +18,20 @@ struct RestEars: View {
 
     var body: some View {
         Group {
-            if let slot = model.island.wings { wings(slot) }
+            if let slot = model.island.wings { wings(slot) } else if let mood = model.eyesPeek { peekOnly(mood) }
         }
         .frame(height: model.barHeight)
+    }
+
+    /// Nothing live, but the eyes are peeking: the left wing alone, snug to the notch (Avatar.swift).
+    private func peekOnly(_ mood: VisorMood) -> some View {
+        HStack(spacing: 0) {
+            PeekEyes(mood: mood, settled: !model.autoIsland).id(mood)
+                .frame(width: model.island.widths(single: true).left)
+                .transition(.opacity)
+            Color.clear.frame(width: model.notchWidth)   // the camera
+        }
+        .accessibilityHidden(true)
     }
 
     private func wings(_ slot: MomentSlot) -> some View {
@@ -29,7 +40,9 @@ struct RestEars: View {
         let valueOnLeft = single && slot.kind != .hint && slot.kind != .music && (slot.value != nil || slot.clock != nil)
         return HStack(spacing: 0) {
             Group {
-                if valueOnLeft { WingValue(slot: slot) } else { WingMark(slot: slot, dayAccent: model.dayPhase.accent, ns: ns) }
+                if let mood = model.eyesPeek {
+                    PeekEyes(mood: mood, settled: !model.autoIsland).id(mood).transition(.opacity)   // a mood moment: the eyes stand in for the mark
+                } else if valueOnLeft { WingValue(slot: slot) } else { WingMark(slot: slot, dayAccent: model.dayPhase.accent, ns: ns, art: model.music) }
             }
             .frame(width: w.left)
             Color.clear.frame(width: model.notchWidth)   // the camera
@@ -76,11 +89,13 @@ struct WingMark: View {
     let slot: MomentSlot
     var dayAccent: Color
     var ns: Namespace.ID
+    /// The song now playing (for the album mark's cover).
+    var art: NowPlaying? = nil
 
     var body: some View {
         Group {
             if slot.kind == .music {
-                AlbumMark(color: dayAccent)
+                AlbumMark(color: dayAccent, artwork: art?.artwork, dominant: art?.dominant)
             } else if slot.kind == .liveCall {
                 InCallDot()
             } else if let ini = slot.initials {
@@ -152,22 +167,38 @@ struct WingValue: View {
     }
 }
 
-/// Now playing in the left wing: a 20 pt tile in the day's accent with a soft glow behind it
-/// (NowPlaying carries no artwork yet; when it does, the picture replaces the tile, same size, same glow).
+/// Now playing in the left wing: the cover at 20 pt (radius 4) with a soft glow behind it in the cover's dominant
+/// colour (blur 10, 35%). Until the cover arrives (or when the player has none) a tile in the day's accent stands in,
+/// same size, same glow.
 struct AlbumMark: View {
     var color: Color
+    var artwork: NSImage? = nil
+    /// The cover's colour; nil falls back to `color`.
+    var dominant: Color? = nil
 
     var body: some View {
-        RoundedRectangle(cornerRadius: IslandMetrics.artRadius, style: .continuous)
-            .fill(LinearGradient(colors: [color.opacity(0.95), color.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
-            .frame(width: IslandMetrics.art, height: IslandMetrics.art)
-            .overlay(Image(systemName: "music.note")
-                .font(.system(size: IslandMetrics.glyph, weight: .bold, design: .rounded)).foregroundStyle(Color.black.opacity(0.55)))
-            .background(
-                RoundedRectangle(cornerRadius: IslandMetrics.artRadius, style: .continuous)
-                    .fill(color.opacity(IslandMetrics.albumGlowOpacity))
-                    .blur(radius: IslandMetrics.albumGlowBlur)
-            )
+        let glow = dominant ?? color
+        let shape = RoundedRectangle(cornerRadius: IslandMetrics.artRadius, style: .continuous)
+        Group {
+            if let artwork {
+                Image(nsImage: artwork).resizable().aspectRatio(contentMode: .fill)
+                    .frame(width: IslandMetrics.art, height: IslandMetrics.art)
+                    .clipShape(shape)
+                    .transition(.opacity)
+            } else {
+                shape
+                    .fill(LinearGradient(colors: [color.opacity(0.95), color.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: IslandMetrics.art, height: IslandMetrics.art)
+                    .overlay(Image(systemName: "music.note")
+                        .font(.system(size: IslandMetrics.glyph, weight: .bold, design: .rounded)).foregroundStyle(Color.black.opacity(0.55)))
+                    .transition(.opacity)
+            }
+        }
+        .background(
+            shape.fill(glow.opacity(IslandMetrics.albumGlowOpacity))
+                .blur(radius: IslandMetrics.albumGlowBlur)
+        )
+        .animation(Motion.content, value: artwork != nil)
     }
 }
 
