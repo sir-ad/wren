@@ -59,7 +59,7 @@ enum Briefing {
         } else {
             lines.append(current == nil ? "Nothing else on your calendar today." : "That's your last meeting today.")
         }
-        if let t = timers.filter({ $0.end > now }).min(by: { $0.end < $1.end }) {
+        if let t = timers.filter({ $0.end > now && $0.kind != .awake }).min(by: { $0.end < $1.end }) {
             lines.append("Your \(t.label.lowercased()) \(t.kind == .timer ? "timer" : "reminder") is due at \(tf.string(from: t.end)).")
         }
         if drafts > 0 { lines.append("\(drafts) follow-up draft\(drafts == 1 ? " is" : "s are") waiting for your approval.") }

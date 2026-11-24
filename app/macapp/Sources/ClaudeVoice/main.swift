@@ -588,6 +588,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let agentWatch = AgentWatch()
     private let agentAsk = AgentAsk()
     private let systemCues = SystemCues()
+    private let keepAwake = AgentKeepAwake()
     private let sense = Sense()
     private let edgeGlow = EdgeGlow()
     private let nuggets = NuggetEngine()
@@ -1496,14 +1497,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         liveSources.onTimers = { [weak self] items in self?.hud.setLive(items) }
         liveSources.onMusic = { [weak self] m in self?.hud.setMusic(m) }
         liveSources.onDue = { [weak self] it in
-            guard let self else { return }
+            guard let self, it.kind != .awake else { return }     // a keep-awake run ending isn't a "time's up"
             let title = it.kind == .timer ? "\(it.label == "Timer" ? "Timer" : it.label) · time's up" : it.label
             self.hud.showMoment(NotchMoment(symbol: it.kind == .timer ? "timer" : "bell.fill", title: title,
                                             line: it.kind == .timer ? "Your timer just finished." : "Reminder"), seconds: 8)
             if !self.meeting.active && !self.shareGuard.sharing { Earcon.done.play() }
         }
         liveSources.start()
-        agentWatch.onChange = { [weak self] in guard let self else { return }; self.hud.setLive(self.hud.model.liveItems) }
+        agentWatch.onChange = { [weak self] in
+            guard let self else { return }
+            self.hud.setLive(self.hud.model.liveItems)
+            self.keepAwake.update(self.hud.model.agents.sessions)   // KeepAwake.swift
+        }
         agentWatch.onFinished = { [weak self] p in
             guard let self, !self.meeting.active, !self.shareGuard.sharing else { return }
             self.speaker.enqueue("\(p) is done.")
@@ -3690,6 +3695,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if is_("agentWatch.enabled") { agentWatch.reload() }
         if is_("agentWatch.enabled") || is_("agentWatch.ask") { agentAsk.reload() }
         if is_("cues.copy") || is_("cues.screenshot") || is_("cues.charging") { systemCues.reload() }
+        if is_("keepAwake.agents") { keepAwake.reload() }
         if is_("edgeGlow"), !EdgeGlow.enabled { edgeGlow.set(.off) }
         if is_("notch.hideInFullscreen") { hud.refreshFullscreen() }
         if is_("writing.assist"), !WritingAssist.enabled { writingAssist.hidePill() }

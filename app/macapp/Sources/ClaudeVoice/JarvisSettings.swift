@@ -326,6 +326,9 @@ enum JarvisSettings {
               kind: .toggle, defaultValue: .bool(true), keywords: "web search fast"),
 
         // Background agents (read by the CLIs through jarvis_common.setting; env vars still win)
+        .init(key: "keepAwake.agents", section: .agents, title: "Keep awake while an agent is working",
+              help: "The Mac won't sleep while a coding agent is working or waiting for you. It lets go 2 minutes after the last one goes idle.",
+              kind: .toggle, defaultValue: .bool(false), keywords: "awake sleep caffeine keep mac screen agents working"),
         .init(key: "agents.debriefModel", section: .agents, title: "Meeting debrief model",
               help: "jarvis-debrief: turns meeting notes into drafts. Env JARVIS_DEBRIEF_MODEL wins.",
               kind: .choice(claudeModels), defaultValue: .string("sonnet"), keywords: "debrief"),

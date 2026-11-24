@@ -296,7 +296,7 @@ struct FocusView: View {
                 ForEach(data.drafts.prefix(4)) { c in row(symbol: "square.and.pencil", tint: accent, c.title) }
                 ForEach(model.liveItems) { it in
                     HStack(spacing: 10) {
-                        Image(systemName: it.kind == .timer ? "timer" : "bell.fill").foregroundColor(.orange).font(.system(size: 12)).frame(width: 16)
+                        Image(systemName: it.kind == .timer ? "timer" : it.kind == .awake ? "cup.and.saucer.fill" : "bell.fill").foregroundColor(.orange).font(.system(size: 12)).frame(width: 16)
                         Text(it.label).font(.system(size: 13.5)).foregroundColor(.white.opacity(0.88))
                         Spacer()
                         Text(it.end, style: .timer).font(.system(size: 13, weight: .semibold).monospacedDigit()).foregroundColor(.orange)

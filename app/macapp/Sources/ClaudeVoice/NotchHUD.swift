@@ -114,7 +114,7 @@ final class NotchModel: ObservableObject {
     var liveStrip: LiveStrip.Content? {
         let now = Date()
         if let h = hint, meeting.active { return .hint(h) }
-        if let t = liveItems.filter({ $0.end > now && ($0.kind == .timer || $0.end.timeIntervalSince(now) < 600) })
+        if let t = liveItems.filter({ $0.end > now && ($0.kind == .timer || $0.kind == .awake || $0.end.timeIntervalSince(now) < 600) })
             .min(by: { $0.end < $1.end }) { return .countdown(t) }
         if meeting.active {
             // Not on the calendar (an ad-hoc call): no end to count down to, so show elapsed time.
@@ -199,6 +199,7 @@ final class NotchModel: ObservableObject {
     func earValue(_ now: Date = Date()) -> String? {
         switch liveStrip {
         case .countdown(let i)?:
+            if i.isOpenEnded { return nil }        // keep-awake with no time limit: nothing to count
             let s = max(0, Int(i.end.timeIntervalSince(now)))
             return s >= 3600 ? "\(s / 3600)h\(s % 3600 / 60)m" : String(format: "%d:%02d", s / 60, s % 60)
         case .meeting(_, let start, let end)?:

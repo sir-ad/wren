@@ -9,12 +9,14 @@ import AppKit
 import SwiftUI
 
 struct LiveItem: Equatable, Identifiable {
-    enum Kind: String { case timer, reminder }
+    enum Kind: String { case timer, reminder, awake }     // awake: `jarvis-do awake` (KeepAwake.swift)
     var id: String { kind.rawValue + label + end.description }
     var kind: Kind
     var label: String
     var start: Date
     var end: Date
+    /// An awake item with no time limit: it has a far-off end and shows "on", not a countdown.
+    var isOpenEnded: Bool { kind == .awake && end.timeIntervalSince(start) > 86400 * 365 }
 }
 
 struct NowPlaying: Equatable {
@@ -73,12 +75,13 @@ final class LiveSources {
         let now = Date()
         let items: [LiveItem] = arr.compactMap { o in
             guard let k = LiveItem.Kind(rawValue: o["kind"] ?? ""), let s = f.date(from: o["start"] ?? ""),
-                  let e = f.date(from: o["end"] ?? ""), e > now.addingTimeInterval(-5) else { return nil }
+                  let e = f.date(from: o["end"] ?? ""),
+                  e > now.addingTimeInterval(k == .awake ? 0 : -5) else { return nil }   // an awake item leaves the moment it ends
             return LiveItem(kind: k, label: o["label"] ?? "", start: s, end: e)
         }
         onTimers(items)
-        // Fire a moment when each one is due.
-        for it in items where dueTimers[it.id] == nil {
+        // Fire a moment when each one is due (open-ended awake items never come due).
+        for it in items where dueTimers[it.id] == nil && !it.isOpenEnded {
             let t = Timer(fire: it.end, interval: 0, repeats: false) { [weak self] _ in
                 self?.dueTimers[it.id] = nil
                 self?.onDue(it)
@@ -105,6 +108,7 @@ struct LiveStrip: View {
     var content: Content
     var accent: Color
     var notchWidth: CGFloat = 0
+    @State private var hovering = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: refresh)) { tl in
@@ -113,9 +117,16 @@ struct LiveStrip: View {
                 Text(label).font(.system(size: 11.5, weight: .semibold)).foregroundColor(.white.opacity(0.88)).lineLimit(1)
                     .frame(maxWidth: 170, alignment: .leading)
                 Spacer(minLength: notchWidth > 0 ? notchWidth + 8 : 6)   // keep clear of the camera
-                Text(value(tl.date)).font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundColor(tint.opacity(0.95))
+                if hovering, case .countdown(let i) = content, i.kind == .awake {
+                    Button("Stop") { AwakeControl.stop() }     // hover → Stop, same as `jarvis-do awake off`
+                        .buttonStyle(.plain).font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(tint.opacity(0.95))
+                } else {
+                    Text(value(tl.date)).font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundColor(tint.opacity(0.95))
+                }
             }
+            .onHover { hovering = $0 }
             .overlay(alignment: .bottom) {
                 if let p = progress(tl.date) {
                     GeometryReader { g in
@@ -150,7 +161,8 @@ struct LiveStrip: View {
         switch content {
         case .meeting: InCallDot()
         case .countdown(let i):
-            Image(systemName: i.kind == .timer ? "timer" : "bell.fill").font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
+            Image(systemName: i.kind == .timer ? "timer" : i.kind == .awake ? "cup.and.saucer.fill" : "bell.fill")
+                .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         case .music(let m): MusicBars(color: tint, playing: m.playing)
         case .hint(let h): Image(systemName: h.symbol).font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         case .agents(let a): Image(systemName: a.done ? "checkmark.circle.fill" : "circle.lefthalf.filled").font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
@@ -174,6 +186,7 @@ struct LiveStrip: View {
             let m = Int(ceil(end.timeIntervalSince(now) / 60))
             return m > 0 ? "\(m)m left" : "+\(max(1, -m))m over"
         case .countdown(let i):
+            if i.isOpenEnded { return "on" }
             let s = max(0, Int(i.end.timeIntervalSince(now)))
             return s >= 3600 ? "\(s / 3600)h \(s % 3600 / 60)m" : String(format: "%d:%02d", s / 60, s % 60)
         case .music(let m): return m.playing ? "" : "paused"
@@ -186,7 +199,7 @@ struct LiveStrip: View {
         let span: (Date, Date, Bool)?   // start, end, drains
         switch content {
         case .meeting(_, let s, let e): span = (s, e, false)
-        case .countdown(let i): span = (i.start, i.end, true)
+        case .countdown(let i): span = i.isOpenEnded ? nil : (i.start, i.end, true)
         case .music, .hint, .agents: span = nil
         }
         guard let (s, e, drains) = span else { return nil }
