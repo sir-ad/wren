@@ -397,7 +397,7 @@ def cmd_codex_notify(raw):
     if not isinstance(payload, dict):
         return
     cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
-    thread = next((payload[k] for k in ("thread-id", "thread_id", "turn-id", "turn_id") if isinstance(payload.get(k), str) and payload[k]), "")
+    thread = next((payload[k] for k in ("thread-id", "thread_id") if isinstance(payload.get(k), str) and payload[k]), "")
     key = "codex:" + (thread or cwd or "unknown")
     now = int(time.time())
     try:
