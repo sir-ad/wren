@@ -2,12 +2,17 @@
 //
 // macOS doesn't let apps draw on the lock screen; a screen saver is the sanctioned
 // surface, and it *is* the lock screen when "Require password after screen saver begins"
-// is set to Immediately. Shows: a slow aurora in the colours of the current daylight
-// phase, a large thin clock, the date, the quote of the day, a privacy-safe line about
-// the rest of the day (count + next time, never titles), and Jarvis asleep.
+// is set to Immediately.
 //
-// Cost: the aurora and the sleeping orb are Core Animation (GPU-composited, no per-frame
-// CPU drawing); the CPU wakes once a second to update the clock.
+// The world is DESIGN.md's: black, and light is the material. A slow horizon of light in the
+// colour of the current daylight phase rises from the bottom edge; Jarvis sleeps above a large
+// thin clock; one line about the rest of the day in the accent (counts and times only, never
+// titles); the quote of the day as a quiet footer. Your own photos (~/Pictures/Jarvis) replace
+// the black field if you add any; stock wallpapers are never used.
+//
+// Cost: the light and the sleeping reactor are Core Animation (GPU-composited, no per-frame CPU
+// drawing); the CPU wakes once a second for the clock. Every minute the composition shifts a few
+// points so nothing burns in.
 
 import ScreenSaver
 import QuartzCore
@@ -15,24 +20,34 @@ import IOKit.ps
 
 @objc(JarvisGlowView)
 final class JarvisGlowView: ScreenSaverView {
-    private let photo = CALayer()          // slideshow: slow drift + crossfade
-    private let shade = CAGradientLayer()   // keeps the clock readable over any photo
+    private let photo = CALayer()           // your photos, if any: slow drift + crossfade
+    private let shade = CAGradientLayer()   // keeps text readable over a photo
     private var photos: [URL] = []
     private var photoIndex = 0
     private var lastPhotoChange = Date.distantPast
-    private let aurora = CALayer()
-    private var blobs: [CAGradientLayer] = []
+
+    private let light = CALayer()            // the horizon and a faint high glow
+    private let horizon = CAGradientLayer()
+    private let horizonCore = CAGradientLayer()
+    private let high = CAGradientLayer()
+
+    private let content = NSView()           // everything that drifts against burn-in
     private let clock = NSTextField(labelWithString: "")
     private let dateLine = NSTextField(labelWithString: "")
+    private let dayLine = NSTextField(labelWithString: "")
     private let quoteText = NSTextField(wrappingLabelWithString: "")
     private let quoteAuthor = NSTextField(labelWithString: "")
-    private let dayLine = NSTextField(labelWithString: "")
-    private let orb = CALayer()
+    private let cornerLeft = NSTextField(labelWithString: "")
+    private let cornerRight = NSTextField(labelWithString: "")
     private let reactor = CALayer()
+    private let orb = CALayer()
     private var reactorStrokes: [CAShapeLayer] = []
-    private let statusLine = NSTextField(labelWithString: "")
+
     private var snapshot: [String: Any] = [:]
     private var phase = ""
+    private var accent = NSColor.white
+    private var lastShift = Date()
+    private var shiftStep = 0
 
     override init?(frame: NSRect, isPreview: Bool) {
         super.init(frame: frame, isPreview: isPreview)
@@ -72,6 +87,7 @@ final class JarvisGlowView: ScreenSaverView {
     // MARK: Daylight (same rules as the notch; see DESIGN.md)
 
     private func currentPhase(_ now: Date = Date()) -> String {
+        if let p = ProcessInfo.processInfo.environment["JARVIS_GLOW_PHASE"] { return p }   // previews only
         let lat = snapshot["lat"] as? Double ?? 25
         let lon = snapshot["lon"] as? Double ?? Double(TimeZone.current.secondsFromGMT()) / 3600 * 15
         guard let s = Self.sun(date: now, lat: lat, lon: lon) else { return "day" }
@@ -101,24 +117,27 @@ final class JarvisGlowView: ScreenSaverView {
         return (d(transit - w / 360), d(transit + w / 360))
     }
 
-    /// Two colours per phase: the accent and a deeper companion for the aurora.
-    private func palette(_ p: String) -> [NSColor] {
+    /// The phase accent (DESIGN.md) and a deeper companion for the horizon's outer light.
+    private func palette(_ p: String) -> (accent: NSColor, deep: NSColor) {
         func c(_ r: Double, _ g: Double, _ b: Double) -> NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
         switch p {
-        case "dawn": return [c(1.0, 0.72, 0.55), c(0.55, 0.42, 0.85)]
-        case "golden": return [c(1.0, 0.70, 0.36), c(0.85, 0.35, 0.40)]
-        case "dusk": return [c(0.86, 0.55, 0.95), c(0.35, 0.30, 0.80)]
-        case "night": return [c(0.55, 0.62, 1.0), c(0.18, 0.22, 0.55)]
-        default: return [c(0.42, 0.84, 1.0), c(0.30, 0.45, 0.95)]
+        case "dawn": return (c(1.0, 0.72, 0.55), c(0.55, 0.30, 0.50))     // peach over plum
+        case "golden": return (c(1.0, 0.70, 0.36), c(0.62, 0.22, 0.20))   // amber over ember
+        case "dusk": return (c(0.86, 0.55, 0.95), c(0.30, 0.18, 0.55))    // rose violet over indigo
+        case "night": return (c(0.55, 0.62, 1.0), c(0.16, 0.20, 0.56))    // moon over deep navy
+        default: return (c(0.42, 0.84, 1.0), c(0.10, 0.30, 0.62))         // ion over sea
         }
     }
 
     // MARK: Layout
 
+    private var scale: CGFloat { bounds.height / 900 }
+
     private func build() {
         guard let root = layer else { return }
         let b = bounds
-        // Photos bundled at install (system wallpapers + ~/Pictures/Jarvis); none → aurora only.
+
+        // Your photos (bundled from ~/Pictures/Jarvis at install). None: the black field and its light.
         if let dir = Bundle(for: Self.self).resourceURL?.appendingPathComponent("Images") {
             photos = ((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
                 .filter { ["heic", "jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
@@ -126,112 +145,107 @@ final class JarvisGlowView: ScreenSaverView {
             let day = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
             if !photos.isEmpty { photoIndex = day % photos.count }
         }
-        photo.frame = b.insetBy(dx: -b.width * 0.06, dy: -b.height * 0.06)
-        photo.contentsGravity = .resizeAspectFill
-        photo.opacity = 0.9
-        root.addSublayer(photo)
-        shade.frame = b
-        shade.colors = [NSColor.black.withAlphaComponent(0.25).cgColor, NSColor.black.withAlphaComponent(0.55).cgColor,
-                        NSColor.black.withAlphaComponent(0.75).cgColor]
-        shade.locations = [0, 0.55, 1]
-        root.addSublayer(shade)
-        aurora.frame = b
-        aurora.compositingFilter = "screenBlendMode"
-        root.addSublayer(aurora)
-        // Three soft light pools drifting on long, unrelated periods.
-        for i in 0..<3 {
-            let g = CAGradientLayer()
-            g.type = .radial
-            g.startPoint = CGPoint(x: 0.5, y: 0.5)
-            g.endPoint = CGPoint(x: 1, y: 1)
-            let size = max(b.width, b.height) * (0.75 - CGFloat(i) * 0.12)
-            g.bounds = CGRect(x: 0, y: 0, width: size, height: size)
-            g.position = CGPoint(x: b.width * [0.25, 0.75, 0.5][i], y: b.height * [0.35, 0.6, 0.15][i])
-            g.opacity = [0.38, 0.28, 0.2][i]
-            aurora.addSublayer(g)
-            blobs.append(g)
-            let drift = CABasicAnimation(keyPath: "position")
-            drift.toValue = NSValue(point: CGPoint(x: b.width * [0.6, 0.35, 0.7][i], y: b.height * [0.55, 0.3, 0.45][i]))
-            drift.duration = [83, 61, 97][i]
-            drift.autoreverses = true
-            drift.repeatCount = .infinity
-            drift.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            g.add(drift, forKey: "drift")
+        if !photos.isEmpty {
+            photo.frame = b.insetBy(dx: -b.width * 0.06, dy: -b.height * 0.06)
+            photo.contentsGravity = .resizeAspectFill
+            root.addSublayer(photo)
+            // Layer space runs bottom-up here: darkest at the bottom (quote), lighter behind the clock.
+            shade.frame = b
+            shade.startPoint = CGPoint(x: 0.5, y: 0); shade.endPoint = CGPoint(x: 0.5, y: 1)
+            shade.colors = [0.82, 0.55, 0.42, 0.5].map { NSColor.black.withAlphaComponent($0).cgColor }
+            shade.locations = [0, 0.3, 0.6, 1]
+            root.addSublayer(shade)
         }
 
-        let scale = b.height / 900
-        func style(_ f: NSTextField, _ font: NSFont, _ alpha: CGFloat) {
+        // The light: a wide horizon rising from below the bottom edge, a brighter core in it, and a faint
+        // glow high on the left. They breathe and drift on long, unrelated periods.
+        light.frame = b
+        root.addSublayer(light)
+        for g in [horizon, horizonCore, high] { g.type = .radial; g.startPoint = CGPoint(x: 0.5, y: 0.5); g.endPoint = CGPoint(x: 1, y: 1); light.addSublayer(g) }
+        horizon.bounds = CGRect(x: 0, y: 0, width: b.width * 1.9, height: b.height * 1.1)
+        horizon.position = CGPoint(x: b.midX, y: -b.height * 0.12)
+        horizonCore.bounds = CGRect(x: 0, y: 0, width: b.width * 1.1, height: b.height * 0.55)
+        horizonCore.position = CGPoint(x: b.midX, y: -b.height * 0.04)
+        high.bounds = CGRect(x: 0, y: 0, width: b.width * 0.9, height: b.width * 0.9)
+        high.position = CGPoint(x: b.width * 0.12, y: b.height * 1.02)
+        func loop(_ l: CALayer, _ key: String, from: Any, to: Any, _ secs: CFTimeInterval) {
+            let a = CABasicAnimation(keyPath: key)
+            a.fromValue = from; a.toValue = to; a.duration = secs
+            a.autoreverses = true; a.repeatCount = .infinity
+            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            l.add(a, forKey: key)
+        }
+        loop(horizon, "opacity", from: 0.75, to: 1.0, 23)
+        loop(horizonCore, "opacity", from: 0.55, to: 0.9, 17)
+        loop(horizonCore, "position", from: NSValue(point: CGPoint(x: b.midX - b.width * 0.08, y: -b.height * 0.04)),
+             to: NSValue(point: CGPoint(x: b.midX + b.width * 0.08, y: -b.height * 0.02)), 71)
+        loop(high, "opacity", from: 0.25, to: 0.5, 41)
+
+        // Text and the sleeping reactor live in one view that drifts a few points a minute (burn-in).
+        content.frame = b
+        content.wantsLayer = true
+        addSubview(content)
+        func style(_ f: NSTextField, _ font: NSFont, _ alpha: CGFloat, align: NSTextAlignment = .center) {
             f.font = font
             f.textColor = NSColor.white.withAlphaComponent(alpha)
-            f.alignment = .center
+            f.alignment = align
             f.isBezeled = false
             f.drawsBackground = false
-            addSubview(f)
+            content.addSubview(f)
         }
-        style(clock, .monospacedDigitSystemFont(ofSize: 150 * scale, weight: .ultraLight), 0.92)
-        style(dateLine, .systemFont(ofSize: 20 * scale, weight: .medium), 0.6)
-        let serif = NSFont.systemFont(ofSize: 24 * scale, weight: .regular).fontDescriptor
-            .withDesign(.serif)?.withSymbolicTraits(.italic)
-        style(quoteText, NSFont(descriptor: serif ?? NSFont.systemFont(ofSize: 24).fontDescriptor, size: 24 * scale)
-              ?? .systemFont(ofSize: 24 * scale), 0.82)
-        quoteText.maximumNumberOfLines = 3
-        style(quoteAuthor, .systemFont(ofSize: 14 * scale, weight: .medium), 0.45)
-        style(dayLine, .systemFont(ofSize: 15 * scale, weight: .medium), 0.5)
+        let s = scale
+        style(clock, .monospacedDigitSystemFont(ofSize: 168 * s, weight: .thin), 0.94)
+        style(dateLine, .systemFont(ofSize: 19 * s, weight: .medium), 0.66)
+        style(dayLine, .monospacedDigitSystemFont(ofSize: 15 * s, weight: .semibold), 0.9)
+        let serif = NSFont.systemFont(ofSize: 20 * s, weight: .regular).fontDescriptor.withDesign(.serif)?.withSymbolicTraits(.italic)
+        style(quoteText, NSFont(descriptor: serif ?? NSFont.systemFont(ofSize: 20).fontDescriptor, size: 20 * s) ?? .systemFont(ofSize: 20 * s), 0.74)
+        quoteText.maximumNumberOfLines = 2
+        style(quoteAuthor, .systemFont(ofSize: 13 * s, weight: .medium), 0.5)
+        style(cornerLeft, .systemFont(ofSize: 12 * s, weight: .medium), 0.5, align: .left)
+        style(cornerRight, .monospacedDigitSystemFont(ofSize: 12 * s, weight: .medium), 0.5, align: .right)
+        buildReactor()
+        layoutText()
+    }
 
-        // Jarvis asleep, as a hologram: the reactor from the notch, large and slow. A breathing core with
-        // closed eyes, a 10-segment ring, 48 ticks, a hairline ring and two arcs turning opposite ways.
-        let R = 64 * scale
+    /// Jarvis asleep: the notch's reactor, larger and slow. A breathing core with closed eyes, a 10-segment
+    /// ring, 48 ticks, a hairline ring and two arcs turning opposite ways.
+    private func buildReactor() {
+        guard let host = content.layer else { return }
+        let R = 40 * scale
         reactor.bounds = CGRect(x: 0, y: 0, width: R * 2, height: R * 2)
-        reactor.position = CGPoint(x: b.midX, y: b.height * 0.1 + R * 0.6)
-        root.addSublayer(reactor)
+        host.addSublayer(reactor)
         let c = CGPoint(x: R, y: R)
-        func ring(_ r: CGFloat, width w: CGFloat, alpha: Float, dash: [NSNumber]? = nil) -> CAShapeLayer {
+        func ring(_ r: CGFloat, width w: CGFloat, alpha: Float, dash: [NSNumber]? = nil) {
             let l = CAShapeLayer()
             l.frame = reactor.bounds
             l.path = CGPath(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2), transform: nil)
-            l.fillColor = nil
-            l.lineWidth = w
-            l.lineDashPattern = dash
-            l.opacity = alpha
+            l.fillColor = nil; l.lineWidth = w; l.lineDashPattern = dash; l.opacity = alpha
             reactor.addSublayer(l)
             reactorStrokes.append(l)
-            return l
         }
-        // 48 ticks
-        let ticks = ring(R * 0.98, width: 3 * scale, alpha: 0.35, dash: [NSNumber(value: Double(1.2 * scale)), NSNumber(value: Double(2 * .pi * R * 0.98 / 48 - 1.2 * scale))])
-        _ = ticks
-        // 10 segments
+        ring(R * 0.98, width: 2.4 * scale, alpha: 0.35,
+             dash: [NSNumber(value: Double(1.1 * scale)), NSNumber(value: Double(2 * .pi * R * 0.98 / 48 - 1.1 * scale))])
         let seg = 2 * .pi * R * 0.8 / 10
-        _ = ring(R * 0.8, width: 4 * scale, alpha: 0.7, dash: [NSNumber(value: Double(seg * 0.78)), NSNumber(value: Double(seg * 0.22))])
-        _ = ring(R * 0.62, width: 0.8 * scale, alpha: 0.4)
-        // Two counter-rotating arcs
+        ring(R * 0.8, width: 3 * scale, alpha: 0.7, dash: [NSNumber(value: Double(seg * 0.78)), NSNumber(value: Double(seg * 0.22))])
+        ring(R * 0.62, width: 0.8 * scale, alpha: 0.4)
         for (i, r) in [R * 0.9, R * 0.7].enumerated() {
             let arc = CAShapeLayer()
             arc.frame = reactor.bounds
             let path = CGMutablePath()
             path.addArc(center: c, radius: r, startAngle: 0, endAngle: .pi * (i == 0 ? 0.55 : 0.4), clockwise: false)
-            arc.path = path
-            arc.fillColor = nil
-            arc.lineWidth = 1.6 * scale
-            arc.lineCap = .round
-            arc.opacity = 0.85
+            arc.path = path; arc.fillColor = nil; arc.lineWidth = 1.4 * scale; arc.lineCap = .round; arc.opacity = 0.8
             reactor.addSublayer(arc)
             reactorStrokes.append(arc)
             let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-            spin.fromValue = 0
-            spin.toValue = (i == 0 ? 1 : -1) * 2 * Double.pi
-            spin.duration = i == 0 ? 38 : 27
-            spin.repeatCount = .infinity
+            spin.fromValue = 0; spin.toValue = (i == 0 ? 1 : -1) * 2 * Double.pi
+            spin.duration = i == 0 ? 38 : 27; spin.repeatCount = .infinity
             arc.add(spin, forKey: "spin")
         }
-        // The core: soft emitted light, eyes closed.
         let d = R * 0.7
         orb.bounds = CGRect(x: 0, y: 0, width: d, height: d)
         orb.cornerRadius = d / 2
         orb.position = c
-        orb.shadowOpacity = 0.9
-        orb.shadowRadius = 18 * scale
-        orb.shadowOffset = .zero
+        orb.shadowOpacity = 0.9; orb.shadowRadius = 16 * scale; orb.shadowOffset = .zero
         reactor.addSublayer(orb)
         for dx in [-0.19, 0.19] {
             let lid = CALayer()
@@ -242,39 +256,36 @@ final class JarvisGlowView: ScreenSaverView {
             orb.addSublayer(lid)
         }
         let breathe = CABasicAnimation(keyPath: "transform.scale")
-        breathe.fromValue = 1.0
-        breathe.toValue = 1.07
-        breathe.duration = 3.6
-        breathe.autoreverses = true
-        breathe.repeatCount = .infinity
+        breathe.fromValue = 1.0; breathe.toValue = 1.07; breathe.duration = 3.6
+        breathe.autoreverses = true; breathe.repeatCount = .infinity
         breathe.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
         orb.add(breathe, forKey: "breathe")
         let glow = CABasicAnimation(keyPath: "opacity")
-        glow.fromValue = 0.75
-        glow.toValue = 1.0
-        glow.duration = 3.6
-        glow.autoreverses = true
-        glow.repeatCount = .infinity
+        glow.fromValue = 0.7; glow.toValue = 1.0; glow.duration = 3.6
+        glow.autoreverses = true; glow.repeatCount = .infinity
         reactor.add(glow, forKey: "glow")
-        style(statusLine, .systemFont(ofSize: 13 * scale, weight: .medium), 0.42)
-
-        layoutText()
     }
 
+    /// One centred column, top to bottom: Jarvis asleep, the clock, the date, the day line in the accent.
+    /// The quote is a footer; battery and listening sit quietly in the bottom corners.
     private func layoutText() {
-        let b = bounds, scale = b.height / 900
-        let width = min(b.width * 0.56, 760 * scale)
-        let clockH = 170 * scale
-        let clockY = b.height * 0.5
+        let b = bounds, s = scale
+        let clockH = 180 * s
+        let clockY = b.height * 0.47                          // the clock's frame bottom
         clock.frame = CGRect(x: 0, y: clockY, width: b.width, height: clockH)
-        dateLine.frame = CGRect(x: 0, y: clockY - 34 * scale, width: b.width, height: 28 * scale)
-        // Quote block sized to its text, author right under it.
-        let qh = max(30 * scale, quoteText.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
-        let quoteTop = b.height * 0.36
-        quoteText.frame = CGRect(x: (b.width - width) / 2, y: quoteTop - qh, width: width, height: qh)
-        quoteAuthor.frame = CGRect(x: 0, y: quoteTop - qh - 28 * scale, width: b.width, height: 20 * scale)
-        dayLine.frame = CGRect(x: 0, y: quoteTop - qh - 66 * scale, width: b.width, height: 22 * scale)   // under the author
-        statusLine.frame = CGRect(x: 0, y: b.height * 0.03, width: b.width, height: 18 * scale)
+        reactor.position = CGPoint(x: b.midX, y: clockY + clockH + 34 * s)
+        dateLine.frame = CGRect(x: 0, y: clockY - 22 * s, width: b.width, height: 26 * s)
+        dayLine.frame = CGRect(x: 0, y: clockY - 56 * s, width: b.width, height: 22 * s)
+
+        let width = min(b.width * 0.6, 820 * s)
+        let qh = max(26 * s, quoteText.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let quoteBottom = b.height * 0.11 + 26 * s
+        quoteText.frame = CGRect(x: (b.width - width) / 2, y: quoteBottom, width: width, height: qh)
+        quoteAuthor.frame = CGRect(x: 0, y: quoteBottom - 24 * s, width: b.width, height: 18 * s)
+
+        let m = 36 * s
+        cornerLeft.frame = CGRect(x: m, y: m * 0.8, width: b.width / 2 - m, height: 18 * s)
+        cornerRight.frame = CGRect(x: b.width / 2, y: m * 0.8, width: b.width / 2 - m, height: 18 * s)
     }
 
     // MARK: Ticking
@@ -282,6 +293,18 @@ final class JarvisGlowView: ScreenSaverView {
     override func animateOneFrame() {
         update()
         if !photos.isEmpty, Date().timeIntervalSince(lastPhotoChange) > 45 { nextPhoto() }
+        if Date().timeIntervalSince(lastShift) > 60 { shift() }
+    }
+
+    /// Burn-in guard: walk the whole composition around a small circle, one step a minute.
+    private func shift() {
+        lastShift = Date()
+        shiftStep += 1
+        let a = Double(shiftStep) * 0.9, r = 8 * scale
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 4
+            content.animator().setFrameOrigin(CGPoint(x: CGFloat(cos(a)) * r, y: CGFloat(sin(a)) * r))
+        }
     }
 
     /// Downsampled decode (screen size) so a 6K HEIC doesn't cost hundreds of MB.
@@ -316,7 +339,9 @@ final class JarvisGlowView: ScreenSaverView {
     private func update() {
         let now = Date()
         let tf = DateFormatter(); tf.dateFormat = "HH:mm"
-        clock.stringValue = tf.string(from: now)
+        clock.attributedStringValue = NSAttributedString(string: tf.string(from: now), attributes: [
+            .font: clock.font as Any, .foregroundColor: clock.textColor as Any,
+            .kern: -4 * scale, .paragraphStyle: { let p = NSMutableParagraphStyle(); p.alignment = .center; return p }()])
         let df = DateFormatter(); df.dateFormat = "EEEE d MMMM"
         dateLine.stringValue = df.string(from: now)
 
@@ -324,55 +349,66 @@ final class JarvisGlowView: ScreenSaverView {
         if p != phase {
             phase = p
             let pal = palette(p)
-            for (i, g) in blobs.enumerated() {
-                let col = pal[i % pal.count]
-                g.colors = [col.withAlphaComponent(1).cgColor, col.withAlphaComponent(0).cgColor]
-            }
-            orb.backgroundColor = pal[0].cgColor
-            orb.shadowColor = pal[0].cgColor
-            reactorStrokes.forEach { $0.strokeColor = pal[0].cgColor }
-            aurora.opacity = photos.isEmpty ? (p == "night" ? 0.85 : 1) : 0.45
+            accent = pal.accent
+            // With a photo behind, the light is a tint; on black it's the whole scene. Night is dimmer.
+            let k: CGFloat = photos.isEmpty ? (p == "night" ? 0.9 : 1) : 0.5
+            horizon.colors = [pal.deep.withAlphaComponent(0.9 * k).cgColor, pal.deep.withAlphaComponent(0.35 * k).cgColor, pal.deep.withAlphaComponent(0).cgColor]
+            horizon.locations = [0, 0.45, 1]
+            horizonCore.colors = [pal.accent.withAlphaComponent(0.7 * k).cgColor, pal.accent.withAlphaComponent(0.18 * k).cgColor, pal.accent.withAlphaComponent(0).cgColor]
+            horizonCore.locations = [0, 0.5, 1]
+            high.colors = [pal.deep.withAlphaComponent(0.5 * k).cgColor, pal.deep.withAlphaComponent(0).cgColor]
+            orb.backgroundColor = pal.accent.cgColor
+            orb.shadowColor = pal.accent.cgColor
+            reactorStrokes.forEach { $0.strokeColor = pal.accent.cgColor }
+            dayLine.textColor = pal.accent.withAlphaComponent(0.92)
         }
 
         if quoteText.stringValue.isEmpty {
             if let q = snapshot["quote"] as? String {
-                quoteText.stringValue = "“\(q)”"
+                quoteText.stringValue = "\u{201C}\(q)\u{201D}"
                 quoteAuthor.stringValue = snapshot["author"] as? String ?? ""
             } else {
                 let day = Calendar.current.ordinality(of: .day, in: .era, for: now) ?? 0
                 let q = Self.fallbackQuotes[day % Self.fallbackQuotes.count]
-                quoteText.stringValue = "“\(q.0)”"
+                quoteText.stringValue = "\u{201C}\(q.0)\u{201D}"
                 quoteAuthor.stringValue = q.1
             }
             layoutText()
         }
         if let remaining = snapshot["remaining"] as? Int {
-            // Privacy: counts and times only — never titles or names (anyone can see a lock screen).
-            var next = (snapshot["next"] as? String).map { " · next at \($0)" } ?? ""
-            if let iso = snapshot["nextStart"] as? String, let start = ISO8601DateFormatter().date(from: iso) {
-                let mins = Int(start.timeIntervalSince(now) / 60)
-                if mins >= 0 && mins < 120 { next += mins == 0 ? " · starting now" : " · in \(mins) min" }
-            }
+            // Privacy: counts and times only, never titles or names (anyone can see a lock screen).
             if remaining == 0 {
-                dayLine.stringValue = "Nothing else on the calendar today"
+                dayLine.stringValue = "Calendar clear for the rest of today"
             } else {
-                dayLine.stringValue = "\(remaining) meeting\(remaining == 1 ? "" : "s") left today\(next)"
+                var line = "\(remaining) meeting\(remaining == 1 ? "" : "s") left"
+                if let iso = snapshot["nextStart"] as? String, let start = ISO8601DateFormatter().date(from: iso) {
+                    let mins = Int(start.timeIntervalSince(now) / 60)
+                    if mins >= 0 && mins < 120 { line += mins == 0 ? " · next starting now" : " · next in \(mins) min" }
+                    else if let next = snapshot["next"] as? String { line += " · next at \(next)" }
+                } else if let next = snapshot["next"] as? String { line += " · next at \(next)" }
+                dayLine.stringValue = line
             }
+        } else {
+            dayLine.stringValue = ""
         }
-        var bits: [String] = []
-        if let pct = Self.battery() { bits.append("Battery \(pct)%") }
-        if snapshot["listening"] as? Bool == true { bits.append("Say \u{201C}Hey Jarvis\u{201D}: the time and the date work while locked") }
-        statusLine.stringValue = bits.joined(separator: "   ·   ")
+        cornerLeft.stringValue = snapshot["listening"] as? Bool == true ? "Listening for \u{201C}Hey Jarvis\u{201D}" : ""
+        if let b = Self.battery() {
+            cornerRight.stringValue = b.charging ? "Charging · \(b.pct)%" : "\(b.pct)%"
+            cornerRight.textColor = (b.pct <= 20 && !b.charging)
+                ? NSColor(srgbRed: 1.0, green: 0.74, blue: 0.30, alpha: 0.9) : NSColor.white.withAlphaComponent(0.5)
+        } else {
+            cornerRight.stringValue = ""
+        }
     }
 
-    /// Internal battery percentage (nil on a desktop).
-    static func battery() -> Int? {
+    /// Internal battery percentage and whether it's charging (nil on a desktop).
+    static func battery() -> (pct: Int, charging: Bool)? {
         guard let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
               let list = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] else { return nil }
         for ps in list {
             guard let d = IOPSGetPowerSourceDescription(info, ps)?.takeUnretainedValue() as? [String: Any],
                   let cur = d[kIOPSCurrentCapacityKey] as? Int, let max = d[kIOPSMaxCapacityKey] as? Int, max > 0 else { continue }
-            return cur * 100 / max
+            return (cur * 100 / max, (d[kIOPSIsChargingKey] as? Bool) ?? false)
         }
         return nil
     }

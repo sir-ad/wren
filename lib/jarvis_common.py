@@ -182,3 +182,161 @@ def meetily_rows(limit=80):
     except sqlite3.Error as ex:
         log(f"meetily read failed: {ex}")
         return []
+
+
+# --- Settings shared with the Jarvis app (see `jarvis-config`) ---------------------------------------------
+APP_DOMAIN = "dev.bernardo.claudevoice"
+
+
+def setting(key, default, env=None, cast=str):
+    """A Jarvis setting for the CLIs: the env var (if named and set) wins, then the app's stored value
+    (`jarvis-config set <key> …`, or the Settings window), then `default`. Never raises."""
+    if env and os.environ.get(env):
+        try:
+            return cast(os.environ[env])
+        except ValueError:
+            pass
+    try:
+        out = subprocess.run(["/usr/bin/defaults", "read", APP_DOMAIN, key],
+                             capture_output=True, text=True, timeout=3)
+        if out.returncode == 0 and out.stdout.strip():
+            return cast(out.stdout.strip())
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return default
+
+
+# --- Local embeddings (shared by jarvis-kb and jarvis-recall) ------------------------------------------------
+# EmbeddingGemma-300M in a llama-server (embeddings only, 127.0.0.1:8797). It starts on first use (about 1 s) and a
+# detached watcher stops it after EMBED_IDLE_S without use. Nothing leaves the Mac.
+EMBED_DIR = os.path.join(JARVIS, "embed")
+EMBED_MODEL = os.environ.get("JARVIS_EMBED_MODEL", os.path.join(EMBED_DIR, "embeddinggemma-300M-Q8_0.gguf"))
+EMBED_PORT = 8797
+EMBED_IDLE_S = 600
+LLAMA = "/opt/homebrew/bin/llama-server"
+
+
+class DenseUnavailable(Exception):
+    pass
+
+
+def _embed_http(method, path, body=None, timeout=300):
+    """(status, bytes) from the local embedding server. http.client, not urllib: urllib's macOS proxy lookup costs
+    20-90 ms per process, several times the embedding itself (~10 ms for a query)."""
+    import http.client
+    c = http.client.HTTPConnection("127.0.0.1", EMBED_PORT, timeout=timeout)
+    try:
+        c.request(method, path, body, {"Content-Type": "application/json"} if body else {})
+        r = c.getresponse()
+        return r.status, r.read()
+    finally:
+        c.close()
+
+
+def embed_up():
+    try:
+        return _embed_http("GET", "/health", timeout=0.5)[0] == 200
+    except Exception:
+        return False
+
+
+def ensure_embed_server():
+    """Start the embedding server if it isn't up. Raises DenseUnavailable when it can't."""
+    if embed_up():
+        return
+    if not os.path.exists(EMBED_MODEL) or not os.path.exists(LLAMA):
+        raise DenseUnavailable("embedding model or llama-server missing")
+    os.makedirs(EMBED_DIR, exist_ok=True)
+    log_f = open(os.path.join(EMBED_DIR, "server.log"), "ab")
+    p = subprocess.Popen([LLAMA, "-m", EMBED_MODEL, "--host", "127.0.0.1", "--port", str(EMBED_PORT), "-ngl", "99",
+                          "-c", "8192", "-b", "2048", "-ub", "2048", "-np", "4", "--embeddings"],
+                         stdout=log_f, stderr=log_f, stdin=subprocess.DEVNULL, start_new_session=True)
+    subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_embed_watch", str(p.pid)],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     start_new_session=True)
+    for _ in range(60):
+        if embed_up():
+            return
+        if p.poll() is not None:
+            break
+        time.sleep(0.25)
+    raise DenseUnavailable("embedding server did not start")
+
+
+def embed_watch(pid):
+    """Stop the embedding server once nobody has used it for EMBED_IDLE_S."""
+    used = os.path.join(EMBED_DIR, "last-used")
+    while True:
+        time.sleep(30)
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return
+        try:
+            idle = time.time() - os.path.getmtime(used)
+        except OSError:
+            idle = EMBED_IDLE_S + 1
+        if idle > EMBED_IDLE_S:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+            return
+
+
+def embed(texts, batch=16, timeout=300):
+    """Unit-length vectors (lists of floats), one per text. The server must be up (ensure_embed_server)."""
+    import math
+    os.makedirs(EMBED_DIR, exist_ok=True)
+    open(os.path.join(EMBED_DIR, "last-used"), "w").close()
+    out = []
+    for i in range(0, len(texts), batch):
+        status, data = _embed_http("POST", "/v1/embeddings", json.dumps({"input": texts[i:i + batch]}).encode(),
+                                   timeout)
+        if status != 200:
+            raise RuntimeError(f"embedding server answered {status}: {data[:200]!r}")
+        j = json.loads(data)
+        for d in sorted(j["data"], key=lambda d: d["index"]):
+            v = d["embedding"]
+            n = math.sqrt(sum(x * x for x in v)) or 1.0
+            out.append([x / n for x in v])
+    return out
+
+
+def load_vectors(base):
+    """{key: array('f')} from base.json (keys, dim) + base.f32 (unit vectors); {} if missing or inconsistent."""
+    import array
+    try:
+        with open(base + ".json") as f:
+            meta = json.load(f)
+        flat = array.array("f")
+        with open(base + ".f32", "rb") as f:
+            flat.frombytes(f.read())
+        d = meta["dim"]
+        if len(flat) != d * len(meta["keys"]):
+            return {}
+        return {k: flat[i * d:(i + 1) * d] for i, k in enumerate(meta["keys"])}
+    except Exception:
+        return {}
+
+
+def save_vectors(base, have, live_keys):
+    """Write the vectors of `have` whose keys are in live_keys (dropping the rest), atomically and private."""
+    import array
+    live = set(live_keys)
+    ks = [k for k in have if k in live]
+    flat = array.array("f")
+    for k in ks:
+        flat.extend(have[k])
+    dim = len(have[ks[0]]) if ks else 0
+    os.makedirs(os.path.dirname(base), exist_ok=True)
+    for ext, data in ((".f32", flat.tobytes()), (".json", json.dumps({"dim": dim, "keys": ks}).encode())):
+        tmp = base + ext + ".tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, base + ext)
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "_embed_watch":
+    embed_watch(int(sys.argv[2]))

@@ -19,7 +19,7 @@ import jarvis_common as J  # noqa: E402
 
 DIR = os.path.join(J.JARVIS, "debrief")
 DECISIONS = os.path.join(J.JARVIS, "decisions.md")
-MODEL = os.environ.get("JARVIS_DEBRIEF_MODEL", "sonnet")
+MODEL = J.setting("agents.debriefModel", "sonnet", env="JARVIS_DEBRIEF_MODEL")
 ACTION_LABEL = {"jira_new": "Create in Jira", "jira_comment": "Add comment", "email": "Open email", "note": "Save"}
 TYPE_KIND = {"jira_new": "jira", "jira_comment": "jira", "email": "person", "note": "note"}
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

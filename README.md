@@ -32,6 +32,38 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.jarvis/` and is not com
 
 `CLAUDE.md` tells Claude how to answer by voice. `.claude/settings.json` allows **read-only** tools only. Actions come in a later phase.
 
+## Settings: everything in one place (2026-11-23)
+
+Every Jarvis setting now has one home. The same 43 settings can be changed from three places, and a change from any of them takes effect at once, with no relaunch.
+
+- **Settings window:** Menu → **Settings…** (⌘,). It replaces the old five-row Preferences.
+  - Sidebar sections: General, Voice & Persona, Listening, Dictation & Writing, Meetings, Notch & Visuals, Intelligence, Background Agents, Files & Data.
+  - Search across all of them. Each changed setting has a reset arrow.
+  - **More** → Export, Import, Reset all.
+  - Login item and Whisper model downloads moved here. **Files & Data** opens vocabulary, pronunciations, memory, the brief, the logs and `~/.jarvis`.
+  - Hidden from screen shares.
+- **By voice:** "turn off the edge glow", "use Opus", "radar on Haiku", "make the follow-up window a minute". Claude runs `jarvis-config` (see `CLAUDE.md`).
+- **Terminal:** `jarvis-config` takes `list [section]`, `find <words>`, `get <key>`, `set <key> <value>`, `toggle <key>`, `reset <key>|--all`, `export [file]`, `import <file>`, `open [section]`. Add `--json` for machine-readable output.
+
+**Guards.** Some settings widen what Jarvis may do or see, so Claude (which runs `jarvis-config` with no terminal) can't loosen them:
+
+| Guard | Settings | Who can change them |
+|---|---|---|
+| **Locked** | auto mode, Claude project folder, extra Claude flags | Only you, in the window or your own terminal |
+| **Off-only** | wake word, name spotter, follow-up listening, writing assist, Muse, meeting intelligence, auto-join, Meetily auto-record, live captions | Anyone can turn them off; only you can turn them on |
+
+- When a guarded setting changes from outside the window, the notch says so.
+- Every `jarvis-config` change or refusal goes to `~/.jarvis/actions.log`, with `by: terminal|jarvis`.
+- `reset --all` and `import` are terminal-only.
+
+**How it works:**
+- Values stay in UserDefaults (`dev.bernardo.claudevoice`) under their old keys, so nothing was migrated.
+- `JarvisSettings.swift` is the registry: title, help, section, type, default and guard for each setting.
+- At launch the app writes it to `~/.jarvis/config-schema.json`, and `jarvis-config` validates against that file. If it's missing, run `ClaudeVoice --write-config-schema`.
+- The CLI writes with `defaults` and posts `com.jarvis.config.changed`. The app then reconciles live state in `AppDelegate.applySetting`: it starts or stops the listener, hides Muse, restarts the warm Claude session for auto mode, refreshes the menu checkmarks, and so on.
+- The background agents (`jarvis-debrief`, `jarvis-preflight`, `jarvis-radar`, `jarvis-listen`) read their models and wake threshold through `jarvis_common.setting()`. The old `JARVIS_*` env vars still win.
+- To preview the window alone: `.build/release/ClaudeVoice --settings-only`. A bare binary uses the `ClaudeVoice` defaults domain, so your real settings are untouched.
+
 ## The notch
 
 ClaudeVoice now shows a black island at the top centre of the screen. It lines up with the physical notch on Macs that have one.
@@ -71,6 +103,25 @@ Source: `claude-voice/macapp/Sources/ClaudeVoice/NotchHUD.swift` (replaces the o
   - Card links are limited to work hosts, and only `jarvis-debrief` can create draft cards.
   - Every Jira key is validated, and what you read on a draft is exactly what gets sent.
   - `~/.jarvis` is private (700/600).
+
+## Teleprompter in the notch
+
+Your script scrolls just under the camera, so you read while looking at the lens (inspired by NotchPeek).
+
+- **Open:** ⌃⌥⌘P, menu → Meetings → **Teleprompter: Show / Hide**, or ask Jarvis ("put my pitch in the teleprompter", which runs `jarvis-prompter set`).
+- **Edit:** menu → Meetings → **Teleprompter: Edit Script…** (paste, speed, text size, width, lines, alignment, colour). `**bold**` and `*italic*` are drawn.
+- **While reading:**
+  - hover to pause, move away to resume
+  - click to pause or resume, scroll to scrub
+  - right-click for faster/slower and bigger/smaller
+  - ⌥⌘↑ / ⌥⌘↓ go back or forward a line, and ⌥⌘P pauses. These keys exist only while the prompter is up.
+- **Voice glow:** the edge brightens with how loud you speak. **Pause when I stop talking** makes the script wait for you. The mic is read only for loudness, only while the prompter is up. Nothing is recorded.
+- **Privacy:**
+  - It's hidden from screen shares, recordings and screenshots by default (toggle in the editor).
+  - Unlike the rest of Jarvis, it stays up during a share.
+  - The script is kept in `~/.jarvis/prompter/script.md` (600).
+- **CLI:** `jarvis-prompter set [file|-] | set --text "…" | open | close | pause | play | restart | faster | slower | edit | show`.
+- **Try it beside a running Jarvis:** `ClaudeVoice --prompter-demo [--editor]` shows only the prompter.
 
 ## Dictation (Wispr Flow–style, built into Jarvis)
 

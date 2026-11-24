@@ -167,10 +167,15 @@ if (( DEPS )); then
     info "creating the voice environment (Python 3.12: kokoro-onnx, openWakeWord, sounddevice)"
     uv venv --quiet --python 3.12 "$VENV"
     uv pip install --quiet --python "$VENV/bin/python" \
-      "kokoro-onnx==0.6.1" "openwakeword==0.6.0" "sounddevice>=0.5" "numpy" \
+      "kokoro-onnx==0.6.1" "openwakeword==0.6.0" "livekit-wakeword==2.1.0" "sounddevice>=0.5" "numpy" \
       && ok "voice environment ready" || warn "voice environment install failed (spoken replies fall back to system voices)"
   else
     warn "uv missing, so the Kokoro voice and \"Hey Jarvis\" can't be set up"
+  fi
+  # LiveKit WakeWord: the main "Hey Jarvis" detector (openWakeWord stays as the fallback). Older environments get it here.
+  if [[ -x "$VENV/bin/python" ]] && ! "$VENV/bin/python" -I -c "import livekit.wakeword" 2>/dev/null && command -v uv >/dev/null; then
+    uv pip install --quiet --python "$VENV/bin/python" "livekit-wakeword==2.1.0" \
+      && ok "LiveKit WakeWord installed" || warn "LiveKit WakeWord install failed (openWakeWord will be used)"
   fi
   WAKE_DIR="$(ls -d "$VENV"/lib/python3*/site-packages/openwakeword/resources/models 2>/dev/null | head -1)"
   if [[ -n "$WAKE_DIR" && -s "$WAKE_DIR/hey_jarvis_v0.1.onnx" && -s "$WAKE_DIR/embedding_model.onnx" ]]; then
@@ -207,6 +212,8 @@ if (( MODELS )); then
         "$SHARE/models/smart-turn-v3.2-cpu.onnx"                                          # 9 MB, end of turn
   fetch "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/main/voxceleb_resnet34_LM.onnx" \
         "$SHARE/models/wespeaker-resnet34-LM.onnx"                                        # 27 MB, voiceprint
+  fetch "https://github.com/livekit/livekit-wakeword/releases/download/v2.1.0/hey_jarvis.onnx" \
+        "$SHARE/models/hey_jarvis.onnx"                                                   # 7 MB, "Hey Jarvis"
   info "on-device brain (optional): drop a Qwen GGUF in ~/.jarvis/models, or let Meetily download its summary model"
   if command -v npm >/dev/null; then
     info "Jev Browser (fast web for jarvis-web)"

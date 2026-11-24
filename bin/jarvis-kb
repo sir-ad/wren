@@ -187,18 +187,17 @@ def candidates(q, k, idx=None):
 
 
 # ---- dense (embedding) candidates ---------------------------------------------------------------------------------
-EMBED_DIR = os.path.join(HOME, ".jarvis", "embed")
-EMBED_MODEL = os.environ.get("JARVIS_EMBED_MODEL", os.path.join(EMBED_DIR, "embeddinggemma-300M-Q8_0.gguf"))
+# The embedding server and vector cache helpers live in lib/jarvis_common.py (shared with jarvis-recall).
+sys.path.insert(0, os.path.join(HOME, ".local", "share", "jarvis"))
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import jarvis_common as J  # noqa: E402
+
+EMBED_DIR, EMBED_MODEL, EMBED_PORT = J.EMBED_DIR, J.EMBED_MODEL, J.EMBED_PORT
 DENSE = os.path.join(HOME, ".jarvis", "kb-dense")      # + .json (keys) and .f32 (unit vectors)
-EMBED_PORT = 8797
-EMBED_IDLE_S = 600
-LLAMA = "/opt/homebrew/bin/llama-server"
 INLINE_MAX = 40          # more new/changed sections than this are embedded in the background, not during a query
 WEAK_AT, ANSWER_AT = 0.55, 0.62   # cosine: below WEAK_AT nothing answers (eval/kb), above ANSWER_AT it probably does
-
-
-class DenseUnavailable(Exception):
-    pass
+DenseUnavailable = J.DenseUnavailable
+_embed_up, _ensure_embed_server, _watch, _embed = J.embed_up, J.ensure_embed_server, J.embed_watch, J.embed
 
 
 def _qtext(q):
@@ -213,86 +212,8 @@ def _key(s):
     return hashlib.sha1(_dtext(s).encode()).hexdigest()[:16]
 
 
-def _embed_up():
-    try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{EMBED_PORT}/health", timeout=0.5) as r:
-            return r.status == 200
-    except Exception:
-        return False
-
-
-def _ensure_embed_server():
-    if _embed_up():
-        return
-    if not os.path.exists(EMBED_MODEL) or not os.path.exists(LLAMA):
-        raise DenseUnavailable("embedding model or llama-server missing")
-    os.makedirs(EMBED_DIR, exist_ok=True)
-    log = open(os.path.join(EMBED_DIR, "server.log"), "ab")
-    p = subprocess.Popen([LLAMA, "-m", EMBED_MODEL, "--host", "127.0.0.1", "--port", str(EMBED_PORT), "-ngl", "99",
-                          "-c", "8192", "-b", "2048", "-ub", "2048", "-np", "4", "--embeddings"],
-                         stdout=log, stderr=log, stdin=subprocess.DEVNULL, start_new_session=True)
-    subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_watch", str(p.pid)],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                     start_new_session=True)
-    for _ in range(60):
-        if _embed_up():
-            return
-        if p.poll() is not None:
-            break
-        time.sleep(0.25)
-    raise DenseUnavailable("embedding server did not start")
-
-
-def _watch(pid):
-    """Stop the embedding server once nobody has used it for EMBED_IDLE_S."""
-    used = os.path.join(EMBED_DIR, "last-used")
-    while True:
-        time.sleep(30)
-        try:
-            os.kill(pid, 0)
-        except OSError:
-            return
-        try:
-            idle = time.time() - os.path.getmtime(used)
-        except OSError:
-            idle = EMBED_IDLE_S + 1
-        if idle > EMBED_IDLE_S:
-            try:
-                os.kill(pid, 15)
-            except OSError:
-                pass
-            return
-
-
-def _embed(texts, batch=16):
-    """Unit-length vectors (lists of floats), one per text."""
-    open(os.path.join(EMBED_DIR, "last-used"), "w").close()
-    out = []
-    for i in range(0, len(texts), batch):
-        req = urllib.request.Request(f"http://127.0.0.1:{EMBED_PORT}/v1/embeddings",
-                                     data=json.dumps({"input": texts[i:i + batch]}).encode(),
-                                     headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=300) as r:
-            j = json.load(r)
-        for d in sorted(j["data"], key=lambda d: d["index"]):
-            v = d["embedding"]
-            n = math.sqrt(sum(x * x for x in v)) or 1.0
-            out.append([x / n for x in v])
-    return out
-
-
 def _load_dense():
-    try:
-        meta = json.load(open(DENSE + ".json"))
-        flat = array.array("f")
-        with open(DENSE + ".f32", "rb") as f:
-            flat.frombytes(f.read())
-        d = meta["dim"]
-        if len(flat) != d * len(meta["keys"]):
-            return {}
-        return {k: flat[i * d:(i + 1) * d] for i, k in enumerate(meta["keys"])}
-    except Exception:
-        return {}
+    return J.load_vectors(DENSE)
 
 
 def _kick_warm():
@@ -326,18 +247,7 @@ def dense_vectors(idx, allow_big=False):
         E = _embed([_dtext(secs[i]) for i in order])
         for i, v in zip(order, E):
             have[keys[i]] = array.array("f", v)
-        live = set(keys)
-        ks = [k for k in have if k in live]
-        flat = array.array("f")
-        for k in ks:
-            flat.extend(have[k])
-        dim = len(E[0])
-        for ext, data in ((".f32", flat.tobytes()), (".json", json.dumps({"dim": dim, "keys": ks}).encode())):
-            tmp = DENSE + ext + ".tmp"
-            with open(tmp, "wb") as f:
-                f.write(data)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, DENSE + ext)
+        J.save_vectors(DENSE, have, keys)
     return [have[k] for k in keys]
 
 

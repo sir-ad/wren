@@ -1,0 +1,505 @@
+#!/usr/bin/python3 -I
+"""jarvis-design-tokens — generate Theme.swift from DESIGN.md's YAML front matter.
+
+  jarvis-design-tokens              write claude-voice/macapp/Sources/ClaudeVoice/Theme.swift
+  jarvis-design-tokens --check      exit 1 if Theme.swift is stale or `enum Motion` drifted from the YAML
+  jarvis-design-tokens --contrast   print the WCAG contrast of every ink level and accent on black
+  jarvis-design-tokens --stdout     print the generated Swift instead of writing it
+
+DESIGN.md follows Google Labs' DESIGN.md format (tokens in YAML front matter). The YAML is read
+with a tiny parser for the subset DESIGN.md uses: block maps, scalars, quoted strings, `>-` folded
+text, `- item` lists and comments. No flow maps ({a: b}) or anchors.
+
+Generated types: HUDColor (+ .Phase, .State), HUDInk, HUDType (+ Font.hud / .hudQuote / .hudWordmark),
+HUDRadius (+ .Notch), HUDSpace. Motion is NOT generated: `enum Motion` in NotchHUD.swift is the token;
+this script only checks it matches `motion:` in DESIGN.md.
+"""
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+DESIGN = os.path.join(ROOT, "DESIGN.md")
+SOURCES = os.path.join(ROOT, "claude-voice", "macapp", "Sources", "ClaudeVoice")
+THEME = os.path.join(SOURCES, "Theme.swift")
+MOTION_SRC = os.path.join(SOURCES, "NotchHUD.swift")
+NIGHT_DIM = 0.82  # DESIGN.md → Colors: at night, text drops to 82% brightness (never below the ink floor)
+
+
+# ---------------------------------------------------------------- YAML subset
+
+class YAMLError(Exception):
+    pass
+
+
+def _strip_comment(line):
+    out, q = [], None
+    for i, ch in enumerate(line):
+        if q:
+            if ch == q:
+                q = None
+        elif ch in "\"'":
+            q = ch
+        elif ch == "#" and (i == 0 or line[i - 1] in " \t"):
+            break
+        out.append(ch)
+    return "".join(out).rstrip()
+
+
+def _scalar(s):
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "\"'":
+        body = s[1:-1]
+        return body.replace("\\\"", "\"") if s[0] == '"' else body.replace("''", "'")
+    if re.fullmatch(r"-?\d+", s):
+        return int(s)
+    if re.fullmatch(r"-?\d*\.\d+", s):
+        return float(s)
+    if s in ("true", "false"):
+        return s == "true"
+    if s in ("null", "~", ""):
+        return None
+    return s
+
+
+def parse_yaml(text):
+    raw = text.split("\n")
+    lines = []  # (indent, content, raw_line)
+    for ln in raw:
+        if not ln.strip() or ln.lstrip().startswith("#"):
+            lines.append((None, "", ln))
+            continue
+        c = _strip_comment(ln)
+        if not c.strip():
+            lines.append((None, "", ln))
+            continue
+        lines.append((len(c) - len(c.lstrip(" ")), c.strip(), ln))
+
+    def next_real(i):
+        while i < len(lines) and lines[i][0] is None:
+            i += 1
+        return i
+
+    def block(i, indent):
+        i = next_real(i)
+        if i >= len(lines):
+            return None, i
+        if lines[i][1].startswith("- "):
+            out = []
+            while i < len(lines):
+                i = next_real(i)
+                if i >= len(lines) or lines[i][0] != indent or not lines[i][1].startswith("- "):
+                    break
+                out.append(_scalar(lines[i][1][2:]))
+                i += 1
+            return out, i
+        out = {}
+        while True:
+            i = next_real(i)
+            if i >= len(lines) or lines[i][0] < indent:
+                break
+            ind, content, _ = lines[i]
+            if ind > indent:
+                raise YAMLError(f"unexpected indent at line {i + 1}: {content!r}")
+            m = re.match(r"^([A-Za-z0-9_.\-]+):(?:\s+(.*))?$", content)
+            if not m:
+                raise YAMLError(f"can't parse line {i + 1}: {content!r}")
+            key, val = m.group(1), (m.group(2) or "").strip()
+            if key in out:
+                raise YAMLError(f"duplicate key {key!r} at line {i + 1}")
+            i += 1
+            if val in (">", ">-", "|", "|-"):
+                parts = []
+                while i < len(lines) and (lines[i][0] is None or lines[i][0] > indent):
+                    parts.append(lines[i][2].strip())
+                    i += 1
+                joiner = " " if val.startswith(">") else "\n"
+                out[key] = joiner.join(p for p in parts if p).strip()
+            elif val:
+                out[key] = _scalar(val)
+            else:
+                j = next_real(i)
+                if j < len(lines) and lines[j][0] > indent:
+                    out[key], i = block(j, lines[j][0])
+                else:
+                    out[key] = None
+        return out, i
+
+    tree, _ = block(0, 0)
+    return tree or {}
+
+
+def front_matter(path=DESIGN):
+    with open(path, encoding="utf-8") as f:
+        text = f.read()
+    m = re.match(r"^---\n(.*?)\n---\n", text, re.S)
+    if not m:
+        raise YAMLError(f"{path}: no YAML front matter (--- … ---) at the top")
+    return parse_yaml(m.group(1))
+
+
+# ---------------------------------------------------------------- tokens
+
+def lookup(tree, path):
+    node = tree
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            raise KeyError(path)
+        node = node[part]
+    return node
+
+
+def resolve(tree, value, seen=()):
+    if isinstance(value, str):
+        m = re.fullmatch(r"\{([A-Za-z0-9_.\-]+)\}", value.strip())
+        if m:
+            path = m.group(1)
+            if path in seen:
+                raise YAMLError(f"reference cycle at {{{path}}}")
+            return resolve(tree, lookup(tree, path), seen + (path,))
+    return value
+
+
+def check_refs(tree, node=None, where=""):
+    """Every {path} reference resolves. Returns a list of problems."""
+    node = tree if node is None else node
+    problems = []
+    if isinstance(node, dict):
+        for k, v in node.items():
+            problems += check_refs(tree, v, f"{where}.{k}" if where else k)
+    elif isinstance(node, str) and re.fullmatch(r"\{[^}]+\}", node.strip()):
+        try:
+            resolve(tree, node)
+        except KeyError as e:
+            problems.append(f"{where}: {node} doesn't resolve ({e.args[0]} missing)")
+    return problems
+
+
+def ref_target(value):
+    m = re.fullmatch(r"\{([A-Za-z0-9_.\-]+)\}", value.strip()) if isinstance(value, str) else None
+    return m.group(1) if m else None
+
+
+def camel(name):
+    parts = re.split(r"[-_ ]+", name)
+    return parts[0] + "".join(p[:1].upper() + p[1:] for p in parts[1:])
+
+
+def parse_color(s):
+    """CSS hex or rgb()/rgba() → (r, g, b, a) floats 0…1."""
+    s = s.strip()
+    m = re.fullmatch(r"#([0-9a-fA-F]{3,8})", s)
+    if m:
+        h = m.group(1)
+        if len(h) in (3, 4):
+            h = "".join(c * 2 for c in h)
+        if len(h) not in (6, 8):
+            raise YAMLError(f"bad hex colour {s}")
+        vals = [int(h[i:i + 2], 16) / 255 for i in range(0, len(h), 2)]
+        return tuple(vals + [1.0] * (4 - len(vals)))
+    m = re.fullmatch(r"rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)\s*(?:,\s*([\d.]+)\s*)?\)", s)
+    if m:
+        r, g, b = (float(m.group(i)) / 255 for i in (1, 2, 3))
+        return (r, g, b, float(m.group(4)) if m.group(4) else 1.0)
+    raise YAMLError(f"unsupported colour {s!r} (use #RRGGBB or rgba())")
+
+
+def dim(v):
+    """'10.5px' / '8px' / 8 → 10.5 / 8 (points)."""
+    if isinstance(v, (int, float)):
+        return v
+    m = re.fullmatch(r"(-?[\d.]+)\s*(px|pt)?", str(v).strip())
+    if not m:
+        raise YAMLError(f"not a dimension: {v!r}")
+    x = float(m.group(1))
+    return int(x) if x == int(x) else x
+
+
+def num(x):
+    if isinstance(x, float) and x == int(x):
+        x = int(x)
+    if isinstance(x, int):
+        return str(x)
+    return f"{x:.4f}".rstrip("0").rstrip(".")
+
+
+WEIGHTS = {100: "ultraLight", 200: "thin", 300: "light", 400: "regular", 500: "medium",
+           600: "semibold", 700: "bold", 800: "heavy", 900: "black"}
+
+
+def type_steps(tree):
+    """[(name, size, weight)] for the HUDType scale (top-level typography tokens, not groups like brand)."""
+    steps = []
+    for name, t in (tree.get("typography") or {}).items():
+        if isinstance(t, dict) and "fontSize" in t:
+            steps.append((name, dim(t["fontSize"]), int(t.get("fontWeight", 400))))
+    return steps
+
+
+def font_sizes(tree):
+    return sorted({float(s) for _, s, _ in type_steps(tree)})
+
+
+# ---------------------------------------------------------------- Swift
+
+def swift_color(tree, path, value, indent, owner):
+    target = ref_target(value)
+    name = camel(path.split(".")[-1])
+    if target:
+        parts = target.split(".")
+        if parts[0] != "colors":
+            raise YAMLError(f"colors.{path} references non-colour {target}")
+        return f"{indent}static let {name} = {swift_path(parts[1:])}  // {value}"
+    r, g, b, a = parse_color(value)
+    expr = f"Color(red: {num(r)}, green: {num(g)}, blue: {num(b)})"
+    if a < 1:
+        expr += f".opacity({num(a)})"
+    return f"{indent}static let {name} = {expr}  // {value}"
+
+
+GROUP_TYPES = {"phase": "Phase", "state": "State"}
+
+
+def swift_path(parts):
+    if len(parts) == 1:
+        return f"HUDColor.{camel(parts[0])}"
+    if parts[0] == "ink":
+        return f"HUDInk.{camel(parts[1])}"
+    return f"HUDColor.{GROUP_TYPES.get(parts[0], parts[0].capitalize())}.{camel(parts[-1])}"
+
+
+def generate(tree):
+    for p in check_refs(tree):
+        raise YAMLError(p)
+    colors = tree.get("colors") or {}
+    if "primary" not in colors:
+        raise YAMLError("colors.primary is required by the DESIGN.md spec")
+    out = [
+        "// Theme.swift — GENERATED by bin/jarvis-design-tokens from DESIGN.md. Do not edit by hand.",
+        "// To change a value: edit the YAML front matter in DESIGN.md, then run bin/jarvis-design-tokens.",
+        "// Motion is not here: `enum Motion` (NotchHUD.swift) is the motion token; DESIGN.md documents it.",
+        "// Glass is not here either: `Glass` (HUD.swift) is the one blur component.",
+        "",
+        "import SwiftUI",
+        "",
+        "/// Accents and state colours. One accent at a time; state colours override the phase accent.",
+        "enum HUDColor {",
+    ]
+    groups = []
+    for k, v in colors.items():
+        if isinstance(v, dict):
+            groups.append((k, v))
+        elif k != "primary":
+            out.append(swift_color(tree, k, v, "    ", "HUDColor"))
+    out.append(swift_color(tree, "primary", colors["primary"], "    ", "HUDColor"))
+    for gname, g in groups:
+        if gname == "ink":
+            continue
+        out += ["", f"    /// colors.{gname}", f"    enum {GROUP_TYPES.get(gname, gname.capitalize())} {{"]
+        for k, v in g.items():
+            out.append(swift_color(tree, f"{gname}.{k}", v, "        ", ""))
+        out.append("    }")
+    out += ["}", ""]
+
+    ink = colors.get("ink") or {}
+    if ink:
+        levels = {k: parse_color(resolve(tree, v))[3] for k, v in ink.items()}
+        floor = min(levels.values())
+        out += ["/// Text on black. The lowest level is the contrast floor (WCAG ≥ 4.5:1 on black).", "enum HUDInk {"]
+        for k, a in levels.items():
+            out.append(f"    static let {camel(k)} = Color.white.opacity({num(a)})")
+        out += ["", "    /// The raw opacities, for `.white.opacity(…)` and computed ink.", "    enum Level {"]
+        for k, a in levels.items():
+            out.append(f"        static let {camel(k)}: Double = {num(a)}")
+        out += [f"        static let floor: Double = {num(floor)}", "    }", "",
+                f"    /// At night text drops to {int(NIGHT_DIM * 100)}% brightness, but never below the floor.",
+                "    static func night(_ level: Double) -> Color {",
+                f"        Color.white.opacity(max(level * {num(NIGHT_DIM)}, Level.floor))",
+                "    }", "}", ""]
+
+    steps = type_steps(tree)
+    if steps:
+        if min(s for _, s, _ in steps) < 10:
+            raise YAMLError("typography: nothing under 10 pt (DESIGN.md → Typography)")
+        out += ["/// The type scale. Use `.font(.hud(.body, .medium))`. Nothing under 10 pt.",
+                "enum HUDType: Double, CaseIterable {"]
+        for name, size, _ in steps:
+            out.append(f"    case {camel(name)} = {num(float(size)) if size != int(size) else str(size) + '.0'}")
+        out += ["", "    var size: CGFloat { CGFloat(rawValue) }", "",
+                "    /// The token's weight from DESIGN.md; callers may pass another.",
+                "    var defaultWeight: Font.Weight {", "        switch self {"]
+        for name, _, w in steps:
+            out.append(f"        case .{camel(name)}: return .{WEIGHTS.get(w, 'regular')}")
+        out += ["        }", "    }", "",
+                "    /// Every allowed literal font size (bin/jarvis-design-lint checks against this set).",
+                "    static let sizes: Set<CGFloat> = [" + ", ".join(num(float(s)) for s in font_sizes(tree)) + "]"]
+        brand = (tree.get("typography") or {}).get("brand") or {}
+        wm = brand.get("wordmark")
+        if wm:
+            out += ["",
+                    f"    static let wordmarkSize: CGFloat = {num(dim(wm['fontSize']))}",
+                    f"    static let wordmarkWeight: Font.Weight = .{WEIGHTS.get(int(wm.get('fontWeight', 700)), 'bold')}",
+                    f"    static let wordmarkTracking: CGFloat = {num(dim(wm.get('letterSpacing', 0)))}"]
+        out += ["}", "", "extension Font {",
+                "    static func hud(_ step: HUDType, _ weight: Font.Weight? = nil, design: Font.Design = .default) -> Font {",
+                "        .system(size: step.size, weight: weight ?? step.defaultWeight, design: design)",
+                "    }"]
+        q = brand.get("quote")
+        if q:
+            fam = q.get("fontFamily", "New York")
+            default = next((camel(n) for n, s, _ in steps if s == dim(q["fontSize"])), "callout")
+            out += ["", "    /// Quotes read as a voice, not UI: serif italic.",
+                    f"    static func hudQuote(_ step: HUDType = .{default}) -> Font {{",
+                    f"        .custom(\"{fam}\", size: step.size).italic()", "    }"]
+        if wm:
+            out += ["", "    /// \"JARVIS\" — pair with `.tracking(HUDType.wordmarkTracking)`.",
+                    "    static var hudWordmark: Font { .system(size: HUDType.wordmarkSize, weight: HUDType.wordmarkWeight) }"]
+        out += ["}", ""]
+
+    def scale(enum, doc, section, nested_name):
+        sec = tree.get(section) or {}
+        if not sec:
+            return []
+        lines = [f"/// {doc}", f"enum {enum} {{"]
+        nested = []
+        for k, v in sec.items():
+            if isinstance(v, dict):
+                nested.append((k, v))
+            else:
+                lines.append(f"    static let {camel(k)}: CGFloat = {num(dim(resolve(tree, v)))}")
+        for k, g in nested:
+            lines += ["", f"    enum {nested_name.get(k, k.capitalize())} {{"]
+            for kk, vv in g.items():
+                lines.append(f"        static let {camel(kk)}: CGFloat = {num(dim(resolve(tree, vv)))}")
+            lines.append("    }")
+        return lines + ["}", ""]
+
+    out += scale("HUDRadius", "Corner radii. Use `.continuous` corners.", "rounded", {"notch": "Notch"})
+    out += scale("HUDSpace", "Spacing and padding.", "spacing", {})
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------- Motion check
+
+def motion_drift(tree, src=MOTION_SRC):
+    """Compare `enum Motion` in NotchHUD.swift with motion: in DESIGN.md. Returns a list of problems."""
+    motion = tree.get("motion") or {}
+    try:
+        with open(src, encoding="utf-8") as f:
+            code = f.read()
+    except OSError:
+        return [f"can't read {src}"]
+    m = re.search(r"enum Motion\s*\{(.*?)\n\}", code, re.S)
+    if not m:
+        return ["`enum Motion` not found in NotchHUD.swift"]
+    problems = []
+    for name in ("open", "close", "state"):
+        tok = motion.get(name)
+        if not isinstance(tok, dict):
+            problems.append(f"motion.{name} missing from DESIGN.md")
+            continue
+        lm = re.search(rf"static var {name}: Animation \{{\s*reduce \? \.easeOut\(duration: ([\d.]+)\) : "
+                       rf"\.spring\(response: ([\d.]+), dampingFraction: ([\d.]+)\)", m.group(1))
+        if not lm:
+            problems.append(f"Motion.{name} not in the expected form in NotchHUD.swift")
+            continue
+        reduced, resp, damp = (float(x) for x in lm.groups())
+        sm = re.search(r"response:\s*([\d.]+),\s*dampingFraction:\s*([\d.]+)", str(tok.get("timingFunction", "")))
+        want_resp, want_damp = (float(sm.group(1)), float(sm.group(2))) if sm else (None, None)
+        want_red = dim(str(tok.get("reducedDuration", "0")).replace("ms", "")) / 1000
+        if (want_resp, want_damp) != (resp, damp) or abs(want_red - reduced) > 1e-9:
+            problems.append(f"Motion.{name}: code spring({resp}, {damp}) / fade {reduced}s, "
+                            f"DESIGN.md spring({want_resp}, {want_damp}) / fade {want_red}s")
+    return problems
+
+
+# ---------------------------------------------------------------- contrast
+
+def _lin(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def luminance(r, g, b):
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def on_black(rgba, extra_alpha=1.0):
+    r, g, b, a = rgba
+    a *= extra_alpha
+    return (luminance(r * a, g * a, b * a) + 0.05) / 0.05
+
+
+def contrast_rows(tree):
+    rows = []
+    colors = tree.get("colors") or {}
+
+    def walk(node, prefix):
+        for k, v in node.items():
+            path = f"{prefix}.{k}" if prefix else k
+            if isinstance(v, dict):
+                walk(v, path)
+            else:
+                if ref_target(v):
+                    continue  # aliases share their target's ratio
+                rows.append((path, parse_color(v)))
+    walk(colors, "")
+    return rows
+
+
+def print_contrast(tree):
+    print(f"{'token':<22}{'value':<28}{'on black':>9}{'@0.85':>8}  verdict")
+    for path, rgba in contrast_rows(tree):
+        full = on_black(rgba)
+        tinted = on_black(rgba, 0.85)
+        verdict = "AAA" if full >= 7 else "AA" if full >= 4.5 else "AA large/UI only" if full >= 3 else "FAIL"
+        val = resolve(tree, lookup(tree, "colors." + path))
+        print(f"{path:<22}{str(val):<28}{full:>9.2f}{tinted:>8.2f}  {verdict}")
+    ink = (tree.get("colors") or {}).get("ink") or {}
+    if ink:
+        floor = min(parse_color(v)[3] for v in ink.values())
+        print(f"\nnight (×{NIGHT_DIM}, floored at {floor}):")
+        for k, v in ink.items():
+            a = parse_color(v)[3]
+            raw = on_black((1, 1, 1, a * NIGHT_DIM))
+            floored = on_black((1, 1, 1, max(a * NIGHT_DIM, floor)))
+            note = "" if raw >= 4.5 else "  ← below AA without the floor"
+            print(f"  ink.{k:<10} {a:<5} raw {raw:5.2f}  with floor {floored:5.2f}{note}")
+
+
+# ---------------------------------------------------------------- main
+
+def main(argv):
+    try:
+        tree = front_matter()
+        swift = generate(tree)
+    except (YAMLError, KeyError, ValueError) as e:
+        print(f"jarvis-design-tokens: {e}", file=sys.stderr)
+        return 2
+    drift = motion_drift(tree)
+    if "--contrast" in argv:
+        print_contrast(tree)
+        return 0
+    if "--stdout" in argv:
+        sys.stdout.write(swift)
+        return 0
+    if "--check" in argv:
+        current = open(THEME, encoding="utf-8").read() if os.path.exists(THEME) else ""
+        ok = current == swift and not drift
+        if current != swift:
+            print("Theme.swift is stale: run bin/jarvis-design-tokens")
+        for d in drift:
+            print(f"motion drift: {d}")
+        print("tokens: ok" if ok else "tokens: FAIL")
+        return 0 if ok else 1
+    with open(THEME, "w", encoding="utf-8") as f:
+        f.write(swift)
+    print(f"wrote {os.path.relpath(THEME, ROOT)} ({swift.count(chr(10))} lines)")
+    for d in drift:
+        print(f"warning: motion drift: {d}", file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

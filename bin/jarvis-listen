@@ -53,6 +53,27 @@ import wave
 import numpy as np
 import sounddevice as sd
 import onnxruntime as ort
+
+# ONNX Runtime keeps its worker threads spinning between runs by default. For 12.5 tiny runs a second that
+# busy-waiting was most of the cost: 86% of a core live (2026-11-23), 77.5% → 16.2% on a 20 s bench with it
+# off, at ~4 ms more per 80 ms frame. Patched before openWakeWord and LiveKit load, so their sessions get it too.
+_SessionOptions, _InferenceSession = ort.SessionOptions, ort.InferenceSession
+
+
+class _CalmOptions(_SessionOptions):
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        self.add_session_config_entry("session.inter_op.allow_spinning", "0")
+
+
+class _CalmSession(_InferenceSession):
+    def __init__(self, path_or_bytes, sess_options=None, *a, **k):
+        super().__init__(path_or_bytes, sess_options if sess_options is not None else _CalmOptions(), *a, **k)
+
+
+ort.SessionOptions, ort.InferenceSession = _CalmOptions, _CalmSession
+
 from openwakeword.model import Model
 from openwakeword.vad import VAD
 
@@ -63,8 +84,7 @@ START_TIMEOUT_WAKE = 4.0        # after "hey jarvis", how long to wait for the r
 START_TIMEOUT_FOLLOW = 8.0
 MAX_UTTERANCE = 25.0
 QUIET_RMS = 0.004               # minimum gate (about -48 dBFS)
-GATE_FACTOR = 2.5               # sound must be this much louder than the learned room noise
-HISTORY = 20                    # 1.6 s replayed into the model when sound starts
+HISTORY = 50                    # 4 s of recent frames (seeds for the name spotter and follow-ups, pre-roll)
 # End of turn: smart-turn decides at short pauses; silence alone ends it at the cap.
 PAUSE_CHECKS = (0.24, 0.9)      # seconds of silence at which smart-turn is asked "done?"
 TURN_DONE = (0.5, 0.25)         # ...and how sure it must be at each (a longer pause needs less)
@@ -81,6 +101,28 @@ MODELS = os.path.join(HOME, ".local/share/jarvis/models")
 VOICE_DIR = os.path.join(HOME, "Library/Application Support/ClaudeVoice/voice")
 SPEAKER_MODEL = os.path.join(MODELS, "wespeaker-resnet34-LM.onnx")
 TURN_MODEL = os.path.join(MODELS, "smart-turn-v3.2-cpu.onnx")
+LK_MODEL = os.path.join(MODELS, "hey_jarvis.onnx")   # LiveKit WakeWord v2.1.0 release asset
+# Wake fusion (WakeDetector). Picked on a bench of 128 "Hey Jarvis" and 256 hard negatives ("I told Jarvis",
+# "Hey Travis", "Harvest", office chatter) from 16 macOS voices incl. Indian English, at normal / quiet / noisy
+# levels (2026-11-23):
+#   openWakeWord >= 0.3 (old)          hits 99 / 97 / 95 %   false wakes 167 (39 on "I told Jarvis")
+#   openWakeWord >= 0.5                hits 98 / 89 / 83 %   false wakes  47
+#   LiveKit >= 0.5                     hits 83 / 81 / 75 %   false wakes  62
+#   both >= 0.25, or LiveKit >= 0.8    hits 99 / 98 / 95 %   false wakes  69 (none on "told Jarvis", chatter)
+# Most of what's left is "Hey Travis", which sounds the same to any acoustic model.
+FUSE_BOTH = 0.25                # both models at least this sure (within FUSE_WINDOW frames of each other)...
+FUSE_SOLO_LK = 0.8              # ...or LiveKit alone this sure. openWakeWord alone never: that's what woke on
+FUSE_SOLO_OWW = None            # "I told Jarvis". (With your trained verifier it may again: OWW_VERIFIED.)
+FUSE_WINDOW = 4                 # 320 ms
+LK_ALONE = 0.5                  # one model only: LiveKit's calibrated default (~0.5 false alarms/hour)...
+OWW_ALONE = 0.5                 # ...openWakeWord's (the old 0.3 bar woke on 1 in 5 hard negatives)
+OWW_VERIFIED = 0.5              # openWakeWord with your trained verifier
+NEAR_MISS = 0.3                 # fused score (bar 0.5) above this is reported ("near"): the app's name spotter
+                                # then trusts "Jarvis" more for 2 s. Chatter that merely mentions the name scored <0.3
+SILENT_RMS = 0.0008             # about -62 dBFS: the mic is muted or the AEC has zeroed it; nothing to hear
+# After "Hey Jarvis": the request has to start before the turn can end (a pause after the name isn't the end).
+WAKE_TAIL = 0.25                # the end of "...vis" still sounding when the detector fires
+MIN_REQUEST = 0.4               # seconds of speech after the name before end-of-turn checks begin
 
 os.umask(0o077)
 
@@ -274,7 +316,7 @@ class SmartTurn:
 
 # The ears --------------------------------------------------------------------------
 
-def wake_model():
+def oww_model():
     verifier = os.path.join(VOICE_DIR, "wake-verifier.pkl")
     if os.path.exists(verifier):
         try:
@@ -286,10 +328,73 @@ def wake_model():
     return Model(wakeword_models=["hey_jarvis"], inference_framework="onnx", ncpu=1), False
 
 
+class WakeDetector:
+    """"Hey Jarvis" from two models, fused per 80 ms frame.
+
+    openWakeWord (v0.6) and LiveKit WakeWord (v2.1) fail differently: openWakeWord is sharp on clear speech but
+    over-fires at a low bar and, through the echo-cancelled mic, often scores your normal voice near zero; LiveKit
+    is steadier on quiet, noisy and processed speech but misses some clear voices. Fused, each covers the other
+    (numbers from our bench: see FUSION below). Both are stateful and cheap, so both get every frame; skipping
+    "quiet" frames (the old gate) tore holes in what they heard.
+    Either model can be missing: the other then runs alone at its own calibrated bar.
+    """
+
+    def __init__(self):
+        self.lk = None
+        if os.path.exists(LK_MODEL) and os.environ.get("JARVIS_WAKE_ENGINE", "") != "oww":
+            try:
+                from livekit.wakeword import WakeWordModel
+                self.lk = WakeWordModel(models=[LK_MODEL])
+            except Exception as e:
+                say(f"error livekit wake model not loaded: {str(e)[:100]}")
+        self.oww, self.verified = (None, False)
+        if os.environ.get("JARVIS_WAKE_ENGINE", "") != "livekit" or self.lk is None:
+            try:
+                self.oww, self.verified = oww_model()
+            except Exception as e:
+                say(f"error openWakeWord not loaded: {str(e)[:100]}")
+        self.engine = "+".join(n for n, m in (("livekit", self.lk), ("openwakeword", self.oww)) if m) or "none"
+        self.hist_lk, self.hist_ow = [], []
+
+    @property
+    def threshold(self):
+        """The bar the fused score is compared with (the fused score is scaled so this is the decision point)."""
+        if not hasattr(self, "_threshold"):   # env JARVIS_WAKE_THRESHOLD, else `jarvis-config` agents.wakeThreshold
+            sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
+            from jarvis_common import setting
+            self._threshold = setting("agents.wakeThreshold", 0.5, env="JARVIS_WAKE_THRESHOLD", cast=float)
+        return self._threshold
+
+    def predict(self, frame):
+        """(fused score, (livekit, openwakeword)) for one 1280-sample int16 frame. The fused score crosses 0.5
+        exactly when the fusion rule says "wake"."""
+        lk = float(self.lk.predict(frame)["hey_jarvis"]) if self.lk else None
+        ow = float(self.oww.predict(frame).get("hey_jarvis", 0.0)) if self.oww else None
+        if lk is None or ow is None:
+            one = lk if lk is not None else (ow if ow is not None else 0.0)
+            bar = LK_ALONE if lk is not None else (OWW_VERIFIED if self.verified else OWW_ALONE)
+            return min(1.0, one * 0.5 / bar), (lk, ow)
+        # The two models peak up to a few frames apart: compare each with the other's recent best.
+        self.hist_lk = (self.hist_lk + [lk])[-FUSE_WINDOW:]
+        self.hist_ow = (self.hist_ow + [ow])[-FUSE_WINDOW:]
+        lk_r, ow_r = max(self.hist_lk), max(self.hist_ow)
+        both = max(min(ow, lk_r), min(lk, ow_r))            # both models agree at least this much
+        solo_ow = OWW_VERIFIED if self.verified else FUSE_SOLO_OWW
+        score = max(both * 0.5 / FUSE_BOTH, lk * 0.5 / FUSE_SOLO_LK, ow * 0.5 / solo_ow if solo_ow else 0.0)
+        return min(1.0, score), (lk, ow)
+
+    def reset(self):
+        if self.lk:
+            self.lk.reset()
+        if self.oww:
+            self.oww.reset()
+        self.hist_lk, self.hist_ow = [], []
+
+
 class Ears:
     def __init__(self, clock=time.time):
         self.now = clock
-        self.model, self.verified_wake = wake_model()
+        self.wake = WakeDetector()
         self.vad = VAD()
         self.speaker = Speaker()
         self.turn = SmartTurn()
@@ -305,8 +410,12 @@ class Ears:
         self.started = 0.0
         self.checks_done = 0
         self.recent = []
-        self.last_loud = 0.0
-        self.floor = QUIET_RMS
+        self.recent_p = []            # VAD speech probability of each frame in `recent`
+        self.last_near = 0.0
+        self.tail_until = 0.0         # wake capture: speech before this is still the name
+        self.req_speech = 0.0         # ...and seconds of speech after it (the request)
+        self.seed_deadline = 0.0      # spotter wake with nothing new said: send what the seed holds
+        self.keep = 0                 # leading capture frames that are a seed (kept while waiting)
         self.speaking = False
         self.deaf = False
         self.wake_audio = np.zeros(0, dtype=np.int16)
@@ -318,27 +427,25 @@ class Ears:
         self.v_run = 0
         self.v_last = 0.0
         self.v_onset = False
-        self.stats = {"frames": 0, "gated": 0, "rms_max": 0.0, "score_max": 0.0, "t": time.time()}
+        self.stats = self.fresh_stats()
         self.lock = threading.Lock()
+        self.debug_line(f"ears: wake models {self.wake.engine}, bar {self.wake.threshold:.2f}"
+                        + (" + your openWakeWord verifier" if self.wake.verified else ""))
 
     @property
     def wake_threshold(self):
-        env = os.environ.get("JARVIS_WAKE_THRESHOLD")
-        if env:
-            return float(env)
-        # Your own verifier sharpens the score, so the bar can go back up (fewer false wakes).
-        return 0.5 if self.verified_wake else 0.3
+        return self.wake.threshold
 
     # microphone -------------------------------------------------------------
     def open(self):
         if PIPE:
-            self.model.reset(); return
+            self.wake.reset(); return
         if self.stream:
             return
         self.stream = sd.InputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=FRAME,
                                      callback=lambda d, n, t, s: self._push(d))
         self.stream.start()
-        self.model.reset()
+        self.wake.reset()
 
     def close(self):
         if not PIPE and self.stream:
@@ -354,19 +461,47 @@ class Ears:
             pass
 
     # modes --------------------------------------------------------------------
-    def begin_capture(self, timeout, source, seed=None):
+    def begin_capture(self, timeout, source, seed=None, speaking=None, tail=0.0):
+        """seed: frames already heard; speaking: whether speech is still going on at the end of the seed
+        (default: yes if there's a seed); tail: seconds of the name that may still be sounding."""
         # The replay buffer still holds what triggered this capture ("Hey Jarvis"); replaying it into
         # the wake model after the turn made Jarvis wake itself up again. Start clean.
-        self.recent = []
+        self.recent = []; self.recent_p = []
+        now = self.now()
+        ongoing = bool(seed) if speaking is None else speaking
         with self.lock:
             self.mode = "capture"
             self.source = source
             self.capture = list(seed) if seed else []
-            self.heard_speech = bool(seed)
-            self.started = self.now() - (len(seed) * 0.08 if seed else 0)
-            self.deadline = self.now() + timeout
-            self.last_speech = self.now() if seed else 0.0
+            self.keep = len(self.capture)
+            self.heard_speech = ongoing
+            self.started = now - (len(seed) * 0.08 if seed else 0)
+            self.deadline = now + timeout
+            self.last_speech = now if ongoing else 0.0
             self.checks_done = 0
+            self.tail_until = now + tail
+            self.req_speech = 0.0
+            # Woken by the name spotter, with nothing said since: the request may already be in the seed
+            # ("Hey Jarvis what's the time" said quickly; the recogniser is ~0.5 s behind). Wait briefly for
+            # more, then send the seed; if it was only the name the app opens a follow-up window.
+            self.seed_deadline = now + 1.5 if seed and not ongoing and source == "wake" else 0.0
+
+    def speech_run(self, gap=6, pre=3):
+        """The frames of the speech still in the buffer: from the start of the latest stretch of speech (pauses
+        under `gap` frames don't break it) plus `pre` frames of pre-roll; None if there's no speech."""
+        ps = self.recent_p
+        last = next((i for i in range(len(ps) - 1, -1, -1) if ps[i] >= SPEECH_THRESHOLD), None)
+        if last is None:
+            return None
+        start, quiet = last, 0
+        for i in range(last - 1, -1, -1):
+            if ps[i] >= SPEECH_THRESHOLD:
+                start, quiet = i, 0
+            else:
+                quiet += 1
+                if quiet >= gap:
+                    break
+        return list(self.recent[max(0, start - pre):])
 
     def reset_voice(self):
         self.vbuf = []; self.v_speech = 0; self.v_run = 0; self.v_onset = False
@@ -381,8 +516,8 @@ class Ears:
             heard = self.heard_speech
             source, kind = self.source, self.enroll_kind
             self.mode = "wake"; self.capture = []; self.enroll_kind = None
-        self.recent = []
-        self.model.reset()
+        self.recent = []; self.recent_p = []
+        self.wake.reset()
         self.reset_voice()
         if source == "enroll":
             return self.save_enrolment(kind, audio, heard)
@@ -401,48 +536,41 @@ class Ears:
     def step(self, frame):
         if self.deaf:
             return
+        self.record(frame)
         now = self.now()
         if self.mode == "capture":
             return self.step_capture(frame, now)
         rms = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768) ** 2)))
-        self.debug_stats(rms)
+        p = self.speech_prob(frame)
         self.recent = (self.recent + [frame])[-HISTORY:]
-        # Track the room's noise floor: follow it down quickly, up slowly.
-        if not self.speaking:   # never learn "room noise" from Jarvis's own voice
-            self.floor = self.floor * 0.98 + rms * 0.02 if rms < self.floor * 2 else self.floor * 1.0005
-        gate = max(QUIET_RMS, self.floor * GATE_FACTOR)
-        if rms < gate and now - self.last_loud > HISTORY * 0.08 and not self.vbuf:
-            self.stats["gated"] += 1
-            return                                   # quiet room: skip the models entirely
-        if now - self.last_loud > HISTORY * 0.08:    # sound after quiet: catch the model up
-            for f in self.recent[:-1]:
-                self.model.predict(f)
-        if rms >= gate:
-            self.last_loud = now
-        score = self.model.predict(frame).get("hey_jarvis", 0.0)
-        self.stats["score_max"] = max(self.stats["score_max"], score)
-        if 0.08 <= score < self.wake_threshold and now - getattr(self, "last_near", 0) > 1.5:
+        self.recent_p = (self.recent_p + [p])[-HISTORY:]
+        # Every frame goes to the wake model. Both models are stateful and cheap (~1 ms a frame); the old
+        # "skip quiet frames" gate learned its noise floor from your own voice and then skipped "Hey Jarvis".
+        score, raw = self.wake.predict(frame)
+        self.debug_stats(rms, score, raw)
+        if NEAR_MISS <= score < self.wake_threshold and now - self.last_near > 1.0:
             self.last_near = now
-            self.debug_line(f"near miss {score:.2f} (bar {self.wake_threshold:.2f}, rms {rms:.4f})")
+            say(f"near {score:.2f}")               # the app's name spotter trusts "Jarvis" more right after this
+            self.debug_line(f"near miss {score:.2f} (bar {self.wake_threshold:.2f}, rms {rms:.4f}, speech {p:.2f})")
         if score >= self.wake_threshold:
             heard = np.concatenate(self.recent[-18:])
             self.wake_audio = Speaker.voiced(heard)
             spk = self.speaker.score(heard, min_seconds=0.8)   # a bare "Hey Jarvis" is often too short to judge
             if 0 <= spk < self.speaker.reject:
                 say(f"rejected {spk:.2f}")
-                self.model.reset(); self.reset_voice()
+                self.wake.reset(); self.reset_voice()
                 return
             say(f"wake {score:.2f} {spk:.2f}")
+            self.debug_line(f"wake {score:.2f} ({self.wake.engine}; lk {raw[0]}, oww {raw[1]}), rms {rms:.4f}")
             self.reset_voice()
-            self.begin_capture(START_TIMEOUT_WAKE, "wake")
+            self.begin_capture(START_TIMEOUT_WAKE, "wake", speaking=False, tail=WAKE_TAIL)
             return
         attending = now < self.attend_until and not self.speaking
         if (self.speaking or attending) and now >= self.cooldown_until:
-            self.watch_voice(frame, now, attending)
+            self.watch_voice(frame, now, attending, p)
 
-    def watch_voice(self, frame, now, attending):
+    def watch_voice(self, frame, now, attending, p):
         """Speech without the wake word: a talk-over while Jarvis speaks, or a turn in attention mode."""
-        p = self.speech_prob(frame)
         if p >= SPEECH_THRESHOLD:
             self.v_run += 1; self.v_speech += 1; self.v_last = now
         else:
@@ -486,12 +614,19 @@ class Ears:
             if spk >= 0:                              # enough voice now to say who's talking over Jarvis
                 self.voice_reported = True
                 say(f"voice {spk:.2f} {self.speaker.verdict(spk)}")
-        if p >= SPEECH_THRESHOLD:
+        woke = self.source == "wake"
+        if p >= SPEECH_THRESHOLD and not (woke and now < self.tail_until):   # the end of "...vis" isn't the request
             self.heard_speech = True
             self.last_speech = now
             self.checks_done = 0
+            self.seed_deadline = 0.0
+            if woke:
+                self.req_speech += FRAME / RATE
         if not self.heard_speech:
-            self.capture = self.capture[-4:]          # keep a short pre-roll only
+            self.capture = self.capture[:self.keep] + self.capture[self.keep:][-4:]   # the seed + a short pre-roll
+            if self.seed_deadline and now > self.seed_deadline:
+                self.heard_speech = True              # nothing new: send the seed (the request may be in it)
+                return self.finish()
             if now > self.deadline:
                 self.finish()
             return
@@ -500,6 +635,12 @@ class Ears:
             return self.finish()
         if not self.turn.ready or self.source == "enroll":
             if silence > END_SILENCE_FALLBACK:
+                self.finish()
+            return
+        if woke and self.req_speech < MIN_REQUEST:
+            # The request has barely started ("Hey Jarvis... um"): smart-turn would call "Hey Jarvis" a finished
+            # sentence. Only a long silence ends it here.
+            if silence > END_SILENCE_CAP:
                 self.finish()
             return
         if self.checks_done < len(PAUSE_CHECKS) and silence >= PAUSE_CHECKS[self.checks_done]:
@@ -514,24 +655,63 @@ class Ears:
         if silence > END_SILENCE_CAP:
             self.finish()
 
-    def debug_stats(self, rms):
+    @staticmethod
+    def fresh_stats():
+        return {"frames": 0, "rms_max": 0.0, "score_max": 0.0, "lk_max": 0.0, "oww_max": 0.0, "t": time.time()}
+
+    def debug_stats(self, rms, score, raw):
         st = self.stats
-        st["frames"] += 1; st["rms_max"] = max(st["rms_max"], rms)
-        if time.time() - st["t"] > 10 and st["gated"] < st["frames"]:
-            dbg = os.path.expanduser("~/.jarvis/listen-debug.log")
+        st["frames"] += 1; st["rms_max"] = max(st["rms_max"], rms); st["score_max"] = max(st["score_max"], score)
+        if raw[0] is not None:
+            st["lk_max"] = max(st["lk_max"], raw[0])
+        if raw[1] is not None:
+            st["oww_max"] = max(st["oww_max"], raw[1])
+        if time.time() - st["t"] > 10:
+            if st["rms_max"] > 0.01:                  # only when there was something to hear
+                parts = [f"frames={st['frames']}", f"rms_max={st['rms_max']:.4f}", f"wake_max={st['score_max']:.3f}"]
+                if self.wake.lk and self.wake.oww:
+                    parts.append(f"(lk {st['lk_max']:.3f}, oww {st['oww_max']:.3f})")
+                self.debug_line(" ".join(parts))
+            self.stats = self.fresh_stats()
+
+    # Diagnostic recording: `touch ~/.jarvis/listen-record` (or write a number of seconds into it) and the worker
+    # saves exactly what it hears, for that long (default 90 s, at most 300), to ~/.jarvis/rec/, then deletes the
+    # flag. Nothing is recorded unless you create the flag.
+    REC_FLAG = os.path.expanduser("~/.jarvis/listen-record")
+
+    def record(self, frame):
+        rec = getattr(self, "_rec", None)
+        t = time.time()
+        if rec is None:
+            if t - getattr(self, "_rec_checked", 0) < 1.0:
+                return
+            self._rec_checked = t
+            if not os.path.exists(self.REC_FLAG):
+                return
             try:
-                if os.path.exists(dbg) and os.path.getsize(dbg) > 200_000:
-                    os.replace(dbg, dbg + ".1")
-                with open(dbg, "a") as f:
-                    f.write(time.strftime("%H:%M:%S") + f" frames={st['frames']} gated={st['gated']} floor={self.floor:.4f} "
-                            f"rms_max={st['rms_max']:.4f} wake_max={st['score_max']:.3f}\n")
+                secs = float(open(self.REC_FLAG).read().strip() or 90)
+            except (OSError, ValueError):
+                secs = 90
+            d = os.path.expanduser("~/.jarvis/rec"); os.makedirs(d, exist_ok=True)
+            path = os.path.join(d, time.strftime("listen-%Y%m%d-%H%M%S.wav"))
+            w = wave.open(path, "wb"); w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
+            self._rec = rec = {"w": w, "until": t + min(300.0, max(5.0, secs)), "path": path}
+            self.debug_line(f"recording {min(300.0, max(5.0, secs)):.0f} s to {path}")
+        rec["w"].writeframes(frame.astype(np.int16).tobytes())
+        if t > rec["until"] or not os.path.exists(self.REC_FLAG):
+            rec["w"].close(); self._rec = None
+            try:
+                os.remove(self.REC_FLAG)
             except OSError:
                 pass
-            self.stats = {"frames": 0, "gated": 0, "rms_max": 0.0, "score_max": 0.0, "t": time.time()}
+            self.debug_line(f"recording saved: {rec['path']}")
 
     def debug_line(self, text):
+        dbg = os.path.expanduser("~/.jarvis/listen-debug.log")
         try:
-            with open(os.path.expanduser("~/.jarvis/listen-debug.log"), "a") as f:
+            if os.path.exists(dbg) and os.path.getsize(dbg) > 200_000:
+                os.replace(dbg, dbg + ".1")
+            with open(dbg, "a") as f:
                 f.write(time.strftime("%H:%M:%S") + " " + text + "\n")
         except OSError:
             pass
@@ -581,8 +761,8 @@ class Ears:
                 openwakeword.train_custom_verifier(positive_reference_clips=wakes, negative_reference_clips=talks,
                                                    output_path=out, model_name="hey_jarvis",
                                                    wakeword_models=["hey_jarvis"], inference_framework="onnx")
-                self.model, self.verified_wake = wake_model()
-                verifier = 1 if self.verified_wake else 0
+                self.wake = WakeDetector()
+                verifier = 1 if self.wake.verified else 0
             except Exception as e:
                 say(f"error verifier training: {str(e)[:120]}")
         say(f"voiceprint {len(embs)} {accept:.2f} {verifier} {float(loo.mean()):.2f}")
@@ -590,7 +770,7 @@ class Ears:
     def enroll_reset(self):
         shutil.rmtree(VOICE_DIR, ignore_errors=True)
         self.speaker.print = None
-        self.model, self.verified_wake = wake_model()
+        self.wake = WakeDetector()
         say("voiceprint 0 0 0 0")
 
     # commands -----------------------------------------------------------------
@@ -607,19 +787,27 @@ class Ears:
             self.open()
         elif c == "spot":
             if not self.deaf and self.mode == "wake":
-                seed = list(self.recent[-HISTORY:])
+                # From where you started speaking: the recogniser can be a second or more behind you.
+                seed = self.speech_run() or list(self.recent[-20:])
+                talking = any(q >= SPEECH_THRESHOLD for q in self.recent_p[-3:])   # still speaking right now?
                 self.wake_audio = Speaker.voiced(np.concatenate(seed)) if seed else np.zeros(0, dtype=np.int16)
                 spk = self.speaker.score(np.concatenate(seed), min_seconds=0.8) if seed else -1.0
                 if 0 <= spk < self.speaker.reject:
                     say(f"rejected {spk:.2f}")
                     return
                 say(f"wake 0.00 {spk:.2f}")
+                self.debug_line(f"wake by name spotter ({'still talking' if talking else 'quiet since'})")
                 self.reset_voice()
-                self.model.reset()
-                self.begin_capture(START_TIMEOUT_WAKE, "wake", seed=seed)
+                self.wake.reset()
+                self.begin_capture(START_TIMEOUT_WAKE, "wake", seed=seed, speaking=talking)
         elif c == "follow":
             self.open()
-            self.begin_capture(START_TIMEOUT_FOLLOW, "follow")
+            if self.mode == "capture":
+                return
+            # The app sends this ~1 s after a turn that was only "Hey Jarvis": if you've already started the
+            # request, those frames are in the replay buffer. Start from your first word instead of losing it.
+            seed = self.speech_run()
+            self.begin_capture(START_TIMEOUT_FOLLOW, "follow", seed=seed, speaking=bool(seed))
         elif c == "attend":
             self.attend_until = self.now() + float(arg or 0)
             if float(arg or 0) <= 0:

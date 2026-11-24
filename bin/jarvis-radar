@@ -30,7 +30,9 @@ BRIEF = os.path.join(HOME, ".jarvis", "knowledge", "brief.md")
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
 VOICE_SETTINGS = os.path.join(HOME, "Projects", "jarvis", "voice-settings.json")   # no hooks, only needed connectors
 MEETING_STATE = os.path.join(STATE, "meeting.json")
-MODEL = os.environ.get("JARVIS_RADAR_MODEL", "sonnet")
+sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
+from jarvis_common import setting  # noqa: E402
+MODEL = setting("agents.radarModel", "sonnet", env="JARVIS_RADAR_MODEL")
 
 SCAN_EVERY_H = 2
 WORK_HOURS = (9, 19)

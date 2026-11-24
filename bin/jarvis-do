@@ -15,6 +15,7 @@
   jarvis-do window <fullscreen|minimize|close>   the frontmost window
   jarvis-do shortcut <name>                  run one of your Shortcuts
   jarvis-do remember <fact>                  keep a durable fact about the user (~/.jarvis/memory/MEMORY.md)
+  jarvis-do forget last|<words>              drop the last remembered fact, or the one matching the words
   jarvis-do apps                             list installed apps
 
 Prints one short line describing what happened (Jarvis speaks it). Exit 0 on success.
@@ -51,7 +52,8 @@ def q(s):  # AppleScript string literal
 
 
 def installed_apps():
-    apps = {}
+    # Finder lives in CoreServices; without it "open Finder" fuzzy-matched Reminders.
+    apps = {"Finder": "/System/Library/CoreServices/Finder.app"}
     for d in APP_DIRS:
         try:
             for f in os.listdir(d):
@@ -75,7 +77,8 @@ def find_app(name):
     contains = [k for k in apps if name.lower() in k.lower()]
     if contains:
         return sorted(contains, key=len)[0]
-    close = difflib.get_close_matches(name.lower(), list(low), n=1, cutoff=0.6)
+    # Speech-to-text slips only ("Spotfy"); 0.6 let "finder" become "reminders".
+    close = difflib.get_close_matches(name.lower(), list(low), n=1, cutoff=0.8)
     return low[close[0]] if close else None
 
 
@@ -280,10 +283,49 @@ def _jev_noul(state, instructions, timeout=3.0):
         return None
 
 
+MEM_DIR = os.path.join(HOME, ".jarvis", "memory")
+MEM_PATH = os.path.join(MEM_DIR, "MEMORY.md")
+
+
+def _off_record():
+    """True while the user has said "off the record" (the app writes ~/.jarvis/state/private-until)."""
+    try:
+        with open(os.path.join(HOME, ".jarvis", "state", "private-until")) as f:
+            return float(f.read().strip()) > datetime.datetime.now().timestamp()
+    except Exception:
+        return False
+
+
+def _snapshot_memory():
+    """Copy MEMORY.md into memory/.history/ before any change, so a fact can never silently vanish."""
+    if not os.path.exists(MEM_PATH) or os.path.getsize(MEM_PATH) == 0:
+        return
+    hist = os.path.join(MEM_DIR, ".history")
+    os.makedirs(hist, mode=0o700, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S-%f")
+    with open(MEM_PATH, "rb") as src, open(os.path.join(hist, f"MEMORY-{stamp}.md"), "wb") as dst:
+        dst.write(src.read())
+    os.chmod(os.path.join(hist, f"MEMORY-{stamp}.md"), 0o600)
+
+
+def _tell_app(what):
+    """The notch shows a receipt ("Remembered: …") with undo; event-driven, no polling."""
+    js = ("ObjC.import('Foundation');"
+          "$.NSDistributedNotificationCenter.defaultCenter"
+          ".postNotificationNameObjectUserInfoDeliverImmediately('com.jarvis.memory.changed', %s, $(), true)"
+          % json.dumps(what))
+    try:
+        subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, timeout=5)
+    except Exception:
+        pass
+
+
 def do_remember(text):
     text = text.strip().rstrip(".")
     if not text:
         raise RuntimeError("What should I remember?")
+    if _off_record():
+        raise RuntimeError("We're off the record, so I haven't kept that.")
     if _SECRET.search(text):
         raise RuntimeError("I won't keep passwords, codes or card and ID numbers.")
     p = _jev_noul({"fact": text},
@@ -292,16 +334,44 @@ def do_remember(text):
                   "or contact details) about a named employee or other individual?")
     if p is not None and p >= 0.5:
         raise RuntimeError("That looks like sensitive or personal data, so I won't keep it.")
-    d = os.path.join(HOME, ".jarvis", "memory")
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    path = os.path.join(d, "MEMORY.md")
-    new = not os.path.exists(path)
-    with open(path, "a", encoding="utf-8") as f:
+    os.makedirs(MEM_DIR, mode=0o700, exist_ok=True)
+    _snapshot_memory()
+    new = not os.path.exists(MEM_PATH) or os.path.getsize(MEM_PATH) == 0
+    with open(MEM_PATH, "a", encoding="utf-8") as f:
         if new:
             f.write("# What Jarvis remembers\n\nDurable facts and preferences. Edit freely.\n\n")
-        f.write(f"- {text} _(noted {datetime.date.today().isoformat()})_\n")
-    os.chmod(path, 0o600)
+        f.write(f"- {text} _(noted {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})_\n")
+    os.chmod(MEM_PATH, 0o600)
+    _tell_app("remembered:" + text)
     return "I'll remember that."
+
+
+def do_forget(what):
+    """`forget last` drops the newest fact; `forget <words>` drops the best match. Undo lives in .history/."""
+    what = what.strip().rstrip(".")
+    if not os.path.exists(MEM_PATH):
+        raise RuntimeError("I'm not remembering anything yet.")
+    with open(MEM_PATH, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    facts = [i for i, l in enumerate(lines) if l.startswith("- ")]
+    if not facts:
+        raise RuntimeError("I'm not remembering anything yet.")
+    if what.lower() in ("", "last", "that", "it"):
+        idx = facts[-1]
+    else:
+        def fact_text(i):
+            return re.sub(r"\s*_\(noted [^)]*\)_\s*$", "", lines[i][2:])
+        scored = sorted(facts, key=lambda i: difflib.SequenceMatcher(None, what.lower(), fact_text(i).lower()).ratio())
+        idx = scored[-1]
+        if difflib.SequenceMatcher(None, what.lower(), fact_text(idx).lower()).ratio() < 0.35 and what.lower() not in fact_text(idx).lower():
+            raise RuntimeError("I couldn't find that in what I remember.")
+    gone = re.sub(r"\s*_\(noted [^)]*\)_\s*$", "", lines[idx][2:])
+    _snapshot_memory()
+    del lines[idx]
+    with open(MEM_PATH, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    _tell_app("forgot:" + gone)
+    return f"Forgotten: {gone}."
 
 
 def main():
@@ -317,7 +387,7 @@ def main():
             "timer": lambda: do_timer(rest), "remind": lambda: do_remind(list(argv)), "note": lambda: do_note(rest),
             "wifi": lambda: do_wifi(rest), "window": lambda: do_window(rest), "shortcut": lambda: do_shortcut(rest),
             "apps": lambda: ", ".join(sorted(installed_apps())),
-            "remember": lambda: do_remember(rest),
+            "remember": lambda: do_remember(rest), "forget": lambda: do_forget(rest),
         }[cmd]()
         print(out)
     except KeyError:

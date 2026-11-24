@@ -28,8 +28,10 @@ LEAD_MIN = 10          # prepare this many minutes before start
 COUNTDOWN_MIN = 15     # show the countdown card from this many minutes before
 AGENDA_MAX_AGE = 120   # minutes before the agenda is refreshed
 WORK_HOURS = (8, 20)   # local hours; outside these, tick does nothing
-AGENDA_MODEL = os.environ.get("JARVIS_AGENDA_MODEL", "haiku")
-PREP_MODEL = os.environ.get("JARVIS_PREP_MODEL", "sonnet")
+sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
+from jarvis_common import setting  # noqa: E402
+AGENDA_MODEL = setting("agents.agendaModel", "haiku", env="JARVIS_AGENDA_MODEL")
+PREP_MODEL = setting("agents.prepModel", "sonnet", env="JARVIS_PREP_MODEL")
 
 READ_ONLY_TOOLS = [
     "mcp__claude_ai_Microsoft_365__outlook_calendar_search",

@@ -35,12 +35,9 @@ cat > "$OUT/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Aesthetic photos: the Mac's own full-resolution wallpapers + anything in ~/Pictures/Jarvis.
+# Photos: only yours, from ~/Pictures/Jarvis. With none, Jarvis Glow is its own black field and light
+# (DESIGN.md). Stock wallpapers fought the phase colours and made it look like any Mac.
 mkdir -p "$OUT/Contents/Resources/Images"
-for f in "/System/Library/Desktop Pictures/Sonoma.heic" "/System/Library/Desktop Pictures/.wallpapers/Sonoma Horizon/Sonoma Horizon.heic" \
-         "/System/Library/Desktop Pictures/Radial Sky Blue.heic"; do
-  [[ -f "$f" ]] && cp "$f" "$OUT/Contents/Resources/Images/"
-done
 if [[ -d "$HOME/Pictures/Jarvis" ]]; then
   find "$HOME/Pictures/Jarvis" -maxdepth 1 \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.heic" -o -iname "*.png" \) \
     -exec cp {} "$OUT/Contents/Resources/Images/" \;
