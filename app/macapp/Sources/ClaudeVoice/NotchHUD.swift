@@ -88,6 +88,7 @@ final class NotchModel: ObservableObject {
     @Published var openCard: String?
     @Published var copied = false
     @Published var cueLinger = false        // keeps the rest island up for a cue
+    @Published var shelfHover = false       // a drag is over the notch (Drop shelf): widen a little
     @Published var cue: LightCue?           // light language: edge glow (see LightCue.swift)
     @Published var busyDrafts = Set<String>()
     @Published var sharing = false          // screen share detected → never drawn
@@ -240,7 +241,7 @@ final class NotchModel: ObservableObject {
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil
             || (imminentCard != nil && !meeting.active) || liveStrip != nil
-            || (noNotch && !meeting.active) || cueLinger
+            || (noNotch && !meeting.active) || cueLinger || shelfHover
     }
 }
 
@@ -947,6 +948,15 @@ final class JarvisHUD {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: w)
     }
 
+    /// Drop shelf: a drag is over (or left) the notch. Widens the island and lights `.ack`.
+    func shelfHover(_ on: Bool) {
+        DispatchQueue.main.async {
+            guard on == false || !self.model.sharing else { return }
+            withAnimation(Motion.state) { self.model.shelfHover = on }
+            if on { self.ensureOnScreen(); self.model.fire(.ack) } else if !self.model.visible { self.scheduleRetire() }
+        }
+    }
+
     private func peek() {
         PeekHost.shared.present(kind: "card", show: { [weak self] in
             self?.ensureOnScreen(); self?.model.peeking = true; self?.chime("Pop")
@@ -1330,7 +1340,9 @@ struct Island: View {
 
     private var slimMeeting: Bool { model.slimMeeting }
 
-    private var width: CGFloat {
+    private var width: CGFloat { baseWidth + (model.shelfHover ? 16 : 0) }   // ~8 pt each side while a drag hovers
+
+    private var baseWidth: CGFloat {
         if slimMeeting { return model.notchWidth > 0 ? model.notchWidth + 40 : 2 * NotchModel.ear }
         if model.restLine { return RestLine.width(model) }
         // Closed at rest: never more than the notch plus one ear a side (see NotchModel.ear).
@@ -1414,6 +1426,7 @@ struct Island: View {
         .animation(Motion.state, value: restLabel)
         .animation(model.liveStrip == nil ? Motion.close : (model.musicPeek || model.agents.finished != nil ? Motion.open : Motion.state), value: model.liveStrip)
         .animation(Motion.state, value: slimMeeting)
+        .animation(Motion.state, value: model.shelfHover)
         .animation(model.visible ? Motion.open : Motion.close, value: model.visible)
         .environment(\.colorScheme, .dark)
         .offset(x: model.restShift)   // left ear only: keep the gap on the hardware notch
