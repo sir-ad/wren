@@ -69,6 +69,13 @@ enum RouterLog {
         guard let data = line.data(using: .utf8) else { return }
         let dir = (path as NSString).deletingLastPathComponent
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        // Rotate at 1 MB: keep one previous file (router.jsonl.1), so the log never grows without limit.
+        let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
+        if size > 1_000_000 {
+            let old = path + ".1"
+            try? FileManager.default.removeItem(atPath: old)
+            try? FileManager.default.moveItem(atPath: path, toPath: old)
+        }
         if !FileManager.default.fileExists(atPath: path) {
             FileManager.default.createFile(atPath: path, contents: nil)
         }
