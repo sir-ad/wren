@@ -22,6 +22,7 @@ struct AgentSession: Equatable, Identifiable {
     var message: String?
     var tool: String?              // asking only
     var preview: String?           // asking only: up to 120 chars of what it wants to do
+    var agent: String? = nil       // "claude-code" (or absent) | "codex"; anything else is shown as a label
     var needsYou: Bool { state == .needsYou || state == .asking }
 }
 
@@ -104,7 +105,8 @@ final class AgentWatch {
             let msg = o["message"] as? String
             return AgentSession(id: id, project: (o["project"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "agent",
                                 state: st, term: o["term"] as? String ?? "", ts: ts, message: msg?.isEmpty == true ? nil : msg,
-                                tool: o["tool"] as? String, preview: o["preview"] as? String)
+                                tool: o["tool"] as? String, preview: o["preview"] as? String,
+                                agent: o["agent"] as? String)
         }
         .sorted { ($0.needsYou ? 0 : 1, -$0.ts.timeIntervalSince1970) < ($1.needsYou ? 0 : 1, -$1.ts.timeIntervalSince1970) }
     }
@@ -211,6 +213,11 @@ struct AgentRows: View {
                             Circle().fill(dot(s.state)).frame(width: 7, height: 7)
                             Text(model.sharing ? "Agent \(i + 1)" : s.project)
                                 .font(.system(size: 12.5, weight: .medium)).foregroundColor(.white.opacity(0.9)).lineLimit(1)
+                            if !model.sharing, let a = s.agent, a != "claude-code" {
+                                Text(a).font(.system(size: 9.5, weight: .semibold)).foregroundColor(.white.opacity(0.5))
+                                    .padding(.horizontal, 4).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                            }
                             if !model.sharing, let m = s.state == .asking ? "asking: \(s.tool ?? "")" : s.message {
                                 Text(m).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.45)).lineLimit(1)
                             }
