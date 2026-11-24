@@ -531,8 +531,9 @@ The closed notch has two ears; each holds at most one live slot. The highest-pri
 | 3 | Needs you (approval, refusal) | amber orb | count | the queue |
 | 4 | Timer / reminder | ⏱ | countdown | stop / +5 |
 | 5 | Next meeting ≤ 10 min | title, shortened | "in 6 min" | Join · prep card |
-| 6 | Now playing | album tint | eq bars (only while visible) | controls |
-| 7 | Held for later (focus) | — | "3 held" | the held items, at your break |
+| 6 | Coding agents (Agent Watch) | amber ◐ held while one needs you; green ✓ for 6 s on finish | count | one row per session; click jumps to its terminal |
+| 7 | Now playing | album tint | eq bars (only while visible) | controls |
+| 8 | Held for later (focus) | — | "3 held" | the held items, at your break |
 
 - **Width cap:** ≤ ~56 pt per side beyond the physical notch, only while live. On a narrow screen only the left ear shows. Settings can turn each slot off.
 - **Update on change only:** at most one change per slot per minute; countdowns re-render once a minute.
