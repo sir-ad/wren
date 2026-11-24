@@ -1266,13 +1266,42 @@ final class CardFeed {
 
 enum Motion {
     static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    static var open: Animation { reduce ? .easeOut(duration: 0.18) : .spring(response: 0.44, dampingFraction: 0.86) }
-    static var close: Animation { reduce ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.95) }
+    // v6 tokens (plans/v6-island.md §3). Every spring falls back to a 0.15 s ease-out under Reduce Motion.
+    static var open: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.80) }
+    static var close: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 1.0) }
     static var state: Animation { reduce ? .easeOut(duration: 0.12) : .spring(response: 0.3, dampingFraction: 0.9) }
-    /// Content follows the shape: it fades and slides in ~80 ms after the island starts growing.
-    static var contentIn: Animation { reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.22).delay(0.08) }
+    /// Drag, swipe, hover nudge.
+    static var interactive: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.80) }
+    /// Content in and out. (`.smooth` needs macOS 14; the target is 13, so this is the same curve family.)
+    static var content: Animation { reduce ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.35) }
+    /// Content follows the shape: it fades and blurs in 0.06 s after the island starts growing.
+    static var contentIn: Animation { reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.22).delay(0.06) }
     /// Content leaves faster than it arrives, so close feels quicker than open.
     static var contentOut: Animation { reduce ? .easeOut(duration: 0.1) : .easeIn(duration: 0.1) }
+    /// Lists: 0.04 s per row, at most four rows staggered.
+    static func stagger(_ row: Int) -> Double { reduce ? 0 : Double(min(max(row, 0), 4)) * 0.04 }
+    /// The pointer leaving the island doesn't close it until this has passed (don't close on a twitch).
+    static let hoverExit: TimeInterval = 0.10
+    /// The drop shelf closes this long after a drag leaves it.
+    static let dropClose: TimeInterval = 0.50
+}
+
+/// The block that enters or leaves the island: scale 0.92 from the top, blur 6 → 0, with opacity.
+/// Pair it with `Motion.contentIn` so the block lands 0.06 s after the shape starts moving.
+private struct ContentInEffect: ViewModifier {
+    var shown: Bool
+    func body(content: Content) -> some View {
+        let plain = shown || Motion.reduce
+        content
+            .scaleEffect(plain ? 1 : 0.92, anchor: .top)
+            .blur(radius: plain ? 0 : 6)
+    }
+}
+
+extension AnyTransition {
+    static var contentIn: AnyTransition {
+        .modifier(active: ContentInEffect(shown: false), identity: ContentInEffect(shown: true)).combined(with: .opacity)
+    }
 }
 
 // MARK: - Views
@@ -1370,8 +1399,8 @@ struct Island: View {
     // Closed, the shape copies the hardware notch (small concave ears at the top,
     // tight bottom corners); open, both radii grow so it reads as a sheet.
     // Values match the open-source notch apps' measured hardware fit (closed 6/14, open 19/24).
-    private var bottomRadius: CGFloat { model.isOpen ? 24 : (slimMeeting ? 4 : 14) }
-    private var topRadius: CGFloat { model.isOpen ? 19 : 6 }
+    private var bottomRadius: CGFloat { model.isOpen ? IslandMetrics.expandedBottom : (slimMeeting ? 4 : IslandMetrics.restBottom) }
+    private var topRadius: CGFloat { model.isOpen ? IslandMetrics.expandedTop : IslandMetrics.restTop }
 
     private var pendingDrafts: Int { model.cards.filter { $0.draft != nil }.count }
 
