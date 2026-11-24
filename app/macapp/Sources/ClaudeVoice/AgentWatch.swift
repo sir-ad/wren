@@ -6,19 +6,23 @@
 //  • a green flash and "✓ project done" for 6 s when one finishes,
 //  • one row per session on hover (click jumps to its terminal).
 // During a screen share the notch is hidden; labels also fall back to counts only, never project names.
-// The session model is a plain state string, so T5 can add an "ask" state without reshaping anything.
+// T5 adds the `asking` state (a permission prompt waiting on you; AgentAsk.swift shows the Allow/Deny panel).
+// It counts as "needs you" here, so the amber hold and the strip behave the same.
 
 import AppKit
 import SwiftUI
 
 struct AgentSession: Equatable, Identifiable {
-    enum State: String { case working, needsYou, done }
+    enum State: String { case working, needsYou, done, asking }
     var id: String
     var project: String
     var state: State
     var term: String
     var ts: Date
     var message: String?
+    var tool: String?              // asking only
+    var preview: String?           // asking only: up to 120 chars of what it wants to do
+    var needsYou: Bool { state == .needsYou || state == .asking }
 }
 
 /// What the closed notch says about the agents right now.
@@ -32,7 +36,7 @@ struct AgentSnapshot: Equatable {
     var sessions: [AgentSession] = []
     var finished: String?          // project that just finished: shown for 6 s
 
-    var needs: [AgentSession] { sessions.filter { $0.state == .needsYou } }
+    var needs: [AgentSession] { sessions.filter { $0.needsYou } }
 
     /// nil when nothing is worth the notch (all working quietly, or none).
     func strip(private hide: Bool) -> AgentStrip? {
@@ -99,9 +103,10 @@ final class AgentWatch {
             let ts = (o["ts"] as? Double).map { Date(timeIntervalSince1970: $0 > 1e11 ? $0 / 1000 : $0) } ?? Date()
             let msg = o["message"] as? String
             return AgentSession(id: id, project: (o["project"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "agent",
-                                state: st, term: o["term"] as? String ?? "", ts: ts, message: msg?.isEmpty == true ? nil : msg)
+                                state: st, term: o["term"] as? String ?? "", ts: ts, message: msg?.isEmpty == true ? nil : msg,
+                                tool: o["tool"] as? String, preview: o["preview"] as? String)
         }
-        .sorted { ($0.state == .needsYou ? 0 : 1, -$0.ts.timeIntervalSince1970) < ($1.state == .needsYou ? 0 : 1, -$1.ts.timeIntervalSince1970) }
+        .sorted { ($0.needsYou ? 0 : 1, -$0.ts.timeIntervalSince1970) < ($1.needsYou ? 0 : 1, -$1.ts.timeIntervalSince1970) }
     }
 
     private func load(initial: Bool) {
@@ -189,7 +194,7 @@ struct AgentRows: View {
     @ObservedObject var model: NotchModel
 
     private func dot(_ s: AgentSession.State) -> Color {
-        switch s { case .needsYou: return amber; case .done: return mint; case .working: return .white.opacity(0.35) }
+        switch s { case .needsYou, .asking: return amber; case .done: return mint; case .working: return .white.opacity(0.35) }
     }
     private func age(_ d: Date) -> String {
         let s = max(0, Int(Date().timeIntervalSince(d)))
@@ -206,7 +211,7 @@ struct AgentRows: View {
                             Circle().fill(dot(s.state)).frame(width: 7, height: 7)
                             Text(model.sharing ? "Agent \(i + 1)" : s.project)
                                 .font(.system(size: 12.5, weight: .medium)).foregroundColor(.white.opacity(0.9)).lineLimit(1)
-                            if !model.sharing, let m = s.message {
+                            if !model.sharing, let m = s.state == .asking ? "asking: \(s.tool ?? "")" : s.message {
                                 Text(m).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.45)).lineLimit(1)
                             }
                             Spacer(minLength: 4)
