@@ -204,7 +204,7 @@ enum GalleryFixtures {
     static let sampleArt: NSImage = {
         let img = NSImage(size: NSSize(width: 96, height: 96))
         img.lockFocus()
-        NSGradient(colors: [NSColor(red: 0.96, green: 0.42, blue: 0.20, alpha: 1), NSColor(red: 0.55, green: 0.12, blue: 0.45, alpha: 1)])?
+        NSGradient(colors: [NSColor(srgbRed: 0.96, green: 0.42, blue: 0.20, alpha: 1), NSColor(srgbRed: 0.55, green: 0.12, blue: 0.45, alpha: 1)])?
             .draw(in: NSRect(x: 0, y: 0, width: 96, height: 96), angle: 315)
         NSColor(white: 1, alpha: 0.85).setFill()
         NSBezierPath(ovalIn: NSRect(x: 30, y: 30, width: 36, height: 36)).fill()

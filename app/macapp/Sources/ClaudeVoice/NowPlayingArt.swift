@@ -91,12 +91,12 @@ enum NowPlayingArtwork {
         let p = px.bindMemory(to: UInt8.self, capacity: n * n * 4)
         var r = 0.0, g = 0.0, b = 0.0, w = 0.0
         for i in 0..<(n * n) {
-            let c = NSColor(red: Double(p[i * 4]) / 255, green: Double(p[i * 4 + 1]) / 255, blue: Double(p[i * 4 + 2]) / 255, alpha: 1)
+            let c = NSColor(srgbRed: Double(p[i * 4]) / 255, green: Double(p[i * 4 + 1]) / 255, blue: Double(p[i * 4 + 2]) / 255, alpha: 1)
             let weight = 0.05 + Double(c.saturationComponent) * Double(c.brightnessComponent)   // grey and near-black pixels barely count
             r += Double(c.redComponent) * weight; g += Double(c.greenComponent) * weight; b += Double(c.blueComponent) * weight; w += weight
         }
         guard w > 0 else { return IslandColor.thinking }
-        let avg = NSColor(red: r / w, green: g / w, blue: b / w, alpha: 1)
+        let avg = NSColor(srgbRed: r / w, green: g / w, blue: b / w, alpha: 1)
         var h: CGFloat = 0, s: CGFloat = 0, v: CGFloat = 0
         avg.usingColorSpace(.deviceRGB)?.getHue(&h, saturation: &s, brightness: &v, alpha: nil)
         return Color(hue: Double(h), saturation: Double(max(s, 0.35)), brightness: Double(max(v, 0.7)))
