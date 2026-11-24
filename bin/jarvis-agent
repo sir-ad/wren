@@ -4,14 +4,16 @@
   jarvis-agent hook            # reads one Claude Code hook JSON on stdin; silent, always exits 0
   jarvis-agent list [--json]   # show tracked sessions
   jarvis-agent clear           # forget every session
-  jarvis-agent install-snippet # print hooks JSON to MERGE into ~/.claude/settings.json (never writes it)
+  jarvis-agent install-snippet [--ask]  # print hooks JSON to MERGE into ~/.claude/settings.json (never writes it)
+  jarvis-agent ask             # PermissionRequest hook: lets you answer a permission prompt from the notch
 
-States: working (UserPromptSubmit, PreToolUse, PostToolUse), needsYou (Notification), done (Stop).
+States: working (UserPromptSubmit, PreToolUse, PostToolUse), needsYou (Notification), done (Stop),
+asking (while `ask` waits for you; carries tool + 120-char preview).
 SessionEnd removes the session. Entries older than 3 h are dropped.
 `hook` must be fast and must never break a session: it prints nothing on stdout,
 gives up silently on bad input or lock contention, and is cut off after 90 ms.
 """
-import fcntl, json, os, signal, sys, time
+import fcntl, json, os, plistlib, select, signal, sys, time
 
 os.umask(0o077)
 DIR = os.path.expanduser("~/.jarvis/state")
@@ -32,6 +34,184 @@ SNIPPET = {
         for event in ("Notification", "PostToolUse", "Stop", "UserPromptSubmit", "SessionEnd")
     }
 }
+
+
+# ---- `ask`: answer a Claude Code permission prompt from the notch ---------------------------------------
+# Claude Code docs: https://code.claude.com/docs/en/hooks.md  (PermissionRequest event)
+#   stdin : {"session_id", "cwd", "hook_event_name": "PermissionRequest", "tool_name": "Bash",
+#            "tool_input": {"command": ...}, "permission_suggestions": [...]}
+#   allow : {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+#   deny  : {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+#            "decision": {"behavior": "deny", "message": "<why Claude sees>", "interrupt": false}}}
+#           (the deny shape is inferred from the field table; the docs give no example)
+#   no output + exit 0 = no decision: Claude Code's normal permission dialog. We use that for pass, timeout, errors.
+#   "timeout" in settings.json is in seconds. Matcher "*"/""/omitted matches every tool.
+# The docs don't say whether the normal dialog is drawn while this hook still runs, so we assume it is NOT
+# (the dialog can wait for us): the app answers `pass` at once when you're already in that terminal.
+# We never use permission_suggestions / updatedPermissions: no "always allow" from here.
+ASK_DIR = os.path.join(DIR, "agent-asks")
+ANSWER_DIR = os.path.join(DIR, "agent-answers")
+READY = os.path.join(DIR, "ask-ready")   # "<pid>" written by the app while it is able to show asks
+PREFS = os.path.expanduser("~/Library/Preferences/dev.bernardo.claudevoice.plist")
+ASK_MAX_WAIT = 45
+ASK_DEFAULT_WAIT = 20
+DENY_MESSAGE = "Denied from the Jarvis notch"
+SNIPPET_ASK = {"timeout": ASK_MAX_WAIT + 5}
+
+
+def ask_wait():
+    """Seconds to wait for you: setting agentWatch.askWait (default 20, max 45)."""
+    try:
+        with open(PREFS, "rb") as f:
+            v = plistlib.load(f).get("agentWatch.askWait")
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return max(3.0, min(float(ASK_MAX_WAIT), float(v)))
+    except Exception:
+        pass
+    return float(ASK_DEFAULT_WAIT)
+
+
+def ask_enabled():
+    try:
+        with open(PREFS, "rb") as f:
+            return plistlib.load(f).get("agentWatch.ask") is not False
+    except Exception:
+        return True
+
+
+def app_ready():
+    try:
+        with open(READY) as f:
+            pid = int(f.read().split()[0])
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def preview_of(tool, tin):
+    if not isinstance(tin, dict):
+        return ""
+    for k in ("command", "file_path", "path", "url", "pattern", "query", "description", "prompt"):
+        v = tin.get(k)
+        if isinstance(v, str) and v.strip():
+            text = v
+            break
+    else:
+        text = json.dumps(tin, ensure_ascii=False)
+    return " ".join(text.split())[:120]
+
+
+def set_session_state(sid, project, term, state, **extra):
+    """Best effort: keep agents.json in step so Agent Watch can show the ask. Never raises."""
+    try:
+        now = int(time.time())
+        with Lock(patient=True):
+            entries = [e for e in load(now) if e.get("session_id") != sid]
+            entry = {"session_id": sid, "project": project, "state": state, "term": term, "ts": now}
+            entry.update(extra)
+            entries.append(entry)
+            save(entries)
+    except BaseException:
+        pass
+
+
+def wait_for_answer(path, deadline):
+    """Block until `path` shows up or the deadline passes. kqueue on the answers directory: no sleep loop."""
+    def read():
+        try:
+            st = os.stat(path)
+            if st.st_uid != os.getuid():
+                return None
+            with open(path) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else None
+        except (OSError, ValueError):
+            return None
+
+    os.makedirs(ANSWER_DIR, mode=0o700, exist_ok=True)
+    fd = os.open(ANSWER_DIR, os.O_RDONLY)
+    kq = select.kqueue()
+    try:
+        ev = select.kevent(fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                           fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_ATTRIB | select.KQ_NOTE_RENAME)
+        kq.control([ev], 0, 0)          # register first, then look: an answer written in between isn't missed
+        while True:
+            d = read()
+            if d is not None:
+                return d
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            kq.control(None, 1, min(left, 5.0))
+    finally:
+        kq.close()
+        os.close(fd)
+
+
+def cmd_ask():
+    out, ask_path, ans_path, sid, project, term = None, None, None, None, "unknown", ""
+
+    def _term(*_):
+        raise SystemExit(0)
+
+    try:
+        signal.signal(signal.SIGTERM, _term)
+        signal.signal(signal.SIGINT, _term)
+        if sys.stdin.isatty():
+            return
+        payload = read_hook_input()
+        if not payload or payload.get("hook_event_name") != "PermissionRequest":
+            return
+        sid = payload.get("session_id")
+        tool = payload.get("tool_name")
+        if not isinstance(sid, str) or not sid or not isinstance(tool, str) or not tool:
+            return
+        if not ask_enabled() or not app_ready():
+            return                       # nobody to ask: normal prompt right away
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        project = os.path.basename(cwd.rstrip("/")) or "unknown"
+        term = os.environ.get("TERM_PROGRAM") or os.environ.get("__CFBundleIdentifier") or ""
+        wait = ask_wait()
+        preview = preview_of(tool, payload.get("tool_input"))
+        aid = "%s-%d" % ("".join(c for c in sid if c.isalnum())[:12], time.time_ns() // 1000)
+        ask_path = os.path.join(ASK_DIR, aid + ".json")
+        ans_path = os.path.join(ANSWER_DIR, aid + ".json")
+        os.makedirs(ASK_DIR, mode=0o700, exist_ok=True)
+        os.makedirs(ANSWER_DIR, mode=0o700, exist_ok=True)
+        deadline = time.monotonic() + wait
+        set_session_state(sid, project, term, "asking", tool=tool, preview=preview)
+        tmp = os.path.join(ASK_DIR, ".%s.tmp" % aid)
+        with open(tmp, "w") as f:
+            json.dump({"id": aid, "session_id": sid, "project": project, "tool": tool, "preview": preview,
+                       "term": term, "ts": time.time(), "wait": wait}, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, ask_path)
+        ans = wait_for_answer(ans_path, deadline)
+        decision = ans.get("decision") if ans else None
+        if decision == "allow":
+            out = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
+        elif decision == "deny":
+            out = {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+                                          "decision": {"behavior": "deny", "message": DENY_MESSAGE, "interrupt": False}}}
+    except BaseException:
+        out = None                       # any error: normal prompt
+    finally:
+        for p in (ask_path, ans_path):
+            try:
+                if p:
+                    os.unlink(p)
+            except OSError:
+                pass
+        if sid and (ask_path or ans_path):
+            # answered: the tool runs/doesn't, PostToolUse/Stop will follow. Not answered: the normal prompt is up.
+            if out is None:
+                set_session_state(sid, project, term, "needsYou", message="Waiting for your permission")
+            else:
+                set_session_state(sid, project, term, "working")
+    if out is not None:
+        sys.stdout.write(json.dumps(out))
+        sys.stdout.flush()
 
 
 def _bail(*_):
@@ -147,6 +327,8 @@ def cmd_list(as_json):
         line = f"{e.get('project', '?')} · {e.get('state', '?')}"
         if e.get("message"):
             line += f"  — {e['message']}"
+        elif e.get("tool"):
+            line += f"  — {e['tool']}: {e.get('preview', '')}"
         print(line)
 
 
@@ -169,6 +351,18 @@ def main(argv):
         return 0
     if cmd == "clear":
         cmd_clear()
+        return 0
+    if cmd == "ask":
+        cmd_ask()
+        return 0
+    if cmd == "install-snippet" and "--ask" in rest:
+        exe = os.path.expanduser("~/.local/bin/jarvis-agent")
+        if not os.path.exists(exe):
+            exe = os.path.abspath(__file__)
+        print("# Merge into ~/.claude/settings.json under \"hooks\", next to your existing entries. Don't replace them.")
+        print("# Lets you answer a permission prompt from the notch. Anything unanswered falls back to Claude Code's own prompt.")
+        print(json.dumps({"hooks": {"PermissionRequest": [{"hooks": [
+            {"type": "command", "command": exe + " ask", **SNIPPET_ASK}]}]}}, indent=2))
         return 0
     if cmd == "install-snippet":
         print("# Merge these hooks into ~/.claude/settings.json. Don't replace your existing hooks")
