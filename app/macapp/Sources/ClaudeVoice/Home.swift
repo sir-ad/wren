@@ -36,12 +36,12 @@ struct HomeZones: View {
                 if let slot = nextSlot {
                     zone("Next") { nextRow(slot) }
                         .frame(width: 210, alignment: .leading)
-                        .transition(.contentIn)
+                        .transition(.islandIn)
                 }
             }
             if !model.reply.isEmpty {
                 zone("Last") { lastRow }
-                    .transition(.contentIn)
+                    .transition(.islandIn)
             }
         }
         .animation(Motion.content, value: nowKey)

@@ -34,12 +34,98 @@ enum IslandMetrics {
     static let expandedMaxSize = CGSize(width: 600, height: 320)
 
     /// Concentric content: 14 pt inside every block, never drawn to the edge.
-    static let contentPadding: CGFloat = 14
+    static let pad: CGFloat = 14
+    static let contentPadding: CGFloat = pad
+    /// One list row (agent card, shelf item, setting): 44 pt, the minimum comfortable tap target.
+    static let rowHeight: CGFloat = 44
+    /// Gap between rows and between sibling chips.
+    static let gap: CGFloat = 6
 
-    /// Chips and cards sit on white at 8%.
-    static let chipFill = Color.white.opacity(0.08)
+    /// Concentric corners: an inner block's radius is the outer radius minus the padding between them.
+    /// `radius(outer: 24, pad: 14)` = 10. Never below 4, so a tight inner block still reads as rounded.
+    static func radius(outer: CGFloat, pad: CGFloat = IslandMetrics.pad) -> CGFloat { max(outer - pad, 4) }
+    /// The radius every row and card uses inside the expanded island.
+    static var rowRadius: CGFloat { radius(outer: expandedBottom) }
+
+    /// Chip and card fills: white at 6 / 10 / 16% (rest, raised or hovered, pressed or selected).
+    static let fill1 = Color.white.opacity(0.06)
+    static let fill2 = Color.white.opacity(0.10)
+    static let fill3 = Color.white.opacity(0.16)
+    /// Older name for the middle fill; new code uses `fill1/2/3`.
+    static let chipFill = fill2
 
     /// The 1 pt inner key-line: the state colour at 35%. `nil` (idle, no tint) draws no line.
     static let keylineWidth: CGFloat = 1
-    static func keyline(_ state: Color?) -> Color? { state?.opacity(0.35) }
+    static let keylineOpacity: Double = 0.35
+    static func keyline(_ state: Color?) -> Color? { state?.opacity(keylineOpacity) }
+
+    // Icons and marks
+    /// Wing and bubble glyph size, and the album-art thumbnail in the left wing.
+    static let glyph: CGFloat = 12
+    static let art: CGFloat = 20
+    static let artRadius: CGFloat = 4
+    /// The count badge on a bubble.
+    static let badge: CGFloat = 12
+    /// Page dots in the header.
+    static let dot: CGFloat = 5
+}
+
+/// The state colours, by meaning. Hue is only ever state: nothing else gets a colour.
+/// (Values come from the generated `HUDColor`, which comes from DESIGN.md.)
+enum IslandColor {
+    /// An agent or a person needs you.
+    static let asking = HUDColor.amber
+    /// Done, good, a meeting about to start.
+    static let done = HUDColor.mint
+    /// Listening, recording, or an error.
+    static let listening = HUDColor.coral
+    /// Jarvis itself, thinking, an agent working.
+    static let thinking = HUDColor.ion
+    /// Memory and people waiting on you.
+    static let memory = HUDColor.violet
+
+    /// Tool marks for the agents: Claude coral, Codex white, Cursor ion, OpenCode mint.
+    static let claude = HUDColor.coral
+    static let codex = Color.white
+    static let cursor = HUDColor.ion
+    static let opencode = HUDColor.mint
+}
+
+/// Ink on black.
+enum IslandInk {
+    static let title = Color.white.opacity(HUDInk.Level.primary)
+    static let body = Color.white.opacity(HUDInk.Level.primary)
+    /// `Typo.meta` is drawn at 55%.
+    static let meta = Color.white.opacity(0.55)
+    /// `Typo.micro` is drawn at 45% (on pure black this is still above the 3:1 floor for caps labels).
+    static let micro = Color.white.opacity(0.45)
+}
+
+/// The island's type: SF Pro Rounded, four steps. Numbers add `.monospacedDigit()` +
+/// `.contentTransition(.numericText())` (use `Text.islandNumber()`).
+enum Typo {
+    /// 15 semibold: a block's headline.
+    static let title = Font.system(size: 15, weight: .semibold, design: .rounded)
+    /// 13 medium: a line of content.
+    static let body = Font.system(size: 13, weight: .medium, design: .rounded)
+    /// 11 medium at 55%: secondary lines (pair with `IslandInk.meta`).
+    static let meta = Font.system(size: 11, weight: .medium, design: .rounded)
+    /// 10 semibold caps, tracking 0.4, at 45% (pair with `IslandInk.micro`).
+    static let micro = Font.system(size: 10, weight: .semibold, design: .rounded)
+    static let microTracking: CGFloat = 0.4
+}
+
+extension View {
+    /// 13 medium, primary ink.
+    func typoBody() -> some View { font(Typo.body).foregroundStyle(IslandInk.body) }
+    /// 15 semibold, primary ink.
+    func typoTitle() -> some View { font(Typo.title).foregroundStyle(IslandInk.title) }
+    /// 11 medium at 55%.
+    func typoMeta() -> some View { font(Typo.meta).foregroundStyle(IslandInk.meta) }
+    /// 10 semibold caps at 45%, tracked.
+    func typoMicro() -> some View {
+        font(Typo.micro).foregroundStyle(IslandInk.micro).tracking(Typo.microTracking).textCase(.uppercase)
+    }
+    /// A changing number: tabular digits that roll instead of cut.
+    func islandNumber() -> some View { monospacedDigit().contentTransition(.numericText()) }
 }

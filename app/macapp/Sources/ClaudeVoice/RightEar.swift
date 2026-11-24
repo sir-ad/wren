@@ -73,7 +73,7 @@ struct RightEarView: View {
             Group {
                 if let item {
                     // v6: a new kind of ear text arrives as a contentIn block (0.06 s after the shape).
-                    content(item).id(Self.key(item)).transition(.contentIn)
+                    content(item).id(Self.key(item)).transition(.islandIn)
                 } else {
                     Color.clear.frame(width: 1, height: 1)   // nothing to say: an empty ear, no clock
                 }

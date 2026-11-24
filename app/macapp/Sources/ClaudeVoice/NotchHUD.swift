@@ -265,6 +265,7 @@ final class JarvisHUD {
     private var hoverSince: Date?
     private var hoverOutSince: Date?       // v6 D5: when the pointer left the open sheet (0.10 s exit delay)
     private var collapseWork: DispatchWorkItem?
+    private var shelfCloseWork: DispatchWorkItem?
     private let cards = CardFeed()
     let floating = FloatingCards()
 
@@ -969,10 +970,19 @@ final class JarvisHUD {
 
     /// Drop shelf: a drag is over (or left) the notch. Widens the island and lights `.ack`.
     func shelfHover(_ on: Bool) {
-        DispatchQueue.main.async {
+        // Leaving waits `Motion.dropClose`, so a drag that skims the edge doesn't flicker the shelf.
+        let apply = { [weak self] in
+            guard let self else { return }
             guard on == false || !self.model.sharing else { return }
             withAnimation(Motion.state) { self.model.shelfHover = on }
             if on { self.ensureOnScreen(); self.model.fire(.ack) } else if !self.model.visible { self.scheduleRetire() }
+        }
+        DispatchQueue.main.async { [weak self] in
+            self?.shelfCloseWork?.cancel()
+            if on { apply(); return }
+            let w = DispatchWorkItem(block: apply)
+            self?.shelfCloseWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + Motion.dropClose, execute: w)
         }
     }
 
@@ -1284,29 +1294,40 @@ final class CardFeed {
 
 enum Motion {
     static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    // v6 tokens (plans/v6-island.md §3). Every spring falls back to a 0.15 s ease-out under Reduce Motion.
+    // v6/v7 tokens (plans/v6-island.md §3). Every spring falls back to a 0.15 s ease-out under Reduce Motion.
     static var open: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.80) }
     static var close: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 1.0) }
+    /// Small state changes (a chip appears, a count changes, a lane switches).
     static var state: Animation { reduce ? .easeOut(duration: 0.12) : .spring(response: 0.3, dampingFraction: 0.9) }
-    /// Drag, swipe, hover nudge.
+    /// Drag, swipe, hover nudge, bubbles emerging.
     static var interactive: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.38, dampingFraction: 0.80) }
-    /// Content in and out. (`.smooth` needs macOS 14; the target is 13, so this is the same curve family.)
-    static var content: Animation { reduce ? .easeOut(duration: 0.15) : .easeInOut(duration: 0.35) }
+    /// Content in and out. `.smooth` needs macOS 14; on 13 the same family as an ease-in-out.
+    static var content: Animation {
+        if reduce { return .easeOut(duration: 0.15) }
+        if #available(macOS 14, *) { return .smooth(duration: 0.35) }
+        return .easeInOut(duration: 0.35)
+    }
     /// Content follows the shape: it fades and blurs in 0.06 s after the island starts growing.
     static var contentIn: Animation { reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.22).delay(0.06) }
     /// Content leaves faster than it arrives, so close feels quicker than open.
     static var contentOut: Animation { reduce ? .easeOut(duration: 0.1) : .easeIn(duration: 0.1) }
-    /// Lists: 0.04 s per row, at most four rows staggered.
+    /// Lists: 0.04 s per row, at most four rows staggered. Use `.animation(Motion.contentIn.delay(Motion.stagger(i)), …)`
+    /// or `.transition(.islandIn)` with `.animation(Motion.rowIn(i), value: …)`.
     static func stagger(_ row: Int) -> Double { reduce ? 0 : Double(min(max(row, 0), 4)) * 0.04 }
+    /// A row's entrance: the content-in curve, pushed back by its stagger.
+    static func rowIn(_ row: Int) -> Animation { reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.22).delay(0.06 + stagger(row)) }
     /// The pointer leaving the island doesn't close it until this has passed (don't close on a twitch).
     static let hoverExit: TimeInterval = 0.10
     /// The drop shelf closes this long after a drag leaves it.
     static let dropClose: TimeInterval = 0.50
+    /// Marquee: pause at each end, and points per second (only while hovered).
+    static let marqueePause: TimeInterval = 0.6
+    static let marqueeSpeed: CGFloat = 28
 }
 
 /// The block that enters or leaves the island: scale 0.92 from the top, blur 6 → 0, with opacity.
 /// Pair it with `Motion.contentIn` so the block lands 0.06 s after the shape starts moving.
-private struct ContentInEffect: ViewModifier {
+private struct IslandInEffect: ViewModifier {
     var shown: Bool
     func body(content: Content) -> some View {
         let plain = shown || Motion.reduce
@@ -1317,8 +1338,9 @@ private struct ContentInEffect: ViewModifier {
 }
 
 extension AnyTransition {
-    static var contentIn: AnyTransition {
-        .modifier(active: ContentInEffect(shown: false), identity: ContentInEffect(shown: true)).combined(with: .opacity)
+    /// Every block entering the island: scale 0.92 from the top + opacity + blur 6 → 0.
+    static var islandIn: AnyTransition {
+        .modifier(active: IslandInEffect(shown: false), identity: IslandInEffect(shown: true)).combined(with: .opacity)
     }
 }
 
