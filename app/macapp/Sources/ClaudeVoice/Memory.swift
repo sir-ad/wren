@@ -88,11 +88,30 @@ enum Memory {
         let tf = DateFormatter(); tf.dateFormat = "HH:mm"
         append("- \(tf.string(from: Date())) [\(how)] Q: \(question.prefix(200)) → A: \(a.prefix(240))\n",
                to: dayFile(Date()), header: "# Conversations\n\n")
+        queueCandidate(question: question, answer: a)
         let rec: [String: Any] = ["t": ISO8601DateFormatter().string(from: Date()), "lane": how,
                                   "q": String(question.prefix(1000)), "a": String(answer.prefix(4000))]
         if let d = try? JSONSerialization.data(withJSONObject: rec), let s = String(data: d, encoding: .utf8) {
             append(s + "\n", to: dayFile(Date(), ext: "jsonl"), header: "")
         }
+    }
+
+    // MARK: Auto memory: candidates only. jarvis-dream decides at night; nothing here changes MEMORY.md.
+
+    private static let cue = try? NSRegularExpression(
+        pattern: #"(?i)\b(i prefer|i like to|i don'?t like|i always|i usually|i'?m based|i work (at|in|on)|my (manager|team|role|timezone) is|call me|from now on|going forward)\b"#)
+    private static let sensitiveCue = try? NSRegularExpression(
+        pattern: #"(?i)password|passcode|salary|\bpin\b|\botp\b|card number|medical|disciplin|performance"#)
+
+    /// Exchanges that sound like a lasting fact go to candidates.jsonl with local time (jarvis-dream reads the date).
+    static func queueCandidate(question q: String, answer a: String) {
+        let text = q + " " + a
+        let r = NSRange(text.startIndex..., in: text)
+        guard cue?.firstMatch(in: text, range: r) != nil, sensitiveCue?.firstMatch(in: text, range: r) == nil else { return }
+        let tf = DateFormatter(); tf.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+        let rec: [String: Any] = ["t": tf.string(from: Date()), "q": String(q.prefix(400)), "a": String(a.prefix(400))]
+        guard let d = try? JSONSerialization.data(withJSONObject: rec), let s = String(data: d, encoding: .utf8) else { return }
+        append(s + "\n", to: dir + "/candidates.jsonl", header: "")
     }
 
     private static func append(_ line: String, to path: String, header: String) {
