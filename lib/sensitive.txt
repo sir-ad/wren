@@ -1,0 +1,65 @@
+# Words and phrases that must never become a remembered fact, an agent title or an activity line.
+# One entry per line, matched case-insensitively on word boundaries. Spaces match any whitespace.
+# A trailing * means "any ending" (terminat* matches terminate, terminated, termination).
+# Read by: bin/jarvis-dream, bin/jarvis-agent. Copied (generated) into the SENSITIVE block of
+# claude-voice/macapp/Sources/ClaudeVoice/Memory.swift by `python3 lib/sync-sensitive.py`;
+# `--check` fails when the copy is stale. main.swift keeps its own copy: keep it in sync by hand.
+
+# credentials and codes
+password
+passcode
+passphrase
+pin
+otp
+cvv
+card number
+api key
+secret
+token
+
+# pay and compensation
+salary
+salaries
+ctc
+payslip
+pay slip
+compensation
+bonus
+increment
+appraisal
+rating
+ratings
+stipend
+
+# government and bank identifiers
+aadhaar
+aadhar
+pan
+pan card
+ssn
+passport
+bank
+account number
+ifsc
+iban
+
+# health
+health
+medical
+diagnos*
+sick leave
+leave reason
+maternity
+disabilit*
+
+# performance, discipline, exits
+disciplin*
+performance review
+performance rating
+performance improvement
+pip
+terminat*
+resign*
+layoff
+layoffs
+fired
