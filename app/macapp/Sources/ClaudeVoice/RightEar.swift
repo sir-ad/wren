@@ -1,11 +1,11 @@
 // RightEar — the one thing worth saying on the right of the open rest header, or nothing.
 //
-// It replaces the clock (macOS already shows the time). `RightEar.pick` chooses by priority:
+// It replaces the clock (macOS already shows the time). The ranking lives in Moment.swift (plans/v6-island.md §6);
+// `RightEar.pick` is the first slot that has ear text:
 //   1. an agent needs you              → amber dot + project (click: jump to its terminal)
 //   2. a meeting starts within 10 min  → countdown "6m" + first attendee's initials (click: open the call link)
-//   3. someone has waited on your reply for over 24 h (radar "waiting" lane) → initials + "waiting 2d" (click: the thread)
-//   4. a promise due today: no promises file exists yet, so skipped
-//   5. held items while focusing: no focus-hold queue exists yet, so skipped
+//   3. someone is waiting on you (radar "waiting": high priority, or over 24 h) → initials + "waiting 2d" (click: the thread)
+//   4. agents working quietly          → "2 working" or the project (no click)
 //   otherwise → nil: an empty ear, no clock.
 // During a screen share it shows counts only: no names, no initials.
 // Updates: agent and radar changes redraw it through their observed objects. The one clock is a
@@ -17,7 +17,8 @@ import SwiftUI
 enum EarItem: Equatable {
     case agent(count: Int, project: String?, session: AgentSession?)
     case meeting(minutes: Int, initials: String?, link: String?)
-    case waiting(count: Int, initials: String?, days: Int, url: String?)
+    case waiting(count: Int, initials: String?, age: TimeInterval, url: String?)
+    case working(count: Int, project: String?)
 }
 
 enum RightEar {
@@ -28,32 +29,7 @@ enum RightEar {
 
     static func pick(_ model: NotchModel, now: Date = Date()) -> EarItem? {
         guard enabled else { return nil }
-        let share = model.sharing
-
-        // 1. An agent is waiting on you.
-        let needs = model.agents.needs
-        if let first = needs.first {
-            return .agent(count: needs.count, project: share ? nil : first.project, session: first)
-        }
-
-        // 2. A meeting starts within ten minutes (not while you're already in a call).
-        if !model.meeting.active,
-           let m = upcoming(now).filter({ $0.start > now && $0.start.timeIntervalSince(now) <= 600 })
-                                .min(by: { $0.start < $1.start }) {
-            let mins = max(1, Int(ceil(m.start.timeIntervalSince(now) / 60)))
-            return .meeting(minutes: mins, initials: share ? nil : m.attendees.first.flatMap(initials), link: m.link)
-        }
-
-        // 3. Someone has been waiting on your reply for more than a day.
-        let waiting = RadarStore.shared.lane("waiting")
-            .filter { now.timeIntervalSince($0.when) > 86_400 }
-            .sorted { $0.when < $1.when }
-        if let w = waiting.first {
-            let days = max(1, Int(now.timeIntervalSince(w.when) / 86_400))
-            return .waiting(count: waiting.count, initials: share ? nil : initials(w.who),
-                            days: days, url: w.url.isEmpty ? nil : w.url)
-        }
-        return nil
+        return Moment.earItem(Moment.now(model, at: now))
     }
 
     /// "Jordan Lee. Park" → "SK", "sam@example.com" → "P"; nil when there is no name.
@@ -127,11 +103,20 @@ struct RightEarView: View {
             .buttonStyle(.plain)
             .help("Starting soon: join the call")
 
-        case let .waiting(count, initials, days, url):
+        case let .working(count, project):
+            HStack(spacing: 6) {
+                Circle().fill(ion).frame(width: 6, height: 6)
+                Text(project ?? (count == 1 ? "1 working" : "\(count) working"))
+                    .font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.86))
+                    .lineLimit(1)
+            }
+            .help("Agents are working")
+
+        case let .waiting(count, initials, age, url):
             Button { if let url, let u = URL(string: url) { NSWorkspace.shared.open(u) } } label: {
                 HStack(spacing: 6) {
                     if let initials { chip(initials) }
-                    Text(count > 1 ? "waiting \(days)d · \(count)" : "waiting \(days)d")
+                    Text(Self.ageLabel(age, count: count))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundColor(amber.opacity(0.95))
                         .lineLimit(1)
@@ -140,6 +125,12 @@ struct RightEarView: View {
             .buttonStyle(.plain)
             .help("Waiting on your reply")
         }
+    }
+
+    /// "waiting 2d", "waiting 3h", "waiting 2d · 4" when several are waiting.
+    static func ageLabel(_ age: TimeInterval, count: Int) -> String {
+        let when = age >= 86_400 ? "\(Int(age / 86_400))d" : "\(max(1, Int(age / 3_600)))h"
+        return count > 1 ? "waiting \(when) · \(count)" : "waiting \(when)"
     }
 
     private func chip(_ s: String) -> some View {

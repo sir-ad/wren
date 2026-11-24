@@ -534,6 +534,7 @@ final class JarvisHUD {
     /// The model changed (debounced): follow the island with the catcher, retire the window if
     /// nothing is drawn and nothing is polling to notice.
     private func modelSettled() {
+        Moment.logIfChanged(model)   // v6 D1: logs the ranked slots when they change (Moment.swift)
         placeCatcher()
         guard let panel else { return }
         if !model.visible, panel.isVisible, pollTimer == nil { scheduleRetire() }
