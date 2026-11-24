@@ -136,6 +136,7 @@ final class NotchModel: ObservableObject {
     @Published var actionDone: Bool?            // set when the turn was a system action
     @Published var speakSilently = false   // typed question / in a call: answered on screen
     @Published var moment: NotchMoment?
+    @Published var tourOn = false        // FirstRun.swift: the first-run tour is up
     @Published var dayPhase: DayPhase = .day
     @Published var daySummary = ""      // "Thu 19 Nov · 3 meetings left", refreshed when shown
 
@@ -152,7 +153,7 @@ final class NotchModel: ObservableObject {
     var isOpen: Bool {
         switch phase {
         case .thinking, .speaking, .done, .attention: return true
-        case .rest: return hovering || peeking || pinned || moment != nil
+        case .rest: return hovering || peeking || pinned || moment != nil || tourOn
         default: return false
         }
     }
@@ -239,7 +240,7 @@ final class NotchModel: ObservableObject {
         if fullscreenBelow, phase == .rest, !pinned { return false }
         // In a call, nothing is drawn unless you reach for it: on macOS 15.4+ screen capture
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
-        return phase != .rest || hovering || peeking || pinned || moment != nil
+        return phase != .rest || hovering || peeking || pinned || moment != nil || tourOn
             || (imminentCard != nil && !meeting.active) || liveStrip != nil
             || (noNotch && !meeting.active) || cueLinger || shelfHover
     }
@@ -1080,6 +1081,9 @@ final class JarvisHUD {
     }
 
     /// Fold everything back to rest (demo and Esc).
+    /// FirstRun.swift: bring the island up for a tour step.
+    func refreshTour() { DispatchQueue.main.async { if self.model.tourOn { self.ensureOnScreen() } } }
+
     func collapse() { DispatchQueue.main.async { self.dismissNow() } }
 
     /// Gestures: a pinch asks the hint's question; a fist or swipe lets it go.
@@ -1571,6 +1575,7 @@ struct Island: View {
         case .attention: return (.attention, "Needs you", nil)
         case .listening where heard != nil: return (.listening, heard!, "Listening")
         default:
+            if model.tourOn { return (.idle, "Meet Jarvis", nil) }
             if let m = model.moment { return (model.dayPhase == .night ? .sleep : .idle, m.title, m.line) }
             if model.meeting.active {
                 let tf = DateFormatter(); tf.dateFormat = "HH:mm"
@@ -1604,6 +1609,8 @@ struct Island: View {
                     actions
                     AskField(model: model, placeholder: "Reply to Jarvis…", onAsk: onAsk)
                 }
+            case .rest where model.tourOn:
+                FirstRunView(tour: FirstRun.shared, keyName: model.pttName)
             case .rest where model.moment != nil:
                 if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
             case .rest, .listening, .transcribing:

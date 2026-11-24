@@ -672,6 +672,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
+        FirstRun.postFromCommandLine()   // `--first-run-do next|skip|replay`
         hud.model.listenForCues()
         if CommandLine.arguments.contains("--write-config-schema") {   // for jarvis-config, without starting Jarvis
             JarvisSettings.writeSchema(); print(JarvisSettings.schemaPath); exit(0)
@@ -1517,6 +1518,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         agentAsk.start(model: hud.model)
         systemCues.start(model: hud.model)
         DropShelf.shared.start(hud: hud)   // DropShelf.swift
+        FirstRun.shared.start(hud: hud, ask: { [weak self] q in self?.ask(q) })   // FirstRun.swift
         sense.show = { [weak self] h in AmbientBudget.spend(); self?.hud.showHint(h); self?.edgeGlow.pulse() }
         sense.allowed = { [weak self] in
             guard let self else { return false }
@@ -2088,6 +2090,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Push-to-talk state machine
 
     private func pttDown() {
+        if FirstRun.shared.pttDown() { return }   // the tour's step 1 owns this hold
         if Silence.killed { hud.attention("Jarvis is off (kill switch). Right-click the notch, or press ⌃⌥⌘K."); return }
         if fn.active { return } // dictating
         if case .blocked(let why) = state {
@@ -2131,6 +2134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func pttUp() {
+        FirstRun.shared.pttUp()
         meterTimer?.invalidate()
         meterTimer = nil
         guard case .recording = state else { return }
@@ -3493,6 +3497,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(hideItem)
         menu.addItem(withTitle: "Teleprompter: Show / Hide (⌃⌥⌘P)", action: #selector(toggleTeleprompter), keyEquivalent: "")
         menu.addItem(withTitle: "Teleprompter: Edit Script…", action: #selector(editTeleprompter), keyEquivalent: "")
+        menu.addItem(withTitle: "Replay intro", action: #selector(replayIntro), keyEquivalent: "")
         menu.addItem(withTitle: "Check Screen-Share Detection…", action: #selector(checkShare), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Allow Call Audio (Meeting Intelligence)…", action: #selector(allowCallAudio), keyEquivalent: "")
@@ -3642,6 +3647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleTeleprompter() { PrompterController.shared.toggle() }
+    @objc private func replayIntro() { FirstRun.shared.show() }
     @objc private func editTeleprompter() { PrompterController.shared.openEditor() }
 
     @objc private func toggleHide() {
