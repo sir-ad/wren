@@ -19,6 +19,10 @@ enum IslandMetrics {
     // Detached bubbles
     static let bubbleSize: CGFloat = 24
     static let bubbleGap: CGFloat = 6
+    /// Width taken by `n` bubbles with their lead-in gap (0 for none).
+    static func bubbleZoneWidth(_ n: Int) -> CGFloat {
+        n <= 0 ? 0 : bubbleGap + CGFloat(n) * bubbleSize + CGFloat(n - 1) * bubbleGap
+    }
 
     // Expanded
     static let expandedTop: CGFloat = 19

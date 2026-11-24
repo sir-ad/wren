@@ -110,6 +110,7 @@ final class NotchModel: ObservableObject {
     @Published var hint: NotchHint?
     @Published var insights: [MeetingInsight] = []      // this call's live intelligence
     @Published var meetingSpan: (start: Date, end: Date)?
+    @Published var momentPromoted: MomentKind?      // a bubble the user tapped (Moment.swift, Bubbles.swift)
 
     /// The one live thing worth carrying in the closed notch, most urgent first.
     var liveStrip: LiveStrip.Content? {
@@ -870,6 +871,12 @@ final class JarvisHUD {
                          width: islandRect.width, height: islandRect.height).insetBy(dx: -6, dy: -6)
                 : CGRect(x: f.midX - 240, y: f.maxY - 140, width: 480, height: 140)
             r = measured.union(wake)
+            // The detached bubbles (v6 D3) sit to the right of the island: the pointer there keeps us armed.
+            let n = Moment.bubbles(Moment.now(model)).count
+            if n > 0 {
+                r = r.union(CGRect(x: f.minX + islandRect.maxX, y: f.maxY - islandRect.maxY,
+                                   width: IslandMetrics.bubbleZoneWidth(n), height: islandRect.height))
+            }
         }
         let inside = r.contains(m)
         if Self.debugPointer, inside != lastInside {
@@ -1475,6 +1482,11 @@ struct Island: View {
         .animation(Motion.state, value: model.shelfHover)
         .animation(model.visible ? Motion.open : Motion.close, value: model.visible)
         .environment(\.colorScheme, .dark)
+        // v6 D3: the detached bubbles for slots #2 and #3, 6 pt off the island's right edge (Bubbles.swift).
+        .overlay(alignment: .topLeading) {
+            BubbleRail(model: model)
+                .offset(x: width, y: (model.barHeight - IslandMetrics.bubbleSize) / 2)
+        }
         .offset(x: model.restShift)   // left ear only: keep the gap on the hardware notch
     }
 

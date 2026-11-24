@@ -41,6 +41,7 @@ struct MomentInputs {
     var sharing: Bool
     var fullscreen: Bool
     var now: Date
+    var promoted: MomentKind?   // a bubble the user tapped: it moves to slot #1 while it is still live
 }
 
 enum Moment {
@@ -53,11 +54,21 @@ enum Moment {
                           music: model.music,
                           sharing: model.sharing,
                           fullscreen: model.fullscreenBelow,
-                          now: now))
+                          now: now,
+                          promoted: model.momentPromoted))
     }
 
     /// Pure ranking. Keep the order above in step with the doc comment at the top of this file.
     static func rank(_ x: MomentInputs) -> [MomentSlot] {
+        var out = ranked(x)
+        // A tapped bubble moves to slot #1 (its ear text and key-line follow it).
+        if let p = x.promoted, let i = out.firstIndex(where: { $0.kind == p }), i > 0 {
+            out.insert(out.remove(at: i), at: 0)
+        }
+        return out
+    }
+
+    private static func ranked(_ x: MomentInputs) -> [MomentSlot] {
         var out: [MomentSlot] = []
         let share = x.sharing
 
@@ -124,6 +135,9 @@ enum Moment {
         return out
     }
 
+    /// The bubbles: slots #2 and #3, drawn detached from the island (Bubbles.swift).
+    static func bubbles(_ slots: [MomentSlot]) -> [MomentSlot] { Array(slots.dropFirst().prefix(2)) }
+
     /// The first slot that has ear text, if any.
     static func earItem(_ slots: [MomentSlot]) -> EarItem? { slots.lazy.compactMap { $0.ear }.first }
 
@@ -133,7 +147,11 @@ enum Moment {
 
     /// Called after the model settles. Logs `moment: slots [agent-asking, meeting]` when the list changes.
     static func logIfChanged(_ model: NotchModel) {
-        let line = "moment: slots [" + now(model).map { $0.kind.rawValue }.joined(separator: ", ") + "]"
+        let slots = now(model)
+        if let p = model.momentPromoted, !slots.contains(where: { $0.kind == p }) {
+            model.momentPromoted = nil   // the promoted thing is over
+        }
+        let line = "moment: slots [" + slots.map { $0.kind.rawValue }.joined(separator: ", ") + "]"
         guard line != lastLine else { return }
         lastLine = line
         jarvisLog(line)
