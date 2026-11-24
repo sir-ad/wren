@@ -12,11 +12,18 @@
 //  • ClaudeVoice has NO command-line, URL, notification, AppleScript or settings path that answers an ask. The only
 //    code that writes `allow` / `deny` is `answerCurrent`, reached from the panel's buttons, its keys, and ⌥⏎ / ⌥⎋.
 //    (`--cue` only posts light cues.) Keep it that way.
-//  • Allow needs input whose source pid is 0, and the Allow control is a plain view that is not in the accessibility tree
-//    (unless VoiceOver is on). That stops AppleScript / System Events keystrokes (they carry the poster's pid), AX
-//    presses, and `jarvis-act`'s AX route. IT DOES NOT STOP a process that posts CGEvents at the HID tap: those arrive
-//    with source pid 0 too (tested in T5b: a CGEvent click on Allow was accepted). Defence in depth only. Real
-//    protection against that needs a user-presence check (Touch ID); see the T5b log entry. Deny stays open.
+//  • ALLOW NEEDS TOUCH ID (T5c). Click, ⏎, ⌥⏎ and a VoiceOver press only START a fresh LAContext biometric check
+//    (no password fallback, no reuse); only a successful fingerprint sends `allow`. Failure/cancel keeps the panel up.
+//    No sensor available (clamshell, not enrolled, locked out): no Allow control at all, only Deny and "Answer in
+//    terminal" (sends `pass`). Deny is one click, no Touch ID. If the deadline arrives while the sheet is up, the
+//    context is invalidated and the panel closes: no late allow.
+//  • Extra layer: those Allow starters must carry an event with source pid 0, and the Allow view is not in the AX tree
+//    (unless VoiceOver is on). Not a gate on its own: HID-tap CGEvents also have pid 0 (tested in T5b).
+//
+// THREAT MODEL. Blocked: spoofing the answer by file or socket (peer pid + exe checked, text comes over the socket),
+// AX presses, osascript/System Events, and CGEvent clicks or keys (they only open the Touch ID sheet, which software
+// can't complete). Accepted residual: a same-user process running arbitrary code (a DYLD-injected copy of
+// ClaudeVoice, a replaced app bundle) could equally edit ~/.claude/settings.json or run the tool itself.
 //  • The text on the panel comes only from the verified socket, never from a file another process could rewrite.
 //  • Not shown (answer `pass`) while the screen is locked, during a screen share, when the setting is off, or when
 //    you are already in that session's terminal app. No voice, no timers and no defaults ever answer.
@@ -26,6 +33,7 @@
 import AppKit
 import SwiftUI
 import Carbon.HIToolbox
+import LocalAuthentication
 
 struct AgentAskItem: Equatable, Identifiable {
     var id: String
@@ -41,6 +49,7 @@ struct AgentAskItem: Equatable, Identifiable {
 final class AgentAskModel: ObservableObject {
     @Published var current: AgentAskItem?
     @Published var more = 0
+    @Published var canAllow = true       // false: no Touch ID here, so no Allow control (T5c)
 }
 
 final class AgentAsk {
@@ -75,6 +84,12 @@ final class AgentAsk {
     private var hoverKey: DispatchWorkItem?
     private var keyMonitor: Any?
     private var activation: NSObjectProtocol?
+    private var auth: (id: String, ctx: LAContext)?     // the Touch ID sheet that is up, if any
+
+    /// Touch ID usable right now? (Test builds can force "no".)
+    private static func touchIDAvailable() -> Bool {
+        return LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+    }
 
     func start(model notch: NotchModel) {
         self.notch = notch
@@ -225,19 +240,44 @@ final class AgentAsk {
 
     // MARK: Answers
 
-    /// The ONLY place `allow` / `deny` are chosen (see the header). `event` is the input that triggered it.
+    /// The ONLY place `allow` / `deny` / `pass` are chosen by the user (see the header). `allow` is only ever sent from
+    /// `touchIDSucceeded`; here Allow input just starts the Touch ID check.
     private func answerCurrent(_ decision: String, event: NSEvent?, viaKey: Bool) {
         guard let item = queue.first, let c = conns[item.id] else { return }
-        if decision == "allow" {                                            // Deny/Esc may come from anywhere: failing closed is fine
+        if decision == "allow" {
+            guard model.canAllow else { return }
             if event == nil, !viaKey, NSWorkspace.shared.isVoiceOverEnabled {      // a VoiceOver press (the only accessibility path)
-                jarvisLog("agent-ask: allow input accepted · VoiceOver press")
-                finish(c, decision, why: nil); return
+                startTouchID(c, item, source: "VoiceOver press"); return
             }
             guard Self.isHardware(event), let e = event else { return }
             if viaKey, Date().timeIntervalSince(shownAt) < 0.8 { return }
-            jarvisLog("agent-ask: allow input accepted · \(e.type.rawValue) · source pid 0 · \(Int((ProcessInfo.processInfo.systemUptime - e.timestamp) * 1000)) ms old")
+            startTouchID(c, item, source: "\(e.type.rawValue) · source pid 0 · \(Int((ProcessInfo.processInfo.systemUptime - e.timestamp) * 1000)) ms old")
         } else if viaKey, Date().timeIntervalSince(shownAt) < 0.8 { return }
-        finish(c, decision, why: nil)
+        else { finish(c, decision, why: nil) }
+    }
+
+    private func startTouchID(_ c: Conn, _ item: AgentAskItem, source: String) {
+        guard auth == nil else { return }
+        let ctx = LAContext()
+        ctx.localizedFallbackTitle = ""                       // no password fallback
+        ctx.touchIDAuthenticationAllowableReuseDuration = 0   // every Allow needs a fresh fingerprint
+        auth = (item.id, ctx)
+        jarvisLog("agent-ask: touch id started · \(item.tool) · \(item.project) · input \(source)")
+        let reason = "allow \(item.tool.prefix(30)) in \(item.project.prefix(30))"
+        ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason) { [weak self] ok, err in
+            DispatchQueue.main.async { self?.touchIDDone(ctx, item, ok, err) }
+        }
+    }
+
+    private func touchIDDone(_ ctx: LAContext, _ item: AgentAskItem, _ ok: Bool, _ err: Error?) {
+        guard let a = auth, a.ctx === ctx else { return }     // invalidated (deadline, terminal switch): nothing to do
+        auth = nil
+        guard ok, let c = conns[item.id], item.deadline.timeIntervalSinceNow > 0, queue.contains(where: { $0.id == item.id }) else {
+            jarvisLog("agent-ask: touch id \(ok ? "too late" : "failed/cancelled (\((err as NSError?)?.code ?? 0))") · \(item.tool) · \(item.project)")
+            return
+        }
+        jarvisLog("agent-ask: touch id ok")
+        finish(c, "allow", why: nil)
     }
 
     /// True for a fresh event with source pid 0. NOT proof of a human: HID-tap CGEvents also have pid 0 (see header).
@@ -266,6 +306,7 @@ final class AgentAsk {
         guard conns[c.id] != nil else { return }
         conns[c.id] = nil
         c.infoTimeout?.cancel(); c.expiry?.cancel()
+        if let a = auth, a.id == c.id { a.ctx.invalidate(); auth = nil; jarvisLog("agent-ask: touch id sheet closed (ask ended)") }
         c.source?.cancel()
         Darwin.close(c.fd)
         let before = queue.count
@@ -309,6 +350,7 @@ final class AgentAsk {
     // MARK: Panel
 
     private func render() {
+        if model.current?.id != queue.first?.id { model.canAllow = Self.touchIDAvailable() }
         model.current = queue.first
         model.more = max(0, queue.count - 1)
         if queue.isEmpty { hidePanel() } else { showPanel() }
@@ -319,6 +361,7 @@ final class AgentAsk {
         let view = AgentAskView(model: model,
                                 onAllow: { [weak self] e in self?.answerCurrent("allow", event: e, viaKey: false) },
                                 onDeny: { [weak self] in self?.answerCurrent("deny", event: nil, viaKey: false) },
+                                onTerminal: { [weak self] in if let c = self?.queue.first.flatMap({ self?.conns[$0.id] }) { self?.finish(c, "pass", why: "answered in terminal") } },
                                 onHover: { [weak self] in self?.hover($0) })
         let host = FirstClickHostingView(rootView: view)
         let p = AskPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 150), styleMask: [.borderless, .nonactivatingPanel],
@@ -405,6 +448,7 @@ struct AgentAskView: View {
     @ObservedObject var model: AgentAskModel
     var onAllow: (NSEvent?) -> Void      // the real mouse-up (nil for a VoiceOver press)
     var onDeny: () -> Void
+    var onTerminal: () -> Void
     var onHover: (Bool) -> Void
     @State private var remaining: CGFloat = 1
     @State private var allowHover = false
@@ -430,16 +474,26 @@ struct AgentAskView: View {
                         .scaleEffect(x: remaining, y: 1, anchor: .leading)
                         .frame(maxWidth: .infinity)
                     AskDenyButton(action: onDeny)
-                    // Not a Button: nothing here answers to an accessibility press (Peekaboo, jarvis-act, AppleScript) unless
-                    // VoiceOver is on. The catcher passes the real mouse-up event up so its source can be checked.
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-                        Text("Allow ⏎").font(.system(size: 11.5, weight: .semibold))
+                    if model.canAllow {
+                        // Not a Button: nothing here answers to an accessibility press unless VoiceOver is on. The catcher
+                        // passes the real mouse-up up; Allow only starts the Touch ID check.
+                        HStack(spacing: 5) {
+                            Image(systemName: "touchid").font(.system(size: 11, weight: .bold))
+                            Text("Allow ⏎").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundColor(.black.opacity(0.85))
+                        .padding(.horizontal, 11).padding(.vertical, 5)
+                        .background(Capsule().fill(ion.opacity(allowHover ? 1 : 0.88)))
+                        .overlay(AllowCatcher(onClick: onAllow, onHover: { allowHover = $0 }))
+                    } else {
+                        Button(action: onTerminal) {
+                            Text("Answer in terminal").font(.system(size: 11.5, weight: .semibold)).foregroundColor(.white.opacity(0.85))
+                                .padding(.horizontal, 11).padding(.vertical, 5).background(Capsule().fill(Color.white.opacity(0.12)))
+                        }.buttonStyle(.plain)
                     }
-                    .foregroundColor(.black.opacity(0.85))
-                    .padding(.horizontal, 11).padding(.vertical, 5)
-                    .background(Capsule().fill(ion.opacity(allowHover ? 1 : 0.88)))
-                    .overlay(AllowCatcher(onClick: onAllow, onHover: { allowHover = $0 }))
+                }
+                if !model.canAllow {
+                    Text("Touch ID needed to allow from here.").font(.system(size: 10.5)).foregroundColor(.white.opacity(0.45))
                 }
             }
             .padding(14)
