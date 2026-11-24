@@ -122,7 +122,7 @@ enum Vocabulary {
         var terms: [String] = []
         if let s = try? String(contentsOfFile: file, encoding: .utf8) {
             terms += s.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+                .filter { !$0.isEmpty && !$0.hasPrefix("#") && !$0.contains("=>") }   // "wrong => Right" aliases are for the dictionary pass only
         }
         if let d = FileManager.default.contents(atPath: agendaFile),
            let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
@@ -190,6 +190,8 @@ enum DictationCleanup {
                                    with: "", options: [.regularExpression, .caseInsensitive])
         // fillers
         s = s.replacingOccurrences(of: #"(?i)\b(?:um+|uh+|erm+|uhm+|hmm+)\b[,.]?\s*"#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"(?i)(?:^|(?<=[.!?]\s))(?:mm+|mhm+)\b[,.]?\s*"#, with: "", options: .regularExpression)   // sentence-initial "Mm" (Parakeet)
+        s = stutter(s)
         let edits = SpokenEdits.apply(s, fixes: fixes ?? DictationFixes.load(),
                                       vocab: vocab ?? Vocabulary.whisperPrompt().components(separatedBy: ", "))
         s = edits.text
@@ -207,6 +209,22 @@ enum DictationCleanup {
             return f.uppercased() + line.dropFirst()
         }.joined(separator: "\n")
         return (s, edits)
+    }
+
+    /// "it's it's good" → "it's good": a word said twice in a row is a stutter. Words that are often doubled on
+    /// purpose are left alone ("that that", "had had", "very very", "no no", "bye bye").
+    static func stutter(_ s: String) -> String {
+        let keep: Set<String> = ["that", "had", "very", "no", "bye", "so", "ha", "yeah", "go", "really", "well", "knock", "pretty", "many", "much"]
+        guard let re = try? NSRegularExpression(pattern: #"(?<![\p{L}\p{N}'’])([\p{L}]+(?:['’][\p{L}]+)?)(?:\s+\1)+(?![\p{L}\p{N}'’])"#, options: [.caseInsensitive]) else { return s }
+        let ns = s as NSString
+        var out = "", last = 0
+        for m in re.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
+            let word = ns.substring(with: m.range(at: 1))
+            out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
+            out += keep.contains(word.lowercased()) ? ns.substring(with: m.range) : word
+            last = m.range.location + m.range.length
+        }
+        return out + ns.substring(from: last)
     }
 
     /// Is there something here only a rewrite can fix? A spoken correction ("no wait", "sorry, I meant",

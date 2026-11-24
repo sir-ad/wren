@@ -388,10 +388,15 @@ final class DictationStream {
     private let source: (Int) -> [Int16]
     private let live: () -> Bool
     private let vocab: String
+    /// Shortest phrase sent while the key is held: Whisper pays ~1.2 s per call, so 4 s; Parakeet ~60 ms, so 2 s.
+    private let minChunk: Int
+    /// Called on the stream's queue for each phrase as its text arrives (index = position in `phraseTexts`).
+    var onPhrase: ((Int, String) -> Void)?
     private let q = DispatchQueue(label: "jarvis.dictation.stream", qos: .userInitiated)
     private var cut = 0                  // samples already sent (main thread)
     private var speechLevel: Float = 0   // loudness of your speech so far (main thread)
     private var texts: [String] = []     // q only
+    private var spans: [(start: Int, end: Int)] = []   // q only: where each phrase sits in the take (samples)
     private var ok = true                // q only
     private(set) var chunks = 0
     /// Where each phrase went: sample range, why it was cut, Whisper time and text. Logged, so a repeat can be
@@ -402,8 +407,14 @@ final class DictationStream {
         self.source = { [weak rec] i in rec?.samples(from: i) ?? [] }
         self.live = { [weak rec] in rec?.isStreaming ?? false }
         self.vocab = vocab
+        self.minChunk = DictationEngine.active == .parakeet ? 16000 * 2 : 16000 * 4
     }
-    init(source: @escaping (Int) -> [Int16], vocab: String) { self.source = source; self.live = { true }; self.vocab = vocab }
+    init(source: @escaping (Int) -> [Int16], vocab: String) {
+        self.source = source; self.live = { true }; self.vocab = vocab
+        self.minChunk = DictationEngine.active == .parakeet ? 16000 * 2 : 16000 * 4
+    }
+    var phraseTexts: [String] { q.sync { texts } }
+    var phraseSpans: [(start: Int, end: Int)] { q.sync { spans } }
 
     private static func rms(_ s: ArraySlice<Int16>) -> Float {
         guard !s.isEmpty else { return 0 }
@@ -423,7 +434,7 @@ final class DictationStream {
         guard live() else { return }
         let audio = source(cut)
         let n = audio.count
-        guard n >= 16000 * 4 else { return }
+        guard n >= minChunk else { return }
         let win = Self.win
         let levels = Self.levels(audio[...])
         guard levels.count > 20 else { return }
@@ -462,13 +473,17 @@ final class DictationStream {
             let prev = self.texts.joined(separator: " ")
             let prompt = (self.vocab.isEmpty ? "" : self.vocab + ". ") + String(prev.suffix(200))
             let t0 = Date()
-            let t = WhisperServer.shared.transcribe(samples: audio, prompt: prompt, english: true)
+            let (t, engine) = DictationEngine.transcribe(samples: audio, prompt: prompt)
             let range = String(format: "%.2f–%.2f s", Double(from + skip) / 16000, Double(from + skip + audio.count) / 16000)
-            self.log("dictation: phrase \(n) (\(why)) \(range) · \(Int(Date().timeIntervalSince(t0) * 1000)) ms · \"\(t ?? "(failed)")\"")
+            self.log("dictation: phrase \(n) (\(why)) \(range) · \(engine.rawValue) \(Int(Date().timeIntervalSince(t0) * 1000)) ms · \"\(t ?? "(failed)")\"")
             if let t {
                 let (kept, note) = Self.guardRepeats(t)
                 if let note { self.log("dictation: phrase \(n) \(note)") }
-                if !kept.isEmpty { self.texts.append(kept) }
+                if !kept.isEmpty {
+                    self.texts.append(kept)
+                    self.spans.append((from + skip, from + skip + audio.count))
+                    self.onPhrase?(self.texts.count - 1, kept)
+                }
             } else { self.ok = false }
         }
     }
@@ -579,6 +594,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let fn = FnMonitor()
     private let dictRecorder = Recorder()
     private var dictStream: DictationStream?
+    private var dictRefiner: PhraseRefiner?     // refines each phrase while the key is held
+    private var dictBefore: String?             // text before the caret when the key went down (memory only, never logged)
     private let shareGuard = ScreenShareGuard()
     private let meetings = MeetingMonitor()
     private let camera = CameraMonitor()
@@ -671,8 +688,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let projectItem = NSMenuItem(title: "", action: #selector(chooseProject), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if IslandGallery.requested { IslandGallery.show(); return }   // v7 S2: `ClaudeVoice --island-gallery` opens a capturable gallery window, nothing else starts
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
         FirstRun.postFromCommandLine()   // `--first-run-do next|skip|replay`
+        if DictationEngine.preferred == .parakeet { ParakeetEngine.shared.warmUp() }   // load Parakeet at launch, so the first dictation is already fast
         hud.model.listenForCues()
         if CommandLine.arguments.contains("--write-config-schema") {   // for jarvis-config, without starting Jarvis
             JarvisSettings.writeSchema(); print(JarvisSettings.schemaPath); exit(0)
@@ -772,14 +791,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             exit(0)
         }
+        if CommandLine.arguments.contains("--dictation-selftest") { DictationSelfTest.run() }
         if let i = CommandLine.arguments.firstIndex(of: "--dictation-check"), i + 1 < CommandLine.arguments.count,
            let data = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[i + 1])), data.count > 44 {
-            // Replays a 16 kHz mono WAV in real time through the streamed dictation path, like holding the key.
+            // Replays a 16 kHz mono WAV in real time through the streamed dictation path, like holding the key,
+            // including the per-phrase refine. `-dictation.engine whisper` (or parakeet) picks the recogniser.
             let all: [Int16] = data.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
             _ = WhisperServer.shared.ensureRunning(wait: 20)
+            if DictationEngine.preferred == .parakeet {
+                ParakeetEngine.shared.warmUp()
+                let w0 = Date(); while !ParakeetEngine.shared.ready, Date().timeIntervalSince(w0) < 240 { Thread.sleep(forTimeInterval: 0.25) }
+                print(String(format: "engine: %@ (waited %.1f s)", DictationEngine.active.rawValue, Date().timeIntervalSince(w0)))
+            }
+            TypedBrain.prewarm(); if LocalBrain.shared.isAvailable { _ = LocalBrain.shared.ensureRunning(wait: 20) }
+            let style: DictationStyle = DictationStyle(rawValue: UserDefaults.standard.string(forKey: "check.style") ?? "") ?? .plain
+            let refiner = PhraseRefiner(style: style, app: nil, before: nil, enabled: true)
+            refiner.log = { print("  · " + $0) }
+            refiner.trace = { how, a, b in print("  · \(how): \"\(a)\" → \"\(b)\"") }
             let lock = NSLock(); var fed = 0
             let stream = DictationStream(source: { from in lock.lock(); defer { lock.unlock() }; return from < fed ? Array(all[from..<fed]) : [] },
                                          vocab: Vocabulary.whisperPrompt())
+            stream.onPhrase = { i, t in refiner.submit(index: i, raw: t) }
             stream.log = { print("  · " + $0.replacingOccurrences(of: "dictation: ", with: "")) }
             let t0 = Date()
             while fed < all.count {
@@ -789,17 +821,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let released = Date()
             let text = stream.finish(take: all, from: stream.sent) ?? "(failed)"
-            print(String(format: "streamed: %.2f s audio, %d phrase(s) during, text in %d ms after release", Double(all.count) / 16000,
-                         stream.chunks, Int(Date().timeIntervalSince(released) * 1000)))
-            print("  " + text)
-            let t1 = Date()
-            let whole = WhisperServer.shared.transcribe(samples: all, prompt: Vocabulary.whisperPrompt(), english: true) ?? "(failed)"
-            print(String(format: "whole take at release: %d ms", Int(Date().timeIntervalSince(t1) * 1000)))
-            print("  " + whole)
-            let u = DictationCleanup.understand(text, fixes: [:])
-            print("understood: " + u.text.replacingOccurrences(of: "\n", with: "⏎") + (u.edits.keys.isEmpty ? "" : "  [keys: \(u.edits.keys.map(\.rawValue))]"))
-            for n in u.edits.notes { print("  · " + n) }
-            print("needs polish:", DictationCleanup.needsPolish(u.text))
+            let asrMs = Int(Date().timeIntervalSince(released) * 1000)
+            let old = UserDefaults.standard.bool(forKey: "check.old")     // -check.old 1: no per-phrase refine, polish only when needsPolish (v5 behaviour)
+            let out = DictationPipeline.run(raw: text, stream: stream, refiner: old ? nil : refiner, style: style, app: nil, before: nil, polish: true)
+            let final = DictationStyles.finish(out.text, style: style)
+            print(String(format: "streamed: %.2f s audio, %d phrase(s) during · key-up→text %d ms (asr tail %d ms, refine wait %d ms, path %@)",
+                         Double(all.count) / 16000, stream.chunks, Int(Date().timeIntervalSince(released) * 1000), asrMs, out.refineMs, out.path))
+            print("RAW   " + text)
+            print("FINAL " + final.replacingOccurrences(of: "\n", with: "⏎"))
+            for n in out.understood.edits.notes { print("  · " + n) }
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-stream-check"), i + 1 < CommandLine.arguments.count,
@@ -1661,8 +1691,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         jarvisLog("dictation: fn down (state \(state), accessibility \(AXIsProcessTrusted()), target \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))")
         guard case .idle = state, whisperPath != nil else { fn.reset(); return }
         hud.releaseKeyboard()
-        WhisperServer.shared.warmUp()
-        if polishDictation, LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
+        DictationEngine.warmUp()                 // Parakeet (Neural Engine), with whisper as the fallback
+        if polishDictation { TypedBrain.prewarm(); if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() } }
         dictTarget = NSWorkspace.shared.frontmostApplication
         JarvisMic.inUse = true
         listener.setDeaf(true)          // keep the echo-cancelled mic open: no ~1 s restart, no clipped first word
@@ -1673,6 +1703,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         dictStream = dictRecorder.isStreaming ? DictationStream(rec: dictRecorder, vocab: Vocabulary.whisperPrompt()) : nil
         dictStarted = Date()
+        let startStyle = DictationStyles.effective(for: dictTarget?.bundleIdentifier)
+        let refiner = PhraseRefiner(style: startStyle, app: dictTarget?.localizedName, before: nil, enabled: polishDictation)
+        dictRefiner = refiner; dictBefore = nil
+        dictStream?.onPhrase = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }   // refine while you talk
+        if startStyle != .prompt {      // a terminal's text is scrollback and prompts, not the sentence you're writing
+            DictationContext.readBefore(app: dictTarget) { [weak self, weak refiner] b in
+                DispatchQueue.main.async { self?.dictBefore = b }; refiner?.setBefore(b)
+            }
+        }
         hud.dictation(.listening(app: dictTarget?.localizedName, locked: false))
         var wasLocked = false
         var ticks = 0
@@ -1692,7 +1731,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defer { updateListenerPause() }
         dictTimer?.invalidate(); dictTimer = nil
         JarvisMic.inUse = false
-        dictStream = nil
+        dictStream = nil; dictRefiner = nil; dictBefore = nil
         if let wav = dictRecorder.stop() { try? FileManager.default.removeItem(at: wav) }
         hud.dictationCancelled()
     }
@@ -1700,8 +1739,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func dictStop() {
         defer { updateListenerPause() }
         dictTimer?.invalidate(); dictTimer = nil
-        let streamAtStop = dictStream
-        dictStream = nil
+        let streamAtStop = dictStream, refinerAtStop = dictRefiner, beforeAtStop = dictBefore
+        dictStream = nil; dictRefiner = nil; dictBefore = nil
         JarvisMic.inUse = false
         guard let wav = dictRecorder.stop() else { hud.dictationCancelled(); return }
         if Date().timeIntervalSince(dictStarted ?? Date()) < 0.35 {
@@ -1719,8 +1758,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // Streamed: most phrases are already done; only the last one is left. Otherwise the whole take.
             var raw: String?
+            var viaStream = false
             if let stream, let t = stream.finish(take: take, from: sentUpTo) {
-                raw = t
+                raw = t; viaStream = true
                 try? FileManager.default.removeItem(at: wav)
             } else {
                 raw = transcribeDictation(wav)
@@ -1731,57 +1771,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let asrMs = Int(Date().timeIntervalSince(released) * 1000)
             jarvisLog("dictation: transcribed \(raw.count) chars in \(asrMs) ms after release (\(stream?.chunks ?? 0) phrase(s) done while speaking)")
-            let understood = DictationCleanup.understand(raw)
-            var text = understood.text
+            let style = DictationStyles.effective(for: target?.bundleIdentifier)   // casual / formal / prompt / plain / verbatim
+            // Phrases were refined while you spoke; this stitches them (DictationPipeline.swift). Cross-phrase spoken
+            // edits ("scratch that", "no wait") run on the whole text, then the whole text is refined instead.
+            let out = DictationPipeline.run(raw: raw, stream: viaStream ? stream : nil, refiner: viaStream ? refinerAtStop : nil,
+                                            style: style, app: target?.localizedName, before: beforeAtStop, polish: polishDictation)
+            let understood = out.understood
+            var text = out.text
             for n in understood.edits.notes { jarvisLog("dictation: understood: \(n)") }
             DictationFixes.learn(understood.edits.learned)
             if !understood.edits.learned.isEmpty {
                 jarvisLog("dictation: learned " + understood.edits.learned.map { "\($0.wrong) → \($0.right)" }.joined(separator: ", "))
             }
             let pressKeys = understood.edits.keys
-            let names = Vocabulary.whisperPrompt()
-            let style = DictationStyles.style(for: target?.bundleIdentifier)   // casual / formal / prompt, by app
-            let unpolished = text
-            var polished = false
-            // Polish only when there's something to fix that the local cleanup can't (a correction, a false
-            // start, a run-on). Whisper's own punctuation is already good; polishing everything cost 2–3 s.
-            let refineStart = Date()
-            let polish = polishDictation && DictationCleanup.needsPolish(text)
-            if polish, !text.isEmpty, TypedBrain.isAvailable,
-               let out = TypedBrain.polish(DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names, style: style)),
-               !out.isEmpty, out.count < text.count * 2 + 40 {
-                text = out; polished = true
-                jarvisLog("dictation: polished on-device (Apple model)")
-            }
-            if polish, !polished, !text.isEmpty, LocalBrain.shared.isAvailable, LocalBrain.shared.isWarm,
-               let out = LocalBrain.shared.complete(system: "You clean up dictated text. Output only the cleaned text.",
-                                                    user: DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names, style: style)),
-               !out.isEmpty, out.count < text.count * 2 + 40 {
-                text = out; polished = true
-                jarvisLog("dictation: polished on-device")
-            }
-            if polish, !polished, let claudePath, !text.isEmpty {
-                let dir = NSString(string: "~/.jarvis/work").expandingTildeInPath
-                try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-                let r = runProcess(claudePath, ["-p", DictationCleanup.polishPrompt(text, app: target?.localizedName, names: names, style: style),
-                                                "--model", "haiku", "--max-turns", "1", "--output-format", "text"],
-                                   cwd: dir, timeout: 15)
-                let out = r.out.trimmingCharacters(in: .whitespacesAndNewlines)
-                if r.code == 0, !out.isEmpty, out.count < text.count * 2 + 40 { text = out }
-            }
-            // A polish that changed what you said is worse than none: Jev checks meaning, not wording.
-            if text != unpolished, unpolished.split(separator: " ").count >= 4,
-               let p = Jev.polishIsFaithful(raw: unpolished, polished: text), p < 0.5 {
-                jarvisLog("dictation: polish changed the meaning (\(String(format: "%.2f", p))); typing what you said")
-                text = unpolished
-            }
-            if text != unpolished, DictationCleanup.dropRepeats(unpolished) == unpolished {
-                let once = DictationCleanup.dropRepeats(text)
-                if once != text { jarvisLog("dictation: the polish repeated itself; dropped the repeat"); text = once }
-            }
-            let refineMs = Int(Date().timeIntervalSince(refineStart) * 1000)
-            jarvisLog("dictation: keyup→text \(Int(Date().timeIntervalSince(released) * 1000)) ms (asr \(asrMs) ms, refine \(refineMs) ms, chars \(text.count))")
             text = DictationStyles.finish(text, style: style)   // custom dictionary + the app's register (DictationStyle.swift)
+            if style != .prompt { text = DictationContext.fitStart(text, before: beforeAtStop, capitalise: style != .casual) }
+            jarvisLog("dictation: keyup→text \(Int(Date().timeIntervalSince(released) * 1000)) ms (asr \(asrMs) ms, refine \(out.refineMs) ms, \(out.path), chars \(text.count))")
             jarvisLog("dictation: style \(style.rawValue) for \(target?.localizedName ?? "?")")
             if text.isEmpty, !pressKeys.isEmpty {        // only "press enter": no text to paste
                 DispatchQueue.main.async {

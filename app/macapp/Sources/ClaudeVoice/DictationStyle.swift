@@ -9,7 +9,7 @@
 import Foundation
 
 enum DictationStyle: String {
-    case casual, formal, prompt, plain
+    case casual, formal, prompt, plain, verbatim
 
     /// One line for the refine prompt. Empty for plain, so the prompt stays as it was.
     var instruction: String {
@@ -17,7 +17,7 @@ enum DictationStyle: String {
         case .casual: return "This goes into a casual chat: lowercase is fine where the speaker used it, no full stop at the very end, keep it short."
         case .formal: return "This goes into a work email or message: sentence case and full punctuation, no slang."
         case .prompt: return "This is a prompt to a coding assistant: clear imperative prose. Keep code identifiers, file names, paths and commands exactly as spoken."
-        case .plain: return ""
+        case .plain, .verbatim: return ""
         }
     }
 }
@@ -31,7 +31,7 @@ enum DictationStyles {
         "net.whatsapp.WhatsApp": .casual,
         "com.apple.MobileSMS": .casual,
         "ru.keepcoder.Telegram": .casual,
-        "com.tinyspeck.slackmacgap": .formal,
+        "com.tinyspeck.slackmacgap": .plain,      // mostly casual, sometimes formal: neutral (review L7)
         "com.microsoft.teams2": .formal,
         "com.microsoft.Outlook": .formal,
         "com.apple.mail": .formal,
@@ -43,16 +43,31 @@ enum DictationStyles {
         "com.anthropic.claudefordesktop": .prompt,
     ]
 
-    /// Writes the seed file once, so the user has something to edit.
+    /// Writes the seed file once, so the user has something to edit. Atomic (L7).
     static func ensureFile() {
-        guard !FileManager.default.fileExists(atPath: file) else { return }
+        guard !FileManager.default.fileExists(atPath: file) else { migrateSlack(); return }
         try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent,
                                                  withIntermediateDirectories: true)
         let seed = Dictionary(uniqueKeysWithValues: builtin.map { ($0.key, $0.value.rawValue) })
         if let data = try? JSONSerialization.data(withJSONObject: seed, options: [.prettyPrinted, .sortedKeys]) {
-            try? data.write(to: URL(fileURLWithPath: file))
+            try? data.write(to: URL(fileURLWithPath: file), options: .atomic)
         }
     }
+
+    /// v5 seeded Slack as formal; it is mostly casual. Only that untouched seed value is moved to plain, once.
+    private static func migrateSlack() {
+        guard !migrated else { return }
+        migrated = true
+        let id = "com.tinyspeck.slackmacgap"
+        guard let d = FileManager.default.contents(atPath: file),
+              var obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: String], obj[id] == "formal" else { return }
+        obj[id] = "plain"
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: URL(fileURLWithPath: file), options: .atomic)
+            jarvisLog("dictation: Slack style moved from formal to plain in dictation-styles.json")
+        }
+    }
+    private static var migrated = false
 
     /// Built-in defaults, then the user's file on top. Unknown style names are ignored.
     static func merged() -> [String: DictationStyle] {
@@ -65,6 +80,12 @@ enum DictationStyles {
         return out
     }
 
+    /// The mode in use: the `dictation.mode` setting if it names one, else the app's style.
+    static func effective(for bundle: String?) -> DictationStyle {
+        if let m = UserDefaults.standard.string(forKey: "dictation.mode"), m != "auto", let s = DictationStyle(rawValue: m) { return s }
+        return style(for: bundle)
+    }
+
     static func style(for bundle: String?) -> DictationStyle {
         guard let b = bundle, !b.isEmpty else { return .plain }
         let all = merged()
@@ -73,35 +94,26 @@ enum DictationStyles {
         return all.filter { b.hasPrefix($0.key + ".") }.max { $0.key.count < $1.key.count }?.value ?? .plain
     }
 
-    /// Terms from ~/.jarvis/vocabulary.txt (the same file that primes Whisper), one per line.
-    static func dictionaryTerms() -> [String] {
-        guard let s = try? String(contentsOfFile: Vocabulary.file, encoding: .utf8) else { return [] }
-        return s.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("#") && $0.count >= 2 && $0.contains(where: \.isLetter) }
-    }
+    /// Dictionary terms for the exact-replace pass: vocabulary.txt plus names and terms imported from the
+    /// knowledge files. Cached by file modification times (DictationDictionary).
+    static func dictionaryTerms() -> [String] { DictationDictionary.shared.terms }
 
     /// Exact replace with the spelling from the dictionary, case-insensitive, whole words only.
-    /// "acme" and "ACME" become "Acme"; "prd" inside "prdx" is left alone.
+    /// "acme" and "ACME" become "Acme"; "prd" inside "prdx" is left alone. One cached alternation regex.
     static func applyDictionary(_ text: String, terms: [String]) -> String {
-        var s = text
-        for t in terms {
-            let pattern = "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: t) + "(?![\\p{L}\\p{N}])"
-            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { continue }
-            s = re.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s),
-                                            withTemplate: NSRegularExpression.escapedTemplate(for: t))
-        }
-        return s
+        DictationDictionary.shared.apply(text, terms: terms)
     }
 
     /// Final pass before typing: dictionary spellings, then the app's register.
     static func finish(_ text: String, style: DictationStyle) -> String {
         let terms = dictionaryTerms()
-        return shape(applyDictionary(text, terms: terms), style: style, terms: terms)
+        let spelled = DictationDictionary.shared.apply(text, terms: terms)
+        return shape(spelled, style: style, terms: terms)
     }
 
     /// Register rules. Conservative on purpose: a wrong capital or a dropped word is worse than none.
     static func shape(_ text: String, style: DictationStyle, terms: [String]) -> String {
-        guard style != .plain else { return text }
+        guard style != .plain, style != .verbatim else { return text }
         // Spoken filler at the start of a line ("Like, we should…", "You know, I think…").
         var s = text.replacingOccurrences(of: #"(?im)^(?:like|you know),\s+"#, with: "", options: .regularExpression)
         switch style {
@@ -113,7 +125,7 @@ enum DictationStyles {
             s = s.replacingOccurrences(of: #"(?<![\w'’])i(?=['’](?:m|ll|d|ve)\b|[\s.,!?;:]|$)"#, with: "I",
                                        options: .regularExpression)
             if let last = s.last, last.isLetter || last.isNumber, s.split(separator: " ").count >= 4 { s += "." }
-        case .prompt, .plain:
+        case .prompt, .plain, .verbatim:
             break   // identifiers, paths and commands stay exactly as spoken
         }
         return s
