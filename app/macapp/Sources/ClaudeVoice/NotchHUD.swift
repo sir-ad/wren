@@ -1384,6 +1384,7 @@ struct Island: View {
     var onAsk: (String) -> Void
 
     private var slimMeeting: Bool { model.slimMeeting }
+    @Namespace private var avatarNS   // v6 D4: the avatar flies from the left wing to the Home header
 
     private var width: CGFloat { baseWidth + (model.shelfHover ? 16 : 0) }   // ~8 pt each side while a drag hovers
 
@@ -1394,6 +1395,7 @@ struct Island: View {
         if model.compactRest { return model.restWidth }
         if model.noNotch, model.phase == .rest, !model.isOpen { return 2 * NotchModel.ear }
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
+        if model.isOpen, model.phase == .rest { return IslandMetrics.expandedSize.width }   // v6 Home: 600 wide
         if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
         if model.phase.isDictation { return base + 190 }
         // While you're talking, room for your words (a live moment, not the resting width the menu bar cares about).
@@ -1494,6 +1496,9 @@ struct Island: View {
     private var header: some View {
         HStack(spacing: 8) {
             if model.isOpen {
+                if model.phase == .rest {
+                    RestAvatar(model: model, onOpen: onToggle).matchedGeometryEffect(id: "avatar", in: avatarNS)
+                }
                 Wordmark(color: model.dayPhase.accent).transition(.opacity.animation(Motion.contentIn))
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
@@ -1503,6 +1508,7 @@ struct Island: View {
                 // Still when it's just showing a label (e.g. "In 2 min · Standup"): no idle ticking.
                 if model.phase == .rest {
                     RestAvatar(model: model, onOpen: onToggle)   // Jarvis's face at rest (Avatar.swift)
+                        .matchedGeometryEffect(id: "avatar", in: avatarNS)
                 } else {
                     Reactor(mode: compactMode, color: compactColor, size: 24,
                             running: model.visible && model.phase != .rest)
@@ -1671,8 +1677,12 @@ struct Island: View {
                 FirstRunView(tour: FirstRun.shared, keyName: model.pttName)
             case .rest where model.moment != nil:
                 if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
-            case .rest, .listening, .transcribing:
-                restPanel
+            case .rest:
+                // v6 Home (Home.swift): NOW · NEXT · LAST, then the ask field and the cards below.
+                HomeZones(model: model)
+                restPanel(agents: false)
+            case .listening, .transcribing:
+                restPanel()
             default:
                 EmptyView()
             }
@@ -1756,9 +1766,9 @@ struct Island: View {
         }
     }
 
-    @ViewBuilder private var restPanel: some View {
+    @ViewBuilder private func restPanel(agents: Bool = true) -> some View {
         insightList
-        AgentRows(model: model)
+        if agents { AgentRows(model: model) }
         if let m = model.music { NowPlayingRow(song: m, accent: model.dayPhase.accent) }
         AskField(model: model, placeholder: model.meeting.active ? "Ask quietly…" : "Ask Jarvis anything…", onAsk: onAsk)
         if model.askText.isEmpty { suggestions }
