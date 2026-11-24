@@ -18,6 +18,7 @@
   jarvis-do forget last|<words>              drop the last remembered fact, or the one matching the words
   jarvis-do apps                             list installed apps
   jarvis-do awake <on|off|30m|2h>            keep the Mac awake (caffeinate); "off" stops it; a time ends it by itself
+  jarvis-do keep --kind file|link|text --title <t> --source <path|url|text>   park a dropped thing in ~/.jarvis/shelf/
 
 Prints one short line describing what happened (Jarvis speaks it). Exit 0 on success.
 Never sends, deletes, buys or types secrets; those stay with the user.
@@ -452,6 +453,37 @@ def do_forget(what):
     return f"Forgotten: {gone}."
 
 
+SHELF_DIR = os.path.join(HOME, ".jarvis", "shelf")
+
+
+def do_keep(argv):
+    """Save a dropped file reference, link or text to ~/.jarvis/shelf/<date>-<slug>.md (source + time)."""
+    opts, key = {}, None
+    for a in argv:
+        if a in ("--kind", "--title", "--source"):
+            key = a[2:]
+        elif key:
+            opts[key] = a if key not in opts else opts[key] + " " + a
+            key = None
+    kind, source = opts.get("kind", "text"), opts.get("source", "").strip()
+    if not source:
+        raise RuntimeError("Nothing to keep.")
+    if kind not in ("file", "link", "text"):
+        raise RuntimeError("Kind must be file, link or text.")
+    title = " ".join(opts.get("title", "").split())[:80] or "Dropped item"
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "item"
+    now = datetime.datetime.now()
+    os.makedirs(SHELF_DIR, mode=0o700, exist_ok=True)
+    path, n = os.path.join(SHELF_DIR, f"{now:%Y-%m-%d}-{slug}.md"), 2
+    while os.path.exists(path):
+        path = os.path.join(SHELF_DIR, f"{now:%Y-%m-%d}-{slug}-{n}.md"); n += 1
+    body = {"file": f"File: {source}", "link": f"Link: {source}", "text": source}[kind]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"# {title}\n\nKept {now:%Y-%m-%d %H:%M} · {kind} · dropped on the notch\n\n{body}\n")
+    os.chmod(path, 0o600)
+    return f"Kept: {title}"
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__); sys.exit(2)
@@ -467,6 +499,7 @@ def main():
             "apps": lambda: ", ".join(sorted(installed_apps())),
             "remember": lambda: do_remember(rest), "forget": lambda: do_forget(rest),
             "awake": lambda: do_awake(rest),
+            "keep": lambda: do_keep(list(argv)),
         }[cmd]()
         print(out)
     except KeyError:
