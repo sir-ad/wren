@@ -1,0 +1,187 @@
+#!/usr/bin/python3 -I
+"""jarvis-agent — track Claude Code sessions for the notch (~/.jarvis/state/agents.json).
+
+  jarvis-agent hook            # reads one Claude Code hook JSON on stdin; silent, always exits 0
+  jarvis-agent list [--json]   # show tracked sessions
+  jarvis-agent clear           # forget every session
+  jarvis-agent install-snippet # print hooks JSON to MERGE into ~/.claude/settings.json (never writes it)
+
+States: working (UserPromptSubmit, PreToolUse), needsYou (Notification), done (Stop).
+SessionEnd removes the session. Entries older than 3 h are dropped.
+`hook` must be fast and must never break a session: it prints nothing on stdout,
+gives up silently on bad input or lock contention, and is cut off after 90 ms.
+"""
+import fcntl, json, os, signal, sys, time
+
+os.umask(0o077)
+DIR = os.path.expanduser("~/.jarvis/state")
+PATH = os.path.join(DIR, "agents.json")
+LOCK = os.path.join(DIR, ".agents.lock")
+MAX_AGE = 3 * 3600
+MAX_STDIN = 256 * 1024
+STATE_FOR_EVENT = {
+    "UserPromptSubmit": "working",
+    "PreToolUse": "working",
+    "Notification": "needsYou",
+    "Stop": "done",
+}
+SNIPPET = {
+    "hooks": {
+        event: [{"hooks": [{"type": "command", "command": "jarvis-agent hook"}]}]
+        for event in ("Notification", "Stop", "UserPromptSubmit", "SessionEnd")
+    }
+}
+
+
+def _bail(*_):
+    os._exit(0)  # hook mode: time limit reached, leave silently
+
+
+def load(now):
+    try:
+        with open(PATH) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [e for e in data if isinstance(e, dict) and now - e.get("ts", 0) < MAX_AGE]
+
+
+def save(entries):
+    os.makedirs(DIR, exist_ok=True)
+    os.chmod(DIR, 0o700)
+    tmp = os.path.join(DIR, f".agents.{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w") as f:
+            json.dump(entries, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, PATH)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+class Lock:
+    """Exclusive lock; in hook mode gives up quickly instead of waiting."""
+
+    def __init__(self, patient):
+        self.patient, self.f = patient, None
+
+    def __enter__(self):
+        os.makedirs(DIR, exist_ok=True)
+        self.f = open(LOCK, "w")
+        deadline = time.monotonic() + (2.0 if self.patient else 0.05)
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() > deadline:
+                    self.f.close()
+                    raise TimeoutError
+                time.sleep(0.005)
+
+    def __exit__(self, *exc):
+        self.f.close()  # closing releases the flock
+        return False
+
+
+def read_hook_input():
+    raw = sys.stdin.buffer.read(MAX_STDIN)
+    data = json.loads(raw.decode("utf-8", "replace"))
+    return data if isinstance(data, dict) else None
+
+
+def cmd_hook():
+    signal.signal(signal.SIGALRM, _bail)
+    signal.setitimer(signal.ITIMER_REAL, 0.09)
+    try:
+        if sys.stdin.isatty():
+            return
+        payload = read_hook_input()
+        if not payload:
+            return
+        event = payload.get("hook_event_name")
+        sid = payload.get("session_id")
+        if not isinstance(event, str) or not isinstance(sid, str) or not sid:
+            return
+        if event != "SessionEnd" and event not in STATE_FOR_EVENT:
+            return
+        now = int(time.time())
+        cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
+        with Lock(patient=False):
+            entries = [e for e in load(now) if e.get("session_id") != sid]
+            if event != "SessionEnd":
+                entry = {
+                    "session_id": sid,
+                    "project": os.path.basename(cwd.rstrip("/")) or "unknown",
+                    "state": STATE_FOR_EVENT[event],
+                    "term": os.environ.get("TERM_PROGRAM") or os.environ.get("__CFBundleIdentifier") or "",
+                    "ts": now,
+                }
+                msg = payload.get("message")
+                if event == "Notification" and isinstance(msg, str):
+                    entry["message"] = msg[:200]
+                entries.append(entry)
+            save(entries)
+    except BaseException:
+        pass  # never let a hook fail the session
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+def cmd_list(as_json):
+    entries = load(int(time.time()))
+    if as_json:
+        print(json.dumps(entries, indent=2))
+        return
+    if not entries:
+        print("No agents tracked.")
+        return
+    for e in sorted(entries, key=lambda e: e.get("ts", 0), reverse=True):
+        line = f"{e.get('project', '?')} · {e.get('state', '?')}"
+        if e.get("message"):
+            line += f"  — {e['message']}"
+        print(line)
+
+
+def cmd_clear():
+    with Lock(patient=True):
+        save([])
+    print("Cleared.")
+
+
+def main(argv):
+    if not argv:
+        print(__doc__)
+        return 0
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "hook":
+        cmd_hook()
+        return 0
+    if cmd == "list":
+        cmd_list("--json" in rest)
+        return 0
+    if cmd == "clear":
+        cmd_clear()
+        return 0
+    if cmd == "install-snippet":
+        print("# Merge these hooks into ~/.claude/settings.json. Don't replace your existing hooks")
+        print("# (e.g. nexus-prime): add these entries next to them.")
+        print(json.dumps(SNIPPET, indent=2))
+        return 0
+    print(f"unknown command: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        code = main(sys.argv[1:])
+    except BaseException as e:
+        print(f"jarvis-agent: {e}", file=sys.stderr)
+        code = 1
+    sys.exit(code)
