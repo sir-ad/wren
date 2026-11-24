@@ -188,43 +188,138 @@ final class AgentWatch {
 
 // MARK: - Hover rows
 
+/// The agents list, as Glance-style cards: the terminal's icon, the project, a status pill and one muted line.
+/// Needs you first, then working, then done. Four rows at most, then "+N more". Click jumps to the terminal.
 struct AgentRows: View {
     @ObservedObject var model: NotchModel
 
-    private func dot(_ s: AgentSession.State) -> Color {
-        switch s { case .needsYou, .asking: return amber; case .done: return mint; case .working: return .white.opacity(0.35) }
-    }
-    private func age(_ d: Date) -> String {
-        let s = max(0, Int(Date().timeIntervalSince(d)))
-        return s < 60 ? "now" : s < 3600 ? "\(s / 60)m" : "\(s / 3600)h"
+    /// Needs you, then working, then done; the newest first within each group.
+    static func ordered(_ s: [AgentSession]) -> [AgentSession] {
+        func rank(_ x: AgentSession) -> Int { x.needsYou ? 0 : (x.state == .working ? 1 : 2) }
+        return s.sorted { a, b in rank(a) != rank(b) ? rank(a) < rank(b) : a.ts > b.ts }
     }
 
     var body: some View {
         if !model.agents.sessions.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Agents").font(.system(size: 12, weight: .semibold)).foregroundColor(.white.opacity(0.7))
-                ForEach(Array(model.agents.sessions.prefix(6).enumerated()), id: \.element.id) { i, s in
-                    Button { AgentWatch.jump(to: s) } label: {
-                        HStack(spacing: 8) {
-                            Circle().fill(dot(s.state)).frame(width: 7, height: 7)
-                            Text(model.sharing ? "Agent \(i + 1)" : s.project)
-                                .font(.system(size: 12.5, weight: .medium)).foregroundColor(.white.opacity(0.9)).lineLimit(1)
-                            if !model.sharing, let a = s.agent, a != "claude-code" {
-                                Text(a).font(.system(size: 9.5, weight: .semibold)).foregroundColor(.white.opacity(0.5))
-                                    .padding(.horizontal, 4).padding(.vertical, 1)
-                                    .background(Capsule().fill(Color.white.opacity(0.08)))
-                            }
-                            if !model.sharing, let m = s.state == .asking ? "asking: \(s.tool ?? "")" : s.message {
-                                Text(m).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.45)).lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            Text(age(s.ts)).font(.system(size: 10.5).monospacedDigit()).foregroundColor(.white.opacity(0.35))
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+            let all = Self.ordered(model.agents.sessions)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Agents")
+                    .font(.system(size: 11, weight: .semibold)).foregroundColor(.white.opacity(0.5))
+                    .padding(.leading, 9)
+                ForEach(Array(all.prefix(4).enumerated()), id: \.element.id) { i, s in
+                    AgentCard(session: s, index: i + 1, sharing: model.sharing, visible: model.visible)
+                }
+                if all.count > 4 {
+                    Text("+\(all.count - 4) more")
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.4))
+                        .padding(.leading, 9)
                 }
             }
+        }
+    }
+}
+
+private struct AgentCard: View {
+    let session: AgentSession
+    let index: Int
+    let sharing: Bool
+    let visible: Bool
+    @State private var hover = false
+
+    private static var icons: [String: NSImage] = [:]
+
+    /// The terminal app's own icon, 16 pt (cached per bundle).
+    private var icon: NSImage? {
+        let id = AgentWatch.bundleID(for: session.term)
+        if let c = Self.icons[id] { return c }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { return nil }
+        let img = NSWorkspace.shared.icon(forFile: url.path)
+        Self.icons[id] = img
+        return img
+    }
+
+    private var secs: Int { max(0, Int(Date().timeIntervalSince(session.ts))) }
+
+    /// The one muted line: the tool and what it wants to run when asking, else the last message.
+    /// Nothing during a screen share.
+    private var subline: String {
+        if sharing { return "" }
+        if session.state == .asking {
+            return [session.tool, session.preview].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        return session.message ?? ""
+    }
+
+    var body: some View {
+        Button { AgentWatch.jump(to: session) } label: {
+            HStack(spacing: 9) {
+                Group {
+                    if let icon { Image(nsImage: icon).resizable() }
+                    else { Image(systemName: "terminal").font(.system(size: 13)).foregroundColor(.white.opacity(0.6)) }
+                }
+                .frame(width: 16, height: 16)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(sharing ? "Agent \(index)" : session.project)
+                        .font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
+                    Text(subline.isEmpty ? " " : subline)
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.45))
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                Spacer(minLength: 6)
+                pill
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 40)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.white.opacity(hover ? 0.06 : 0)))
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hover = $0 }
+    }
+
+    @ViewBuilder private var pill: some View {
+        switch session.state {
+        case .needsYou, .asking:
+            Text("Needs you")
+                .font(.system(size: 10.5, weight: .semibold)).foregroundColor(Color.black.opacity(0.85))
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(amber))
+        case .working:
+            HStack(spacing: 5) {
+                AgentShimmer(text: "Working", visible: visible)
+                Text(secs < 60 ? "<1m" : "\(secs / 60)m")
+                    .font(.system(size: 10.5).monospacedDigit()).foregroundColor(.white.opacity(0.4))
+            }
+        case .done:
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)).foregroundColor(mint)
+                Text(secs < 60 ? "just now" : secs < 3600 ? "\(secs / 60)m ago" : "\(secs / 3600)h ago")
+                    .font(.system(size: 10.5).monospacedDigit()).foregroundColor(.white.opacity(0.5))
+            }
+        }
+    }
+}
+
+/// "Working": muted text with a slow highlight sweeping across. Runs only while the notch is visible.
+private struct AgentShimmer: View {
+    let text: String
+    let visible: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 15, paused: !visible || Motion.reduce)) { tl in
+            let p = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundColor(.white.opacity(0.42))
+                .overlay(
+                    GeometryReader { g in
+                        LinearGradient(colors: [.clear, .white.opacity(0.85), .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: g.size.width * 0.5)
+                            .offset(x: CGFloat(p) * g.size.width * 1.5 - g.size.width * 0.5)
+                    }
+                    .mask(Text(text).font(.system(size: 10.5, weight: .semibold)))
+                )
         }
     }
 }

@@ -1462,7 +1462,7 @@ struct Island: View {
             }
             Spacer(minLength: model.notchWidth > 0 ? model.notchWidth + 8 : 6)
             if model.isOpen && model.phase == .rest && !model.meeting.active && model.cards.isEmpty {
-                ClockReadout()
+                RightEarView(model: model)   // smart right ear (RightEar.swift); replaces the clock
             } else if !(model.phase == .rest && !model.isOpen && model.liveStrip != nil) {
                 rightAccessory
             }
