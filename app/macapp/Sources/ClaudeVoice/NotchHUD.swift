@@ -1269,6 +1269,10 @@ enum Motion {
     static var open: Animation { reduce ? .easeOut(duration: 0.18) : .spring(response: 0.44, dampingFraction: 0.86) }
     static var close: Animation { reduce ? .easeOut(duration: 0.14) : .spring(response: 0.32, dampingFraction: 0.95) }
     static var state: Animation { reduce ? .easeOut(duration: 0.12) : .spring(response: 0.3, dampingFraction: 0.9) }
+    /// Content follows the shape: it fades and slides in ~80 ms after the island starts growing.
+    static var contentIn: Animation { reduce ? .easeOut(duration: 0.12) : .easeOut(duration: 0.22).delay(0.08) }
+    /// Content leaves faster than it arrives, so close feels quicker than open.
+    static var contentOut: Animation { reduce ? .easeOut(duration: 0.1) : .easeIn(duration: 0.1) }
 }
 
 // MARK: - Views
@@ -1400,12 +1404,13 @@ struct Island: View {
                     .padding(.top, 8)
                     .padding(.bottom, 22)
                     .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .offset(y: Motion.reduce ? 0 : -6))
-                            .animation(.easeOut(duration: 0.22).delay(Motion.reduce ? 0 : 0.07)),
-                        removal: .opacity.animation(.easeIn(duration: 0.1))))
+                        insertion: .opacity.combined(with: .offset(y: Motion.reduce ? 0 : -4))
+                            .animation(Motion.contentIn),
+                        removal: .opacity.animation(Motion.contentOut)))
             }
         }
         .frame(width: width, alignment: .top)
+        .animation(Motion.state, value: width)   // widgets arriving widen the sheet smoothly, not in a snap
         .overlay(ScanSweep(color: model.dayPhase.accent, trigger: model.isOpen))
         .colorMultiply(model.dayPhase == .night ? Color(white: 0.84) : .white) // dimmer at night
         .background(
@@ -1440,15 +1445,19 @@ struct Island: View {
     private var header: some View {
         HStack(spacing: 8) {
             if model.isOpen {
-                Wordmark(color: model.dayPhase.accent).transition(.opacity)
+                Wordmark(color: model.dayPhase.accent).transition(.opacity.animation(Motion.contentIn))
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
                 LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
                     .transition(.peek)
             } else {
                 // Still when it's just showing a label (e.g. "In 2 min · Standup"): no idle ticking.
-                Reactor(mode: compactMode, color: compactColor, size: 24,
-                        running: model.visible && model.phase != .rest)
+                if model.phase == .rest {
+                    RestAvatar(model: model, onOpen: onToggle)   // Jarvis's face at rest (Avatar.swift)
+                } else {
+                    Reactor(mode: compactMode, color: compactColor, size: 24,
+                            running: model.visible && model.phase != .rest)
+                }
                 leftLabel
             }
             Spacer(minLength: model.notchWidth > 0 ? model.notchWidth + 8 : 6)
