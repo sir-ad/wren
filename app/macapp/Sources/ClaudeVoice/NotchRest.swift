@@ -75,7 +75,15 @@ struct RestEars: View {
             Image(systemName: i.kind == .timer ? "timer" : "bell.fill")
                 .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)
         case .meeting?: InCallDot()
-        case .music(let m)?: MusicBars(color: model.dayPhase.accent, playing: m.playing)
+        case .music(let m)?:
+            // v6 D7: a soft glow behind the music mark (plans §4). No album art yet: NowPlaying carries none.
+            MusicBars(color: model.dayPhase.accent, playing: m.playing)
+                .frame(width: 20, height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(model.dayPhase.accent.opacity(0.35))
+                        .blur(radius: 10)
+                )
         case .agents(let a)?:
             Image(systemName: a.done ? "checkmark.circle.fill" : "circle.lefthalf.filled")
                 .font(.system(size: 11, weight: .semibold)).foregroundColor(tint)

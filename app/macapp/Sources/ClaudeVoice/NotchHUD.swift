@@ -172,7 +172,7 @@ final class NotchModel: ObservableObject {
     // reflow them), so the closed island at rest grows by at most one `ear` per side, and only
     // while it carries something live. Screens under 1500 pt (a 13" Air) get the left ear only.
 
-    static let ear: CGFloat = 56
+    static let ear: CGFloat = IslandMetrics.wing   // v6 D7: balanced wings (plans §2), 40 pt each side
     var narrowScreen = false
     /// The frontmost app is full screen on the notch's display: rest draws nothing there.
     @Published var fullscreenBelow = false
@@ -1638,6 +1638,7 @@ struct Island: View {
                 Text("\(model.cards.count)")
                     .font(.system(size: 10.5, weight: .bold, design: .rounded))
                     .foregroundColor(.black)
+                    .contentTransition(.numericText())
                     .frame(minWidth: 16, minHeight: 16)
                     .background(Circle().fill(amber))
                     .transition(.scale.combined(with: .opacity))
@@ -2302,6 +2303,7 @@ struct Elapsed: View {
             Text(s < 60 ? "\(s)s" : "\(s / 60)m \(s % 60)s")
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundColor(.white.opacity(0.38))
+                .contentTransition(.numericText())
         }
     }
 }

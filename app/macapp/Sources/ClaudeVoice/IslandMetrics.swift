@@ -15,6 +15,9 @@ enum IslandMetrics {
     static let restBottom: CGFloat = 14
     static let wingLeft: ClosedRange<CGFloat> = 28...40
     static let wingRight: ClosedRange<CGFloat> = 28...56
+    /// Both wings share one width, so the halves balance and the island sits snug to the notch.
+    /// The left holds the avatar or icon, the right holds the value (NotchModel.ear reads this).
+    static let wing: CGFloat = 40
 
     // Detached bubbles
     static let bubbleSize: CGFloat = 24

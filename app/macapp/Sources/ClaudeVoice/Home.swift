@@ -129,11 +129,9 @@ struct HomeZones: View {
 
     private var lastRow: some View {
         HStack(alignment: .center, spacing: 10) {
-            Text(model.reply.replacingOccurrences(of: "\n", with: " "))
-                .font(.system(size: 12.5)).foregroundColor(.white.opacity(0.7))
-                .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentTransition(.opacity)
+            MarqueeLine(text: model.reply.replacingOccurrences(of: "\n", with: " "),
+                        running: model.hovering || model.pinned)
+                .frame(maxWidth: .infinity)
             action("Copy", symbol: "doc.on.doc", color: .white.opacity(0.8)) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(model.reply, forType: .string)
@@ -152,6 +150,45 @@ struct HomeZones: View {
             .background(Capsule().fill(Color.white.opacity(0.08)))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// One line that scrolls sideways when it is longer than its box (plans §5). It rests 0.6 s at each end and
+/// moves at 30 pt/s. It only runs while the island is open (`running`), so nothing loops when it is closed.
+struct MarqueeLine: View {
+    let text: String
+    var running: Bool
+
+    private static let font = NSFont.systemFont(ofSize: 12.5)
+    private static let pause = 0.6
+    private static let speed: Double = 30
+
+    var body: some View {
+        GeometryReader { g in
+            let textW = (text as NSString).size(withAttributes: [.font: Self.font]).width
+            let overflow = max(0, textW - g.size.width)
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !running || overflow == 0)) { tl in
+                Text(text)
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.white.opacity(0.7))
+                    .fixedSize()
+                    .offset(x: -Self.offset(tl.date, overflow: overflow))
+                    .frame(width: g.size.width, alignment: .leading)
+            }
+            .clipped()
+        }
+        .frame(height: 16)
+    }
+
+    /// How far the text has moved: rest, travel to the end, rest, then start over.
+    static func offset(_ date: Date, overflow: CGFloat) -> CGFloat {
+        guard overflow > 0 else { return 0 }
+        let travel = Double(overflow) / speed
+        let cycle = pause + travel + pause
+        let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle)
+        if t < pause { return 0 }
+        if t > pause + travel { return overflow }
+        return CGFloat((t - pause) * speed)
     }
 }
 

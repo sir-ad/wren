@@ -119,6 +119,7 @@ struct AgentsPage: View {
                 Text("\(title.uppercased())  \(items.count)")
                     .font(.system(size: 10, weight: .semibold)).tracking(0.6)
                     .foregroundColor(.white.opacity(0.42))
+                    .contentTransition(.numericText())
                 ForEach(items.prefix(4)) { s in
                     AgentNowRow(session: s)
                 }
