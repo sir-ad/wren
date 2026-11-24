@@ -46,26 +46,40 @@ enum LightCue: String, CaseIterable, Equatable {
 }
 
 private var cueWork: DispatchWorkItem?
+private var lingerWork: DispatchWorkItem?
 private var cueObserver: NSObjectProtocol?
 
 extension NotchModel {
     /// A new cue replaces an older one; a held needsYou isn't displaced by a flash.
+    /// While the cue lasts (+0.3 s) the resting island is kept visible (`cueLinger`); the usual hide rules
+    /// (full screen, screen share) still win, so there it's a no-op. It never opens the HUD.
     func fire(_ c: LightCue) {
         if cue == .needsYou && c != .needsYou { return }
-        cueWork?.cancel()
+        cueWork?.cancel(); lingerWork?.cancel()
         if cue == c { cue = nil }                      // re-fire the same cue: restart the pulse
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            self.cueLinger = true
             self.cue = c
             guard !c.holds else { return }
             let w = DispatchWorkItem { [weak self] in if self?.cue == c { self?.cue = nil } }
             cueWork = w
             DispatchQueue.main.asyncAfter(deadline: .now() + c.duration, execute: w)
+            self.endLinger(after: c.duration + 0.3)
         }
     }
 
     func clearHold() {
-        if cue == .needsYou { cueWork?.cancel(); cue = nil }
+        guard cue == .needsYou else { return }
+        cueWork?.cancel(); cue = nil
+        endLinger(after: 0.3)
+    }
+
+    private func endLinger(after s: Double) {
+        lingerWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in if self?.cue == nil { self?.cueLinger = false } }
+        lingerWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
     }
 
     /// Listen for `com.jarvis.cue` (the CLI hook). Event-driven, no polling.

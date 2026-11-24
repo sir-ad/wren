@@ -87,6 +87,7 @@ final class NotchModel: ObservableObject {
     @Published var peeking = false
     @Published var openCard: String?
     @Published var copied = false
+    @Published var cueLinger = false        // keeps the rest island up for a cue
     @Published var cue: LightCue?           // light language: edge glow (see LightCue.swift)
     @Published var busyDrafts = Set<String>()
     @Published var sharing = false          // screen share detected → never drawn
@@ -235,7 +236,7 @@ final class NotchModel: ObservableObject {
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil
             || (imminentCard != nil && !meeting.active) || liveStrip != nil
-            || (noNotch && !meeting.active)
+            || (noNotch && !meeting.active) || cueLinger
     }
 }
 

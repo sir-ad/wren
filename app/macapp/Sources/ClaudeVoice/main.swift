@@ -2689,6 +2689,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.speaker.enqueue("That step needs your OK. Say go ahead and I'll do it.")
                 }
                 self.hud.model.fire(.needsYou)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 121) { [weak self] in   // approval expired: release the glow
+                    if let self, self.pendingApproval.map({ Date() >= $0.until }) ?? true { self.hud.model.clearHold() }
+                }
                 self.hud.showHint(NotchHint(key: "approval-\(Int(Date().timeIntervalSince1970))", symbol: "hand.raised",
                                             text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
             }
