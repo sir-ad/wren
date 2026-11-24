@@ -174,7 +174,10 @@ struct GalleryDesk<Content: View>: View {
             LinearGradient(colors: [HUDColor.violet.opacity(0.55), HUDColor.ion.opacity(0.35), HUDColor.violet.opacity(0.18)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             Color.black.opacity(0.35)
-            Rectangle().fill(Color.white.opacity(0.10)).frame(height: bar).frame(maxHeight: .infinity, alignment: .top)
+            // The menu bar: a darker strip than the wallpaper, so the "shoulders" beside an open island read as the bar.
+            Rectangle().fill(Color.black.opacity(0.55)).frame(height: bar).frame(maxHeight: .infinity, alignment: .top)
+            Rectangle().fill(Color.white.opacity(0.08)).frame(height: IslandMetrics.keylineWidth)
+                .frame(maxHeight: .infinity, alignment: .top).offset(y: bar - IslandMetrics.keylineWidth)
             NotchShape(topRadius: IslandMetrics.restTop, bottomRadius: IslandMetrics.restBottom)
                 .fill(Color.black).frame(width: notch, height: bar)
             content().frame(maxWidth: .infinity, alignment: .top)
@@ -197,6 +200,18 @@ enum GalleryFixtures {
                      message: nil, tool: tool, preview: preview, agent: agent, title: title, activity: activity, steps: steps)
     }
 
+    /// A stand-in cover: a warm gradient with a disc, so the glow and the 20 pt crop have something to show.
+    static let sampleArt: NSImage = {
+        let img = NSImage(size: NSSize(width: 96, height: 96))
+        img.lockFocus()
+        NSGradient(colors: [NSColor(red: 0.96, green: 0.42, blue: 0.20, alpha: 1), NSColor(red: 0.55, green: 0.12, blue: 0.45, alpha: 1)])?
+            .draw(in: NSRect(x: 0, y: 0, width: 96, height: 96), angle: 315)
+        NSColor(white: 1, alpha: 0.85).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 30, y: 30, width: 36, height: 36)).fill()
+        img.unlockFocus()
+        return img
+    }()
+
     static func upcoming(_ mins: Int, _ title: String = "Payroll sync") -> RightEar.Upcoming {
         RightEar.Upcoming(title: title, start: Date().addingTimeInterval(Double(mins) * 60 + 20),
                           attendees: ["Tara Shaw", "Jordan Lee"], link: "https://teams.microsoft.com/l/meetup-join/x")
@@ -211,12 +226,13 @@ enum GalleryFixtures {
     /// The real ranking over fixture inputs.
     static func inputs(sessions: [AgentSession] = [], finished: String? = nil, meetingIn: Int? = nil, call: Bool = false,
                        waiting w: [RadarItem] = [], music: Bool = false, timer: LiveItem? = nil, hint: NotchHint? = nil,
-                       sharing: Bool = false, promoted: MomentKind? = nil) -> MomentInputs {
+                       sharing: Bool = false, promoted: MomentKind? = nil, art: Bool = false) -> MomentInputs {
         MomentInputs(sessions: sessions, finished: finished,
                      meeting: call ? MeetingState(active: true, app: "Microsoft Teams", title: "Design review",
                                                   since: Date().addingTimeInterval(-12 * 60)) : MeetingState(),
                      upcoming: meetingIn.map { [upcoming($0)] } ?? [], waiting: w,
-                     music: music ? NowPlaying(title: "Weightless", artist: "Marconi Union", app: "Music", playing: true) : nil,
+                     music: music ? NowPlaying(title: "Weightless", artist: "Marconi Union", app: "Music", playing: true,
+                                               artwork: art ? sampleArt : nil, dominant: art ? NowPlayingArtwork.dominantColor(of: sampleArt) : nil) : nil,
                      musicPeek: music, countdown: timer, hint: hint, cardLabel: nil, sharing: sharing, fullscreen: false,
                      now: Date(), promoted: promoted)
     }
@@ -235,8 +251,8 @@ enum GalleryFixtures {
         return m
     }
 
-    static func closed(_ title: String, _ x: MomentInputs, narrow: Bool = false) -> GalleryTile {
-        let m = model(x, narrow: narrow)
+    static func closed(_ title: String, _ x: MomentInputs, narrow: Bool = false, peek: VisorMood? = nil) -> GalleryTile {
+        let m = model(x, narrow: narrow) { $0.eyesPeek = peek }
         return GalleryTile(title, size: closedSize) {
             GalleryDesk(notch: notch, bar: bar) { island(m) }
         }
@@ -263,11 +279,15 @@ enum GalleryFixtures {
         let long = session("a5", "onboarding-service", .working,
                            title: "Refactor the leave-accrual engine so carry-forward caps respect the new statutory rules across all pay groups",
                            activity: "Running a very long migration script against the staging database to verify the new rules", agent: "claude-code", steps: 31)
+        let askLong = session("a6", "onboarding-service", .needsYou, title: "Refactor everything", activity: "Wants to run a script", agent: "claude-code")
+        let askWord = session("a7", "onboarding-service", .needsYou, title: "Tidy the filters", activity: "Wants to run a script", agent: "claude-code")
         let all = [asking, working, working2, done]
 
         let closedTiles: [GalleryTile] = [
             closed("Rest (nothing live: the notch alone)", inputs()),
-            closed("Asking: 1 agent", inputs(sessions: [asking])),
+            closed("Asking: 1 agent (project fits: \"payroll\")", inputs(sessions: [asking])),
+            closed("Asking: project too long, title too long: the icon alone", inputs(sessions: [askLong])),
+            closed("Asking: project too long, short title word (\"Tidy\")", inputs(sessions: [askWord])),
             closed("Asking: 3 agents", inputs(sessions: [asking, session("b", "web", .asking), session("c", "api", .needsYou)])),
             closed("Meeting in 6 min", inputs(meetingIn: 6)),
             closed("In a call: the slim bar (12 min)", inputs(call: true)),
@@ -276,13 +296,18 @@ enum GalleryFixtures {
             closed("Someone waiting 2d", inputs(waiting: [waiting("Freya Nash", hoursAgo: 50)])),
             closed("Agents working (2)", inputs(sessions: [working, working2])),
             closed("Agent done", inputs(finished: "docs")),
-            closed("Music (song changed)", inputs(music: true)),
+            closed("Music (song changed, no cover yet)", inputs(music: true)),
+            closed("Music with album art (20 pt, glow in the cover's colour)", inputs(music: true, art: true)),
+            closed("Eyes peek: agent done (^ ^)", inputs(), peek: .happy),
+            closed("Eyes peek: needs you (amber), over the asking wing", inputs(sessions: [asking]), peek: .needs),
+            closed("Eyes peek: a click on the notch", inputs(), peek: .idle),
             closed("Hint", inputs(hint: NotchHint(key: "k", symbol: "sparkles", text: "Summarise this page?", ask: ""))),
             closed("1 bubble: asking + meeting", inputs(sessions: [asking], meetingIn: 6)),
             closed("2 bubbles: asking + meeting + working", inputs(sessions: [asking, working], meetingIn: 6)),
             closed("2 bubbles: asking + meeting + waiting", inputs(sessions: [asking], meetingIn: 4, waiting: [waiting("Freya Nash", hoursAgo: 30)])),
             closed("Bubble promoted (meeting to the wings)", inputs(sessions: [asking, working], meetingIn: 6, promoted: .meeting)),
             closed("Narrow screen: left wing only", inputs(sessions: [asking]), narrow: true),
+            closed("Narrow screen: long project, icon only", inputs(sessions: [askLong]), narrow: true),
             closed("Screen-share ranking (counts only; drawn here for review)", inputs(sessions: [asking, working], meetingIn: 6, waiting: [waiting("Freya Nash", hoursAgo: 50)], sharing: true)),
         ]
 
