@@ -667,6 +667,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let projectItem = NSMenuItem(title: "", action: #selector(chooseProject), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
+        hud.model.listenForCues()
         if CommandLine.arguments.contains("--write-config-schema") {   // for jarvis-config, without starting Jarvis
             JarvisSettings.writeSchema(); print(JarvisSettings.schemaPath); exit(0)
         }
@@ -2253,6 +2255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let ap = pendingApproval {
             pendingApproval = nil
+            hud.model.clearHold()
             if Date() < ap.until,
                Briefing.clean(raw).range(of: #"^(yes|yeah|yep|sure|ok(ay)?|go ahead|do it|approve(d)?|allow(ed)?( it)?|you can|please do|yes please)( please| jarvis| do it)?$"#,
                                          options: .regularExpression) != nil {
@@ -2685,6 +2688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 if self.speakThisTurn, !display.trimmingCharacters(in: .whitespaces).hasSuffix("?") {
                     self.speaker.enqueue("That step needs your OK. Say go ahead and I'll do it.")
                 }
+                self.hud.model.fire(.needsYou)
                 self.hud.showHint(NotchHint(key: "approval-\(Int(Date().timeIntervalSince1970))", symbol: "hand.raised",
                                             text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
             }

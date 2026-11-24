@@ -87,6 +87,7 @@ final class NotchModel: ObservableObject {
     @Published var peeking = false
     @Published var openCard: String?
     @Published var copied = false
+    @Published var cue: LightCue?           // light language: edge glow (see LightCue.swift)
     @Published var busyDrafts = Set<String>()
     @Published var sharing = false          // screen share detected → never drawn
     @Published var contextApp: String?      // app Jarvis was asked from
@@ -923,6 +924,7 @@ final class JarvisHUD {
             model.phase = p
             model.peeking = false
         }
+        if p == .done { model.fire(.done) } else if case .attention = p { model.fire(.error) }
     }
 
     private func scheduleCollapse(after seconds: Double) {
@@ -1255,11 +1257,11 @@ enum Motion {
 
 // MARK: - Views
 
-private let ion = Color(red: 0.42, green: 0.84, blue: 1.0)
-private let coral = Color(red: 1.0, green: 0.42, blue: 0.36)
-private let amber = Color(red: 1.0, green: 0.74, blue: 0.30)
-private let violet = Color(red: 0.70, green: 0.58, blue: 1.0)
-private let mint = Color(red: 0.45, green: 0.90, blue: 0.62)
+let ion = Color(red: 0.42, green: 0.84, blue: 1.0)
+let coral = Color(red: 1.0, green: 0.42, blue: 0.36)
+let amber = Color(red: 1.0, green: 0.74, blue: 0.30)
+let violet = Color(red: 0.70, green: 0.58, blue: 1.0)
+let mint = Color(red: 0.45, green: 0.90, blue: 0.62)
 
 extension DayPhase {
     /// The light of the moment (see DESIGN.md).
@@ -1402,6 +1404,7 @@ struct Island: View {
                                        startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         )
         .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+        .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
         .opacity(model.visible ? 1 : 0)
         .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
         .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)

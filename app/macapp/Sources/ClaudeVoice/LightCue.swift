@@ -1,0 +1,114 @@
+import SwiftUI
+import AppKit
+
+/// The notch's light language: short glows on the island's edge. Fire from anywhere:
+/// `model.fire(.done)`, or from a shell: `ClaudeVoice --cue done` (distributed notification `com.jarvis.cue`).
+enum LightCue: String, CaseIterable, Equatable {
+    case ack, done, needsYou, copied, captured, charging, error
+
+    enum Shape { case flash, breathe }
+
+    var color: Color {
+        switch self {
+        case .ack: return ion
+        case .done, .charging: return mint
+        case .needsYou: return amber
+        case .copied, .captured: return Color.white.opacity(0.6)
+        case .error: return coral
+        }
+    }
+    /// Seconds a flash stays lit. needsYou holds until `clearHold()`.
+    var duration: Double {
+        switch self {
+        case .ack: return 0.35
+        case .copied, .captured: return 0.45
+        case .done, .error: return 0.6
+        case .charging: return 0.8
+        case .needsYou: return .infinity
+        }
+    }
+    var shape: Shape { self == .needsYou ? .breathe : .flash }
+    var holds: Bool { duration.isInfinite }
+
+    static let notification = Notification.Name("com.jarvis.cue")
+
+    /// `ClaudeVoice --cue <name>` from a terminal: posts the cue to the running app and exits.
+    static func postFromCommandLine() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--cue") else { return }
+        let name = i + 1 < args.count ? args[i + 1] : ""
+        guard LightCue(rawValue: name) != nil || name == "clear" else {
+            FileHandle.standardError.write(Data("cues: \(LightCue.allCases.map(\.rawValue).joined(separator: " ")) clear\n".utf8)); exit(2)
+        }
+        DistributedNotificationCenter.default().postNotificationName(notification, object: name, userInfo: nil, deliverImmediately: true)
+        exit(0)
+    }
+}
+
+private var cueWork: DispatchWorkItem?
+private var cueObserver: NSObjectProtocol?
+
+extension NotchModel {
+    /// A new cue replaces an older one; a held needsYou isn't displaced by a flash.
+    func fire(_ c: LightCue) {
+        if cue == .needsYou && c != .needsYou { return }
+        cueWork?.cancel()
+        if cue == c { cue = nil }                      // re-fire the same cue: restart the pulse
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.cue = c
+            guard !c.holds else { return }
+            let w = DispatchWorkItem { [weak self] in if self?.cue == c { self?.cue = nil } }
+            cueWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + c.duration, execute: w)
+        }
+    }
+
+    func clearHold() {
+        if cue == .needsYou { cueWork?.cancel(); cue = nil }
+    }
+
+    /// Listen for `com.jarvis.cue` (the CLI hook). Event-driven, no polling.
+    func listenForCues() {
+        guard cueObserver == nil else { return }
+        cueObserver = DistributedNotificationCenter.default().addObserver(forName: LightCue.notification, object: nil, queue: .main) { [weak self] n in
+            guard let name = n.object as? String else { return }
+            if name == "clear" { self?.clearHold(); return }
+            if let c = LightCue(rawValue: name) { self?.fire(c) }
+        }
+    }
+}
+
+/// 1.5 pt stroke on the island edge plus a soft glow. Reduce Motion: a plain 0.15 s fade, no breathe.
+private struct LightCueGlow<S: Shape>: ViewModifier {
+    let cue: LightCue?
+    let active: Bool          // island visible; the breathe only runs while it is
+    let shape: S
+    @State private var last: LightCue = .ack
+    @State private var lit = false
+
+    func body(content: Content) -> some View {
+        content.overlay(
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: !(cue?.shape == .breathe && active && !Motion.reduce))) { tl in
+                let breathing = cue?.shape == .breathe && !Motion.reduce
+                let k = breathing ? 0.65 + 0.35 * sin(tl.date.timeIntervalSinceReferenceDate * .pi) : 1   // 2 s cycle
+                ZStack {
+                    shape.stroke(last.color, lineWidth: 6).blur(radius: 6).opacity(0.55)
+                    shape.stroke(last.color, lineWidth: 1.5)
+                }
+                .opacity(lit && active ? k : 0)
+            }
+            .allowsHitTesting(false)
+        )
+        .onChange(of: cue) { c in
+            if let c { last = c }
+            withAnimation(Motion.reduce ? .easeInOut(duration: 0.15) : (c == nil ? .easeIn(duration: 0.25) : .easeOut(duration: 0.1))) { lit = c != nil }
+        }
+    }
+}
+
+extension View {
+    func lightCue<S: Shape>(_ cue: LightCue?, active: Bool = true, in shape: S) -> some View {
+        modifier(LightCueGlow(cue: cue, active: active, shape: shape))
+    }
+}
