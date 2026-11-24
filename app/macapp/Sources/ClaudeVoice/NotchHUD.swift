@@ -1493,6 +1493,12 @@ struct Island: View {
                         lineWidth: IslandMetrics.keylineWidth)
         )
         .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+        .overlay {
+            // v6 D6: the thinking aura, only while Jarvis is thinking or speaking (Aura.swift).
+            if model.phase == .thinking || model.phase == .speaking {
+                ThinkingAura(topRadius: topRadius, bottomRadius: bottomRadius)
+            }
+        }
         .opacity(model.visible ? 1 : 0)
         .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
         .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)
