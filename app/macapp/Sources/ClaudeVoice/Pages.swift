@@ -69,6 +69,44 @@ struct IslandPages<Home: View>: View {
     }
 }
 
+/// Ids the Home hero and the compact page header share, so the header animates between pages.
+enum PageHeaderID { static let mark = "page-mark"; static let title = "page-title" }
+
+extension View {
+    /// `matchedGeometryEffect` when a namespace is given, else the view unchanged.
+    @ViewBuilder func matched(_ id: String, in ns: Namespace.ID?) -> some View {
+        if let ns { matchedGeometryEffect(id: id, in: ns) } else { self }
+    }
+}
+
+/// Agents and Shelf's one-line header: the eyes mark and "Agents · 4" in `Typo.title`. Home keeps the greeting
+/// (the hero row); the two share a namespace, so the mark and the title glide between them.
+struct PageHeader: View {
+    var page: IslandPage
+    var agents: Int
+    /// The gallery passes the shelf fixtures; the app reads the folder when the Shelf page opens.
+    var shelf: [ShelfEntry]? = nil
+    var color: Color
+    var ns: Namespace.ID
+    @State private var kept = 0
+
+    private var count: Int { page == .agents ? agents : (page == .shelf ? kept : 0) }
+
+    var body: some View {
+        HStack(spacing: IslandMetrics.rowGap) {
+            Reactor(mode: .idle, color: color, size: IslandMetrics.headerMark, running: false)
+                .matched(PageHeaderID.mark, in: ns)
+            Text(count > 0 ? "\(page.title) · \(count)" : page.title)
+                .typoTitle().lineLimit(1).islandNumber()
+                .matched(PageHeaderID.title, in: ns)
+            Spacer(minLength: 0)
+        }
+        .frame(height: IslandMetrics.headerMark)
+        .accessibilityElement(children: .combine)
+        .task(id: page) { if page == .shelf { kept = shelf?.count ?? ShelfPage.load().count } }
+    }
+}
+
 /// The page dots, in the header: the current page is a short pill, the others dots. Tap one to go there.
 struct PageDots: View {
     @ObservedObject var model: NotchModel
@@ -140,7 +178,6 @@ struct ShelfPage: View {
                 .transition(.islandIn)
             } else {
                 VStack(alignment: .leading, spacing: IslandMetrics.gap) {
-                    Text("Kept  \(shown.count)").typoMicro().islandNumber().padding(.leading, IslandMetrics.gap)
                     ForEach(Array(shown.prefix(IslandMetrics.shelfRows).enumerated()), id: \.element.id) { i, e in
                         Button { NSWorkspace.shared.open(e.url) } label: {
                             HStack(spacing: IslandMetrics.rowGap) {

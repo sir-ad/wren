@@ -100,6 +100,16 @@ enum IslandMetrics {
     static let badge: CGFloat = 12
     /// Page dots in the header.
     static let dot: CGFloat = 5
+    /// The hero row's mark: full size, and the smaller one while an answer is on screen.
+    static let heroMark: CGFloat = 52
+    static let heroMarkQuiet: CGFloat = 40
+    /// A compact page header's mark (Agents, Shelf).
+    static let headerMark: CGFloat = 28
+    /// A chip's padding (the "from Mail" tag).
+    static let chipPadH: CGFloat = 7
+    static let chipPadV: CGFloat = 2
+    /// The quote's author line sits this much smaller than the quote.
+    static let quoteAuthorStep: CGFloat = 2.5
 }
 
 /// The state colours, by meaning. Hue is only ever state: nothing else gets a colour.
@@ -129,7 +139,7 @@ enum IslandColor {
 extension IslandMetrics {
     /// The width of a short string in `Typo.meta` (semibold digits), for sizing a wing.
     static func textWidth(_ s: String) -> CGFloat {
-        let f = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        let f = NSFont.systemFont(ofSize: Typo.metaSize, weight: .semibold)
         return ceil((s as NSString).size(withAttributes: [.font: f]).width)
     }
 }
@@ -144,22 +154,32 @@ enum IslandInk {
     static let micro = Color.white.opacity(0.45)
 }
 
-/// The island's type: SF Pro Rounded, four steps. Numbers add `.monospacedDigit()` +
-/// `.contentTransition(.numericText())` (use `Text.islandNumber()`).
+/// The island's type: SF Pro Rounded, four steps plus the reading and quote voices. Numbers add `.monospacedDigit()` +
+/// `.contentTransition(.numericText())` (use `Text.islandNumber()`). Sizes are constants so a view never writes one.
 enum Typo {
+    static let titleSize: CGFloat = 15
+    static let bodySize: CGFloat = 13
+    static let metaSize: CGFloat = 11
+    static let microSize: CGFloat = 10
+
     /// 15 semibold: a block's headline.
-    static let title = Font.system(size: 15, weight: .semibold, design: .rounded)
+    static let title = Font.system(size: titleSize, weight: .semibold, design: .rounded)
     /// 13 medium: a line of content.
-    static let body = Font.system(size: 13, weight: .medium, design: .rounded)
+    static let body = Font.system(size: bodySize, weight: .medium, design: .rounded)
     /// 11 medium at 55%: secondary lines (pair with `IslandInk.meta`).
-    static let meta = Font.system(size: 11, weight: .medium, design: .rounded)
+    static let meta = Font.system(size: metaSize, weight: .medium, design: .rounded)
     /// 10 semibold caps, tracking 0.4, at 45% (pair with `IslandInk.micro`).
-    static let micro = Font.system(size: 10, weight: .semibold, design: .rounded)
+    static let micro = Font.system(size: microSize, weight: .semibold, design: .rounded)
     static let microTracking: CGFloat = 0.4
+    /// 15 regular: a spoken answer on screen (the reading voice; `title` is the same size, one weight lighter).
+    static let answer = Font.system(size: titleSize, weight: .regular, design: .rounded)
+    static let answerLineSpacing: CGFloat = 4.5
+    /// A quote in New York italic, at the size its context asks for (14 in a moment, 15 on the focus panel, 12.5 dimmed).
+    static func quote(_ size: CGFloat = 14) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
     /// `body` for measuring text (the marquee): the same size, weight and design as `Typo.body`.
     static var nsBody: NSFont {
-        let f = NSFont.systemFont(ofSize: 13, weight: .medium)
-        return f.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 13) } ?? f
+        let f = NSFont.systemFont(ofSize: bodySize, weight: .medium)
+        return f.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: bodySize) } ?? f
     }
 }
 

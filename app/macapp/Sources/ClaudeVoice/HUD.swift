@@ -139,28 +139,32 @@ struct HeroRow: View {
     var subtitleLines = 1
     var running = true
     var quiet = false          // answers: the question steps back, the answer leads
+    /// Shared with `PageHeader` (Pages.swift): moving to Agents or Shelf shrinks this row into the compact header.
+    var ns: Namespace.ID? = nil
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            Reactor(mode: mode, color: color, size: quiet ? 40 : 52, running: running)
+        HStack(alignment: .center, spacing: IslandMetrics.pad) {
+            Reactor(mode: mode, color: color, size: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
+                .matched(PageHeaderID.mark, in: ns)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.system(size: quiet ? 13 : 16, weight: quiet ? .medium : .semibold))
+                    .font(quiet ? Typo.body : Typo.title)
                     .foregroundColor(.white.opacity(quiet ? 0.55 : 0.96))
                     .lineLimit(quiet ? 1 : titleLines)
                     .fixedSize(horizontal: false, vertical: true)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                        .font(Typo.meta.monospacedDigit())
                         .foregroundColor(color.opacity(0.85))
                         .lineLimit(subtitleLines)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .matched(PageHeaderID.title, in: ns)
             Spacer(minLength: 0)
             if let readout {
                 Text(readout)
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .font(Typo.meta.monospacedDigit())
                     .foregroundColor(.white.opacity(0.4))
             }
         }
@@ -205,7 +209,7 @@ struct ScanSweep: View {
                 .opacity(alpha)
         }
         .allowsHitTesting(false)
-        .onChange(of: trigger) { on in
+        .onChange(of: trigger) { _, on in
             guard on, !Motion.reduce else { return }
             y = -0.1; alpha = 1
             withAnimation(.easeOut(duration: 0.75)) { y = 1.1 }
@@ -216,12 +220,9 @@ struct ScanSweep: View {
 
 /// A divider with a small leading tick, like an instrument scale.
 struct HUDRule: View {
-    var color: Color
+    var color: Color = .clear    // kept for callers; the rule is neutral (a state-coloured tick read as a stray dash)
     var body: some View {
-        HStack(spacing: 6) {
-            Rectangle().fill(color.opacity(0.8)).frame(width: 10, height: 1.5)
-            Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1)
-        }
+        Rectangle().fill(IslandMetrics.fill1).frame(height: IslandMetrics.keylineWidth)
     }
 }
 
