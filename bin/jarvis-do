@@ -17,6 +17,7 @@
   jarvis-do remember <fact>                  keep a durable fact about the user (~/.jarvis/memory/MEMORY.md)
   jarvis-do forget last|<words>              drop the last remembered fact, or the one matching the words
   jarvis-do apps                             list installed apps
+  jarvis-do awake <on|off|30m|2h>            keep the Mac awake (caffeinate); "off" stops it; a time ends it by itself
 
 Prints one short line describing what happened (Jarvis speaks it). Exit 0 on success.
 Never sends, deletes, buys or types secrets; those stay with the user.
@@ -26,11 +27,13 @@ import difflib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import urllib.request
 
 HOME = os.path.expanduser("~")
+AWAKE_PID = os.path.join(HOME, ".jarvis", "state", "awake.pid")
 APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
             "/Applications/Utilities", os.path.join(HOME, "Applications")]
 ALIASES = {"teams": "Microsoft Teams", "outlook": "Microsoft Outlook", "word": "Microsoft Word",
@@ -198,6 +201,81 @@ def do_timer(arg):
     live_add("timer", label, end)
     pretty = f"{int(mins)} minute" + ("" if mins == 1 else "s") if mins.is_integer() else f"{mins} minutes"
     return f"Timer set for {pretty}."
+
+
+def _live_remove(kind):
+    """Drop every live.json item of one kind (the app's file watcher picks the change up)."""
+    import tempfile
+    path = os.path.join(HOME, ".jarvis", "state", "live.json")
+    try:
+        items = json.load(open(path))
+    except Exception:
+        return
+    items = [i for i in items if i.get("kind") != kind]
+    d = os.path.dirname(path)
+    fd, tmp = tempfile.mkstemp(dir=d); os.close(fd)
+    json.dump(items, open(tmp, "w")); os.replace(tmp, path)
+
+
+def _awake_pid():
+    """The running caffeinate we started, or None. Checks the process name, so a reused pid isn't killed."""
+    try:
+        pid = int(open(AWAKE_PID).read().strip())
+        comm = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return None
+    return pid if comm.endswith("caffeinate") else None
+
+
+def _awake_stop():
+    pid = _awake_pid()
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        os.remove(AWAKE_PID)
+    except OSError:
+        pass
+    _live_remove("awake")
+    return pid is not None
+
+
+def do_awake(arg):
+    a = arg.strip().lower()
+    if a == "off":
+        return "Stopped keeping the Mac awake." if _awake_stop() else "The Mac isn't being kept awake."
+    if a == "on":
+        secs = None
+    else:
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?)?", a)
+        if not m:
+            raise RuntimeError("Say on, off, or a time like 30m or 2h.")
+        secs = int(float(m.group(1)) * (3600 if (m.group(2) or "m").startswith("h") else 60))
+        if secs < 1:
+            raise RuntimeError("That's too short to matter.")
+    _awake_stop()                                    # one at a time: a new request replaces the old one
+    # caffeinate -d keeps the display on, -i stops idle sleep. -t ends it after the time, if one was given.
+    cmd = ["/usr/bin/caffeinate", "-di"] + (["-t", str(secs)] if secs else [])
+    p = subprocess.Popen(cmd, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.makedirs(os.path.dirname(AWAKE_PID), mode=0o700, exist_ok=True)
+    fd = os.open(AWAKE_PID, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, str(p.pid).encode()); os.close(fd)
+    # Open-ended runs get a far end time; the notch shows "on" for those, not a countdown.
+    end = datetime.datetime.now() + datetime.timedelta(seconds=secs or 10 * 365 * 86400)
+    live_add("awake", "Keep awake" if secs else "Keeping awake", end)
+    if not secs:
+        return "Keeping the Mac awake until you say stop."
+    if secs >= 3600 and secs % 3600 == 0:
+        n, unit = secs // 3600, "hour"
+    elif secs >= 60 and secs % 60 == 0:
+        n, unit = secs // 60, "minute"
+    else:
+        n, unit = secs, "second"
+    return f"Keeping the Mac awake for {n} {unit}{'' if n == 1 else 's'}."
 
 
 def parse_when(argv):
@@ -388,6 +466,7 @@ def main():
             "wifi": lambda: do_wifi(rest), "window": lambda: do_window(rest), "shortcut": lambda: do_shortcut(rest),
             "apps": lambda: ", ".join(sorted(installed_apps())),
             "remember": lambda: do_remember(rest), "forget": lambda: do_forget(rest),
+            "awake": lambda: do_awake(rest),
         }[cmd]()
         print(out)
     except KeyError:
