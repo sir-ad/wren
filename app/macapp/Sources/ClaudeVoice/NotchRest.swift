@@ -268,36 +268,35 @@ struct RestLine: View {
         let n = next(now)
         // "9:53", not "9:53 AM": the hour of the day is obvious from where you are in it.
         let time = Self.clock.string(from: now)
-        return HStack(spacing: 9) {
+        return HStack(spacing: IslandMetrics.rowGap) {
             Reactor(mode: model.dayPhase == .night ? .sleep : .idle,
                     color: model.cards.contains { $0.draft != nil } ? amber : model.dayPhase.accent,
                     size: 18, running: false)
             Text(time)
-                .font(.system(size: 13, weight: .semibold).monospacedDigit())
-                .foregroundColor(.white.opacity(0.95))
+                .font(Typo.body.weight(.semibold)).islandNumber()
+                .foregroundStyle(IslandInk.title)
                 .fixedSize()
             if let n {
-                Rectangle().fill(Color.white.opacity(0.2)).frame(width: 1, height: 12)
+                Rectangle().fill(IslandMetrics.fill3).frame(width: IslandMetrics.keylineWidth, height: IslandMetrics.glyph)
                 Text(n.title)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.white.opacity(0.74))
+                    .font(Typo.meta).foregroundStyle(IslandInk.body)
                     .lineLimit(1).truncationMode(.tail)
                 Text(n.when)
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .foregroundColor(n.tint)
+                    .font(Typo.meta.weight(.semibold)).islandNumber()
+                    .foregroundStyle(n.tint)
                     .fixedSize()
             } else if Memory.offRecord {
-                Rectangle().fill(Color.white.opacity(0.2)).frame(width: 1, height: 12)
+                Rectangle().fill(IslandMetrics.fill3).frame(width: IslandMetrics.keylineWidth, height: IslandMetrics.glyph)
                 Label("Off the record", systemImage: "eye.slash")
-                    .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.74))
+                    .font(Typo.meta).foregroundStyle(IslandInk.body)
             }
             if n != nil, Memory.offRecord {
-                Image(systemName: "eye.slash").font(.system(size: 10, weight: .semibold)).foregroundColor(.white.opacity(0.6))
+                Image(systemName: "eye.slash").font(.system(size: IslandMetrics.actionGlyph, weight: .semibold, design: .rounded)).foregroundStyle(IslandInk.meta)
                     .help("Off the record: nothing is being kept")
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, 12).padding(.trailing, 14)
+        .padding(.leading, IslandMetrics.rowInset).padding(.trailing, IslandMetrics.pad)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel([time, n?.spoken, Memory.offRecord ? "off the record" : nil].compactMap { $0 }.joined(separator: ". "))
     }

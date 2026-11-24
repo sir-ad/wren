@@ -270,7 +270,8 @@ enum GalleryFixtures {
             closed("Asking: 1 agent", inputs(sessions: [asking])),
             closed("Asking: 3 agents", inputs(sessions: [asking, session("b", "web", .asking), session("c", "api", .needsYou)])),
             closed("Meeting in 6 min", inputs(meetingIn: 6)),
-            closed("In a call (12 min)", inputs(call: true)),
+            closed("In a call: the slim bar (12 min)", inputs(call: true)),
+            closed("In a call + agent asking: asking takes the wings, the call is a bubble", inputs(sessions: [asking], call: true)),
             closed("Timer 4:59", inputs(timer: LiveItem(kind: .timer, label: "Tea", start: Date(), end: Date().addingTimeInterval(299)))),
             closed("Someone waiting 2d", inputs(waiting: [waiting("Freya Nash", hoursAgo: 50)])),
             closed("Agents working (2)", inputs(sessions: [working, working2])),
@@ -308,7 +309,7 @@ enum GalleryFixtures {
                 ]
             },
             open("Shelf page: empty", inputs()) { $0.page = .shelf },
-            open("Aura on (thinking)", size: tallSize, inputs()) { m in
+            open("Aura on (thinking)", size: CGSize(width: 680, height: 220), inputs()) { m in
                 m.hovering = false; m.phase = .thinking; m.heard = "What's on my plate this afternoon?"
                 m.turnStart = Date().addingTimeInterval(-6); m.activity = NotchActivity(symbol: "calendar", text: "Reading your calendar")
             },

@@ -19,7 +19,7 @@ enum IslandMetrics {
     /// A glyph wing is its minimum plus this (the glyph is 12 pt: 28 + 8 = 36).
     static let wingLeftGlyphExtra: CGFloat = 8
     /// Space either side of a wing's content, so a value never touches the notch or the edge.
-    static let wingInset: CGFloat = 8
+    static let wingInset: CGFloat = 10
     /// Both wings share one width, so the halves balance and the island sits snug to the notch.
     /// The left holds the avatar or icon, the right holds the value (NotchModel.ear reads this).
     static let wing: CGFloat = 40

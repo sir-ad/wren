@@ -121,7 +121,9 @@ enum Moment {
     static func state(_ slots: [MomentSlot], narrow: Bool = false) -> IslandState {
         var s = IslandState(slots: slots)
         guard let w = slots.first else { return s }
-        let left = IslandMetrics.wingLeft.lowerBound + IslandMetrics.wingLeftGlyphExtra
+        // A solid mark or a person's initials is a bigger shape: it gets the wide wing.
+        let big = w.initials != nil || w.kind == .agentAsking
+        let left = big ? IslandMetrics.wingLeft.upperBound : IslandMetrics.wingLeft.lowerBound + IslandMetrics.wingLeftGlyphExtra
         let right: CGFloat
         if let v = w.value ?? (w.clock != nil ? "00:00" : nil) {
             right = min(max(IslandMetrics.textWidth(v) + 2 * IslandMetrics.wingInset, IslandMetrics.wingRight.lowerBound),
@@ -132,9 +134,6 @@ enum Moment {
         s.wingWidths = (min(left, IslandMetrics.wingLeft.upperBound), right)
         return s
     }
-
-    /// Ranked slots for the model right now (tests and the gallery use `rank` directly).
-    static func now(_ model: NotchModel, at now: Date = Date()) -> [MomentSlot] { rank(inputs(model, at: now)) }
 
     /// Pure ranking. Keep the order above in step with the doc comment at the top of this file.
     static func rank(_ x: MomentInputs) -> [MomentSlot] {

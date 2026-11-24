@@ -235,7 +235,8 @@ final class NotchModel: ObservableObject {
     /// In a call with nothing to say right now: a slim progress bar, out of Teams' way.
     var slimMeeting: Bool {
         guard phase == .rest, !isOpen, hint == nil, meeting.active, case .meeting = liveStrip else { return false }
-        return true
+        // Something more urgent than the call (an agent asking, a timer) takes the wings; the call becomes a bubble.
+        return (island.slots.first?.kind ?? .liveCall) == .liveCall
     }
 
     /// Compact label: the most time-sensitive card (meeting/alert), else the newest.
@@ -1522,8 +1523,7 @@ struct Island: View {
                     .padding(.top, IslandMetrics.gap)
                     .padding(.bottom, IslandMetrics.pad)
                     .transition(.asymmetric(
-                        insertion: .opacity.combined(with: .offset(y: Motion.reduce ? 0 : -4))
-                            .animation(Motion.contentIn),
+                        insertion: AnyTransition.islandIn.animation(Motion.contentIn),
                         removal: .opacity.animation(Motion.contentOut)))
                     .opacity(model.hovering ? 1 - 0.3 * pull : 1)   // v6 D5: content dims to 0.7 while a swipe-up closes it
             }
@@ -1586,7 +1586,7 @@ struct Island: View {
                 if model.phase == .rest {
                     RestAvatar(model: model, onOpen: onToggle).matchedGeometryEffect(id: "avatar", in: avatarNS)
                 }
-                Wordmark(color: model.dayPhase.accent).transition(.opacity.animation(Motion.contentIn))
+                Wordmark(color: model.dayPhase.accent).transition(AnyTransition.islandIn.animation(Motion.contentIn))
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
                 LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
