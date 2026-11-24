@@ -24,6 +24,10 @@ struct NowPlaying: Equatable {
     var artist: String
     var app: String          // "Music" | "Spotify"
     var playing: Bool
+    /// The cover (NowPlayingArt.swift), once the player has handed it over; nil until then, or for a stream without one.
+    var artwork: NSImage? = nil
+    /// The cover's colour: the glow behind it in the wing.
+    var dominant: Color? = nil
 }
 
 final class LiveSources {
@@ -32,6 +36,7 @@ final class LiveSources {
     var onMusic: (NowPlaying?) -> Void = { _ in }
 
     private var source: DispatchSourceFileSystemObject?
+    private var artKey = ""      // the track whose cover we want (NowPlayingArt.swift)
     private var dueTimers: [String: Timer] = [:]
     private let path = NSString(string: "~/.jarvis/state/live.json").expandingTildeInPath
 
@@ -62,8 +67,24 @@ final class LiveSources {
         guard let info else { return }
         let state = (info["Player State"] as? String ?? "").lowercased()
         let title = info["Name"] as? String ?? ""
-        if state == "stopped" || title.isEmpty { onMusic(nil); return }
-        onMusic(NowPlaying(title: title, artist: info["Artist"] as? String ?? "", app: app, playing: state == "playing"))
+        if state == "stopped" || title.isEmpty { artKey = ""; onMusic(nil); return }
+        var song = NowPlaying(title: title, artist: info["Artist"] as? String ?? "", app: app, playing: state == "playing")
+        let key = NowPlayingArtwork.key(app: app, title: title, artist: song.artist, album: info["Album"] as? String ?? "")
+        artKey = key
+        if let art = NowPlayingArtwork.cached(key) {
+            song.artwork = art.image; song.dominant = art.dominant
+            onMusic(song)
+            return
+        }
+        onMusic(song)
+        // The notification carries no picture: ask the player once for this track, then send the same song with its cover.
+        guard song.playing else { return }
+        NowPlayingArtwork.fetch(app: app, key: key) { [weak self] art in
+            guard let self, self.artKey == key else { return }   // the track changed while we were fetching
+            var withArt = song
+            withArt.artwork = art.image; withArt.dominant = art.dominant
+            self.onMusic(withArt)
+        }
     }
 
     private func load() {
