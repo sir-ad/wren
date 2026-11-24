@@ -2243,6 +2243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// if the local model escalates or fails), otherwise Claude.
     private func runTurn(_ raw: String, context: WorkContext = WorkContext()) {
         if Silence.killed { return }
+        Router.decide(raw, context: context, inMeeting: meeting.active)   // v5: logs the lane to router.jsonl
         var text = raw
         if !screenLocked { Trace.heard(raw) }   // local Jev log only (JevLog.swift)
         // "That's all, Jarvis" / "thanks, that's it": close the floor (attention mode off until next time).
