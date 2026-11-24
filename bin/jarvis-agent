@@ -13,7 +13,7 @@ SessionEnd removes the session. Entries older than 3 h are dropped.
 `hook` must be fast and must never break a session: it prints nothing on stdout,
 gives up silently on bad input or lock contention, and is cut off after 90 ms.
 """
-import fcntl, json, os, plistlib, select, signal, sys, time
+import ctypes, fcntl, json, os, plistlib, select, signal, socket, struct, sys, time
 
 os.umask(0o077)
 DIR = os.path.expanduser("~/.jarvis/state")
@@ -49,9 +49,18 @@ SNIPPET = {
 # The docs don't say whether the normal dialog is drawn while this hook still runs, so we assume it is NOT
 # (the dialog can wait for us): the app answers `pass` at once when you're already in that terminal.
 # We never use permission_suggestions / updatedPermissions: no "always allow" from here.
+#
+# Who may answer (T5b): any process of yours can write files here, so files can't carry a decision. `ask` owns a
+# per-ask AF_UNIX socket instead and accepts ONE kind of peer: the kernel-reported pid (LOCAL_PEERPID) must equal
+# the pid in ask-ready AND its executable (proc_pidpath) must be exactly APP_EXE. Everyone else is closed on the
+# spot and we keep waiting. The ask file holds only {id, sock, ts}: the tool/preview text the panel shows is sent
+# over that verified connection, so it can't be rewritten on disk. There is no answer file, and no env/flag override.
 ASK_DIR = os.path.join(DIR, "agent-asks")
-ANSWER_DIR = os.path.join(DIR, "agent-answers")
+SOCK_DIR = os.path.join(DIR, "agent-sock")
 READY = os.path.join(DIR, "ask-ready")   # "<pid>" written by the app while it is able to show asks
+APP_EXE = "/Applications/ClaudeVoice.app/Contents/MacOS/ClaudeVoice"
+LOCAL_PEERPID = 0x002                    # getsockopt(SOL_LOCAL=0, LOCAL_PEERPID)
+SUN_PATH_MAX = 103
 PREFS = os.path.expanduser("~/Library/Preferences/dev.bernardo.claudevoice.plist")
 ASK_MAX_WAIT = 45
 ASK_DEFAULT_WAIT = 20
@@ -116,41 +125,87 @@ def set_session_state(sid, project, term, state, **extra):
         pass
 
 
-def wait_for_answer(path, deadline):
-    """Block until `path` shows up or the deadline passes. kqueue on the answers directory: no sleep loop."""
-    def read():
-        try:
-            st = os.stat(path)
-            if st.st_uid != os.getuid():
-                return None
-            with open(path) as f:
-                d = json.load(f)
-            return d if isinstance(d, dict) else None
-        except (OSError, ValueError):
-            return None
+def peer_pid(conn):
+    return struct.unpack("i", conn.getsockopt(0, LOCAL_PEERPID, 4))[0]
 
-    os.makedirs(ANSWER_DIR, mode=0o700, exist_ok=True)
-    fd = os.open(ANSWER_DIR, os.O_RDONLY)
-    kq = select.kqueue()
+
+def pid_path(pid):
+    libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+    buf = ctypes.create_string_buffer(4096)
+    n = libproc.proc_pidpath(ctypes.c_int(pid), buf, ctypes.c_uint32(4096))
+    return buf.value.decode("utf-8", "replace") if n > 0 else ""
+
+
+def ready_pid():
     try:
-        ev = select.kevent(fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                           fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_ATTRIB | select.KQ_NOTE_RENAME)
-        kq.control([ev], 0, 0)          # register first, then look: an answer written in between isn't missed
-        while True:
-            d = read()
-            if d is not None:
-                return d
-            left = deadline - time.monotonic()
-            if left <= 0:
-                return None
-            kq.control(None, 1, min(left, 5.0))
-    finally:
-        kq.close()
-        os.close(fd)
+        with open(READY) as f:
+            return int(f.read().split()[0])
+    except Exception:
+        return -1
+
+
+def log_line(msg):
+    try:
+        with open(os.path.expanduser("~/.jarvis/jarvis.log"), "a") as f:
+            f.write("%s  hook: %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
+def peer_is_app(conn):
+    """True only for the real ClaudeVoice process that is registered in ask-ready. Any error: False."""
+    pid, path = -1, ""
+    try:
+        pid = peer_pid(conn)
+        path = pid_path(pid)
+        if pid > 0 and pid == ready_pid() and path == APP_EXE:
+            return True
+    except Exception:
+        pass
+    log_line("agent-ask: rejected a connection from pid %s (%s)" % (pid, path or "unknown"))
+    return False
+
+
+def wait_for_answer(listener, info, deadline):
+    """Wait for the verified app to connect, send it `info`, then wait for one line: allow | deny | pass.
+    Returns the decision string or None (timeout / app gone / garbage). select(), no sleep loop."""
+    conn, buf = None, b""
+    listener.setblocking(False)
+    while True:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        readable, _, _ = select.select([listener] + ([conn] if conn else []), [], [], min(left, 5.0))
+        for s in readable:
+            if s is listener:
+                try:
+                    c, _ = listener.accept()
+                except OSError:
+                    continue
+                if conn is None and peer_is_app(c):
+                    try:
+                        c.settimeout(1.0)
+                        c.sendall((json.dumps(info) + "\n").encode())
+                        conn = c
+                    except OSError:
+                        c.close()
+                else:
+                    c.close()            # not the app (or a second connection): drop it, keep waiting
+            else:
+                try:
+                    data = conn.recv(64)
+                except OSError:
+                    return None
+                if not data:
+                    return None          # the app hung up without answering
+                buf += data
+                if b"\n" in buf or len(buf) >= 16:
+                    word = buf.split(b"\n")[0].strip().decode("ascii", "replace")
+                    return word if word in ("allow", "deny", "pass") else None
 
 
 def cmd_ask():
-    out, ask_path, ans_path, sid, project, term = None, None, None, None, "unknown", ""
+    out, ask_path, sock_path, listener, sid, project, term = None, None, None, None, None, "unknown", ""
 
     def _term(*_):
         raise SystemExit(0)
@@ -174,21 +229,27 @@ def cmd_ask():
         term = os.environ.get("TERM_PROGRAM") or os.environ.get("__CFBundleIdentifier") or ""
         wait = ask_wait()
         preview = preview_of(tool, payload.get("tool_input"))
-        aid = "%s-%d" % ("".join(c for c in sid if c.isalnum())[:12], time.time_ns() // 1000)
+        aid = "%s-%s" % ("".join(c for c in sid if c.isalnum())[:8], os.urandom(4).hex())
         ask_path = os.path.join(ASK_DIR, aid + ".json")
-        ans_path = os.path.join(ANSWER_DIR, aid + ".json")
+        sock_path = os.path.join(SOCK_DIR, aid + ".sock")
+        if len(sock_path.encode()) > SUN_PATH_MAX:
+            sock_path = None             # path too long for AF_UNIX: can't ask safely, normal prompt
+            return
         os.makedirs(ASK_DIR, mode=0o700, exist_ok=True)
-        os.makedirs(ANSWER_DIR, mode=0o700, exist_ok=True)
+        os.makedirs(SOCK_DIR, mode=0o700, exist_ok=True)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(sock_path)
+        os.chmod(sock_path, 0o600)
+        listener.listen(4)
         deadline = time.monotonic() + wait
         set_session_state(sid, project, term, "asking", tool=tool, preview=preview)
+        info = {"project": project, "tool": tool, "preview": preview, "term": term, "wait": wait, "ts": time.time()}
         tmp = os.path.join(ASK_DIR, ".%s.tmp" % aid)
         with open(tmp, "w") as f:
-            json.dump({"id": aid, "session_id": sid, "project": project, "tool": tool, "preview": preview,
-                       "term": term, "ts": time.time(), "wait": wait}, f)
+            json.dump({"id": aid, "sock": sock_path, "ts": info["ts"]}, f)
         os.chmod(tmp, 0o600)
         os.replace(tmp, ask_path)
-        ans = wait_for_answer(ans_path, deadline)
-        decision = ans.get("decision") if ans else None
+        decision = wait_for_answer(listener, info, deadline)
         if decision == "allow":
             out = {"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow"}}}
         elif decision == "deny":
@@ -197,13 +258,15 @@ def cmd_ask():
     except BaseException:
         out = None                       # any error: normal prompt
     finally:
-        for p in (ask_path, ans_path):
+        if listener:
+            listener.close()
+        for p in (ask_path, sock_path):
             try:
                 if p:
                     os.unlink(p)
             except OSError:
                 pass
-        if sid and (ask_path or ans_path):
+        if sid and ask_path and listener:
             # answered: the tool runs/doesn't, PostToolUse/Stop will follow. Not answered: the normal prompt is up.
             if out is None:
                 set_session_state(sid, project, term, "needsYou", message="Waiting for your permission")
