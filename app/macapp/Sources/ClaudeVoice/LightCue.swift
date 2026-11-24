@@ -75,7 +75,7 @@ enum GlowStyle: String, CaseIterable {
             switch c {
             case .ack: return Color.white.opacity(0.7)
             case .done, .charging: return Color.white.opacity(0.8)
-            case .needsYou: return Color.white
+            case .needsYou: return Color(red: 1.0, green: 0.85, blue: 0.55)           // warm, keeps "needs you" distinct
             case .copied, .captured: return Color.white.opacity(0.45)
             case .error: return Color.white.opacity(0.6)
             }
@@ -137,6 +137,7 @@ private struct LightCueGlow<S: Shape>: ViewModifier {
     let active: Bool          // island visible; the breathe only runs while it is
     let shape: S
     @State private var last: LightCue = .ack
+    @State private var lastColor: Color = .clear   // frozen at fire time, so a hover preview can't flip it mid-flash
     @State private var lit = false
 
     func body(content: Content) -> some View {
@@ -145,15 +146,15 @@ private struct LightCueGlow<S: Shape>: ViewModifier {
                 let breathing = cue?.shape == .breathe && !Motion.reduce
                 let k = breathing ? 0.65 + 0.35 * sin(tl.date.timeIntervalSinceReferenceDate * .pi) : 1   // 2 s cycle
                 ZStack {
-                    shape.stroke(last.color, lineWidth: 6).blur(radius: 6).opacity(0.55)
-                    shape.stroke(last.color, lineWidth: 1.5)
+                    shape.stroke(lastColor, lineWidth: 6).blur(radius: 6).opacity(0.55)
+                    shape.stroke(lastColor, lineWidth: 1.5)
                 }
                 .opacity(lit && active ? k : 0)
             }
             .allowsHitTesting(false)
         )
         .onChange(of: cue) { c in
-            if let c { last = c }
+            if let c { last = c; lastColor = c.color }
             withAnimation(Motion.reduce ? .easeInOut(duration: 0.15) : (c == nil ? .easeIn(duration: 0.25) : .easeOut(duration: 0.1))) { lit = c != nil }
         }
     }
