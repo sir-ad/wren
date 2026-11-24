@@ -1,16 +1,25 @@
-// AgentAsk — answer a Claude Code permission prompt from the notch (v4 T5).
+// AgentAsk — answer a Claude Code permission prompt from the notch (v4 T5 / T5b).
 //
-// Flow: Claude Code runs `jarvis-agent ask` (a PermissionRequest hook). It writes
-//   ~/.jarvis/state/agent-asks/<id>.json   {id, project, tool, preview (≤120 chars), term, ts, wait}
-// and waits (kqueue, ≤ 45 s) for ~/.jarvis/state/agent-answers/<id>.json {"decision": allow|deny|pass}.
-// This file watches the asks directory (file-system event, no polling), shows a small Allow / Deny panel under
-// the notch and writes the answer. Empty or `pass` answers, timeouts, a dead app: Claude Code shows its normal prompt.
+// Flow: Claude Code runs `jarvis-agent ask` (a PermissionRequest hook). It listens on a per-ask Unix socket
+//   ~/.jarvis/state/agent-sock/<id>.sock   and writes ~/.jarvis/state/agent-asks/<id>.json  {id, sock, ts}.
+// This file watches the asks directory (file-system event, no polling), CONNECTS to that socket, receives the ask
+// (project, tool, 120-char preview, term, wait) over the connection, shows an Allow / Deny panel under the notch and
+// writes `allow` / `deny` / `pass` back on the same connection. The hook accepts only a peer whose pid is the
+// one in ~/.jarvis/state/ask-ready and whose executable is this app, so no other process can answer.
+// Unanswered, `pass`, timeout, or a dead app: Claude Code shows its normal prompt.
 //
 // Safety, in order of importance:
-//  • Only a click on Allow/Deny, or ⏎ / Esc while the panel has the keyboard, or ⌥⏎ / ⌥⎋, answers `allow` or `deny`.
-//    Nothing here answers by voice, by timer or by default. No "always allow" (Claude Code's own allowlist does that).
+//  • ClaudeVoice has NO command-line, URL, notification, AppleScript or settings path that answers an ask. The only
+//    code that writes `allow` / `deny` is `answerCurrent`, reached from the panel's buttons, its keys, and ⌥⏎ / ⌥⎋.
+//    (`--cue` only posts light cues.) Keep it that way.
+//  • Allow needs input whose source pid is 0, and the Allow control is a plain view that is not in the accessibility tree
+//    (unless VoiceOver is on). That stops AppleScript / System Events keystrokes (they carry the poster's pid), AX
+//    presses, and `jarvis-act`'s AX route. IT DOES NOT STOP a process that posts CGEvents at the HID tap: those arrive
+//    with source pid 0 too (tested in T5b: a CGEvent click on Allow was accepted). Defence in depth only. Real
+//    protection against that needs a user-presence check (Touch ID); see the T5b log entry. Deny stays open.
+//  • The text on the panel comes only from the verified socket, never from a file another process could rewrite.
 //  • Not shown (answer `pass`) while the screen is locked, during a screen share, when the setting is off, or when
-//    you are already in that session's terminal app (its own prompt is right there).
+//    you are already in that session's terminal app. No voice, no timers and no defaults ever answer.
 //  • Keys are ignored for 0.8 s after the panel appears, so a Return you were typing elsewhere can't approve it.
 //  • Every answer is logged to ~/.jarvis/actions.log with by: notch.
 
@@ -39,37 +48,47 @@ final class AgentAsk {
 
     private let base = NSString(string: "~/.jarvis/state").expandingTildeInPath
     private var asksDir: String { base + "/agent-asks" }
-    private var answersDir: String { base + "/agent-answers" }
+    private var sockDir: String { base + "/agent-sock" }
     private var readyPath: String { base + "/ask-ready" }
+
+    /// One connection to one `jarvis-agent ask`.
+    private final class Conn {
+        let id: String
+        let fd: Int32
+        var source: DispatchSourceRead?
+        var buf = Data()
+        var item: AgentAskItem?
+        var infoTimeout: DispatchWorkItem?
+        var expiry: DispatchWorkItem?
+        init(id: String, fd: Int32) { self.id = id; self.fd = fd }
+    }
 
     private let model = AgentAskModel()
     private weak var notch: NotchModel?
     private var source: DispatchSourceFileSystemObject?
     private var pending: DispatchWorkItem?
+    private var conns: [String: Conn] = [:]
+    private var seen = Set<String>()
     private var queue: [AgentAskItem] = []
-    private var answered = Set<String>()
-    private var expiry: [String: DispatchWorkItem] = [:]
     private var panel: AskPanel?
     private var shownAt = Date.distantPast
     private var hoverKey: DispatchWorkItem?
-    private var hotkeys: [UInt32] = []
+    private var keyMonitor: Any?
     private var activation: NSObjectProtocol?
 
     func start(model notch: NotchModel) {
         self.notch = notch
         let fm = FileManager.default
-        for d in [base, asksDir, answersDir] {
+        for d in [base, asksDir, sockDir] {
             try? fm.createDirectory(atPath: d, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
-        // Leftovers from a crash or kill: the hooks that wrote them are long gone.
-        for dir in [asksDir, answersDir] {
-            for f in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] { try? fm.removeItem(atPath: dir + "/" + f) }
-        }
+        // Leftovers from a crash: the hooks that wrote them are long gone.
+        for f in (try? fm.contentsOfDirectory(atPath: asksDir)) ?? [] { try? fm.removeItem(atPath: asksDir + "/" + f) }
         let fd = open(asksDir, O_EVTONLY)
         if fd >= 0 {
             let src = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
             src.setEventHandler { [weak self] in self?.schedule() }
-            src.setCancelHandler { close(fd) }
+            src.setCancelHandler { Darwin.close(fd) }
             src.resume()
             source = src
         }
@@ -78,7 +97,8 @@ final class AgentAsk {
         reload()
     }
 
-    /// The setting changed: publish (or withdraw) readiness. `jarvis-agent ask` only waits while this file names a live pid.
+    /// The setting changed: publish (or withdraw) readiness. `jarvis-agent ask` only asks while this file names a live pid
+    /// (and re-checks that pid against the connecting peer).
     func reload() {
         if Self.enabled && AgentWatch.enabled {
             try? "\(getpid())\n".write(toFile: readyPath, atomically: true, encoding: .utf8)
@@ -90,8 +110,8 @@ final class AgentAsk {
     /// App quitting, or the setting went off: stop being "ready" and let every waiting hook fall back.
     func stop(reason: String) {
         try? FileManager.default.removeItem(atPath: readyPath)
-        for item in queue { writeAnswer(item, "pass", log: "pass", why: reason) }
-        queue.removeAll(); render()
+        for c in Array(conns.values) { finish(c, "pass", why: reason) }
+        render()
     }
 
     private func schedule() {
@@ -106,39 +126,68 @@ final class AgentAsk {
     private func scan() {
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: asksDir)) ?? []).filter { $0.hasSuffix(".json") && !$0.hasPrefix(".") }
         let live = Set(names.map { String($0.dropLast(5)) })
-        answered = answered.filter { live.contains($0) }                          // forget ids whose hook has finished
-        // A hook that finished or was killed took its file with it: drop its panel.
-        let before = queue.count
-        queue.removeAll { !live.contains($0.id) }
-        for id in expiry.keys where !live.contains(id) { expiry[id]?.cancel(); expiry[id] = nil }
-        var changed = queue.count != before
+        seen = seen.filter { live.contains($0) }
+        // A hook that finished or was killed took its file with it: drop its connection and panel.
+        for c in Array(conns.values) where !live.contains(c.id) { hookGone(c) }
         for name in names.sorted() {
             let id = String(name.dropLast(5))
-            guard !answered.contains(id), !queue.contains(where: { $0.id == id }) else { continue }
-            guard let item = parse(path: asksDir + "/" + name, id: id) else { continue }
-            if let why = refusal(for: item) {
-                answered.insert(id)
-                writeAnswer(item, "pass", log: "pass", why: why)
-                continue
+            guard !seen.contains(id) else { continue }
+            seen.insert(id)
+            guard let sock = sockPath(file: asksDir + "/" + name, id: id), let fd = Self.connectUnix(sock) else { continue }
+            let c = Conn(id: id, fd: fd)
+            conns[id] = c
+            let src = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+            src.setEventHandler { [weak self] in self?.readable(c) }
+            src.resume()
+            c.source = src
+            let t = DispatchWorkItem { [weak self] in
+                guard let self, c.item == nil else { return }
+                jarvisLog("agent-ask: no info from the hook in 2 s, giving up on \(id.prefix(12))")
+                self.close(c)
             }
-            queue.append(item); changed = true
-            jarvisLog("agent-ask: shown \(item.tool) · \(item.project) (waits \(Int(item.wait)) s)")
-            let w = DispatchWorkItem { [weak self] in self?.expire(item.id) }
-            expiry[item.id] = w
-            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, item.deadline.timeIntervalSinceNow), execute: w)
+            c.infoTimeout = t
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: t)
         }
-        if changed { render() }
     }
 
-    private func parse(path: String, id: String) -> AgentAskItem? {
-        guard id.range(of: "^[A-Za-z0-9_-]{1,80}$", options: .regularExpression) != nil,
-              let d = FileManager.default.contents(atPath: path),
+    /// The ask file only names the socket; the only accepted place is <sockDir>/<id>.sock.
+    private func sockPath(file: String, id: String) -> String? {
+        guard id.range(of: "^[A-Za-z0-9_-]{1,60}$", options: .regularExpression) != nil,
+              let d = FileManager.default.contents(atPath: file),
               let o = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-              (o["id"] as? String) == id, let tool = o["tool"] as? String, let ts = o["ts"] as? Double else { return nil }
+              (o["id"] as? String) == id, (o["sock"] as? String) == sockDir + "/\(id).sock" else { return nil }
+        return sockDir + "/\(id).sock"
+    }
+
+    private func readable(_ c: Conn) {
+        var tmp = [UInt8](repeating: 0, count: 4096)
+        let n = read(c.fd, &tmp, tmp.count)
+        if n < 0 && (errno == EAGAIN || errno == EINTR) { return }
+        if n <= 0 { hookGone(c); return }                                   // the hook ended
+        guard c.item == nil else { return }                                 // nothing else is expected after the info line
+        c.buf.append(contentsOf: tmp[0..<n])
+        if c.buf.count > 16_384 { close(c); return }
+        guard let nl = c.buf.firstIndex(of: 10) else { return }
+        c.infoTimeout?.cancel()
+        guard let item = Self.parseInfo(c.buf[..<nl], id: c.id) else { jarvisLog("agent-ask: bad ask from the hook, ignored"); close(c); return }
+        c.item = item
+        if let why = refusal(for: item) { finish(c, "pass", why: why); return }
+        queue.append(item)
+        jarvisLog("agent-ask: shown \(item.tool) · \(item.project) (waits \(Int(item.wait)) s)")
+        let w = DispatchWorkItem { [weak self] in self?.expire(c) }
+        c.expiry = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, item.deadline.timeIntervalSinceNow), execute: w)
+        render()
+    }
+
+    private static func parseInfo(_ line: Data, id: String) -> AgentAskItem? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+              let tool = o["tool"] as? String, !tool.isEmpty else { return nil }
         let wait = min(45, max(3, o["wait"] as? Double ?? 20))
         return AgentAskItem(id: id, project: (o["project"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "agent",
                             tool: String(tool.prefix(40)), preview: String((o["preview"] as? String ?? "").prefix(120)),
-                            term: o["term"] as? String ?? "", ts: Date(timeIntervalSince1970: ts), wait: wait)
+                            term: o["term"] as? String ?? "", ts: Date(timeIntervalSince1970: o["ts"] as? Double ?? Date().timeIntervalSince1970),
+                            wait: wait)
     }
 
     /// A reason NOT to show the ask (→ answer `pass`, Claude Code's own prompt), or nil to show it.
@@ -160,42 +209,68 @@ final class AgentAsk {
 
     /// You switched to the terminal while the panel was up: its own prompt is in front of you now.
     private func frontmostChanged() {
-        for item in queue where inTerminal(item) { drop(item, "pass", why: "you switched to the terminal") }
+        for item in queue where inTerminal(item) { if let c = conns[item.id] { finish(c, "pass", why: "you switched to the terminal") } }
     }
 
-    private func expire(_ id: String) {
-        guard let i = queue.firstIndex(where: { $0.id == id }) else { return }
-        jarvisLog("agent-ask: timed out · \(queue[i].tool) · \(queue[i].project)")
-        queue.remove(at: i); expiry[id] = nil; render()
+    private func expire(_ c: Conn) {
+        guard let item = c.item, queue.contains(where: { $0.id == item.id }) else { return }
+        jarvisLog("agent-ask: timed out · \(item.tool) · \(item.project)")
+        close(c)
+    }
+
+    private func hookGone(_ c: Conn) {
+        if let item = c.item, queue.contains(where: { $0.id == item.id }) { jarvisLog("agent-ask: ended without us · \(item.tool) · \(item.project)") }
+        close(c)
     }
 
     // MARK: Answers
 
-    /// The only place `allow` / `deny` are ever chosen: the panel's buttons, its keys, and the ⌥⏎ / ⌥⎋ hotkeys.
-    private func answerCurrent(_ decision: String, viaKey: Bool) {
-        guard let item = queue.first else { return }
-        if viaKey, Date().timeIntervalSince(shownAt) < 0.8 { return }
-        drop(item, decision, why: nil)
+    /// The ONLY place `allow` / `deny` are chosen (see the header). `event` is the input that triggered it.
+    private func answerCurrent(_ decision: String, event: NSEvent?, viaKey: Bool) {
+        guard let item = queue.first, let c = conns[item.id] else { return }
+        if decision == "allow" {                                            // Deny/Esc may come from anywhere: failing closed is fine
+            if event == nil, !viaKey, NSWorkspace.shared.isVoiceOverEnabled {      // a VoiceOver press (the only accessibility path)
+                jarvisLog("agent-ask: allow input accepted · VoiceOver press")
+                finish(c, decision, why: nil); return
+            }
+            guard Self.isHardware(event), let e = event else { return }
+            if viaKey, Date().timeIntervalSince(shownAt) < 0.8 { return }
+            jarvisLog("agent-ask: allow input accepted · \(e.type.rawValue) · source pid 0 · \(Int((ProcessInfo.processInfo.systemUptime - e.timestamp) * 1000)) ms old")
+        } else if viaKey, Date().timeIntervalSince(shownAt) < 0.8 { return }
+        finish(c, decision, why: nil)
     }
 
-    private func drop(_ item: AgentAskItem, _ decision: String, why: String?) {
-        guard queue.contains(where: { $0.id == item.id }) else { return }
-        queue.removeAll { $0.id == item.id }
-        expiry[item.id]?.cancel(); expiry[item.id] = nil
-        answered.insert(item.id)
-        writeAnswer(item, decision, log: decision, why: why)
-        render()
-    }
-
-    private func writeAnswer(_ item: AgentAskItem, _ decision: String, log: String, why: String?) {
-        let tmp = answersDir + "/.\(item.id).tmp", dst = answersDir + "/\(item.id).json"
-        let data = try? JSONSerialization.data(withJSONObject: ["decision": decision])
-        if let data, FileManager.default.createFile(atPath: tmp, contents: data, attributes: [.posixPermissions: 0o600]) {
-            rename(tmp, dst)
+    /// True for a fresh event with source pid 0. NOT proof of a human: HID-tap CGEvents also have pid 0 (see header).
+    private static func isHardware(_ e: NSEvent?) -> Bool {
+        guard let e, let cg = e.cgEvent else {
+            jarvisLog("agent-ask: ignored input with no event (not a click or key)"); return false
         }
-        let by = why == nil ? "notch" : "app"
-        jarvisLog("agent-ask: \(decision) · \(item.tool) · \(item.project) · by \(by)\(why.map { " (\($0))" } ?? "")")
-        Self.audit(decision: decision, item: item, by: by, why: why)
+        let pid = cg.getIntegerValueField(.eventSourceUnixProcessID)
+        if pid != 0 { jarvisLog("agent-ask: ignored synthetic input from pid \(pid)"); return false }
+        if ProcessInfo.processInfo.systemUptime - e.timestamp > 0.75 { jarvisLog("agent-ask: ignored a stale input event"); return false }
+        return true
+    }
+
+    private func finish(_ c: Conn, _ decision: String, why: String?) {
+        if let item = c.item {
+            let by = why == nil ? "notch" : "app"
+            jarvisLog("agent-ask: \(decision) · \(item.tool) · \(item.project) · by \(by)\(why.map { " (\($0))" } ?? "")")
+            Self.audit(decision: decision, item: item, by: by, why: why)
+        }
+        let line = Array("\(decision)\n".utf8)
+        _ = write(c.fd, line, line.count)
+        close(c)
+    }
+
+    private func close(_ c: Conn) {
+        guard conns[c.id] != nil else { return }
+        conns[c.id] = nil
+        c.infoTimeout?.cancel(); c.expiry?.cancel()
+        c.source?.cancel()
+        Darwin.close(c.fd)
+        let before = queue.count
+        queue.removeAll { $0.id == c.id }
+        if queue.count != before { render() }
     }
 
     /// One JSON line in ~/.jarvis/actions.log (same file the draft approvals use). Never the command preview.
@@ -211,6 +286,26 @@ final class AgentAsk {
         }
     }
 
+    private static func connectUnix(_ path: String) -> Int32? {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let bytes = Array(path.utf8CString)
+        guard bytes.count <= MemoryLayout.size(ofValue: addr.sun_path) else { Darwin.close(fd); return nil }
+        withUnsafeMutablePointer(to: &addr.sun_path) {
+            $0.withMemoryRebound(to: CChar.self, capacity: bytes.count) { p in for (i, b) in bytes.enumerated() { p[i] = b } }
+        }
+        let ok = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        guard ok == 0 else { Darwin.close(fd); return nil }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
+        return fd
+    }
+
     // MARK: Panel
 
     private func render() {
@@ -221,8 +316,9 @@ final class AgentAsk {
 
     private func showPanel() {
         if let p = panel, p.isVisible { reposition(p); return }
-        let view = AgentAskView(model: model, onAllow: { [weak self] in self?.answerCurrent("allow", viaKey: false) },
-                                onDeny: { [weak self] in self?.answerCurrent("deny", viaKey: false) },
+        let view = AgentAskView(model: model,
+                                onAllow: { [weak self] e in self?.answerCurrent("allow", event: e, viaKey: false) },
+                                onDeny: { [weak self] in self?.answerCurrent("deny", event: nil, viaKey: false) },
                                 onHover: { [weak self] in self?.hover($0) })
         let host = FirstClickHostingView(rootView: view)
         let p = AskPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 150), styleMask: [.borderless, .nonactivatingPanel],
@@ -232,7 +328,7 @@ final class AgentAsk {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         p.hidesOnDeactivate = false
         p.sharingType = .none
-        p.onKey = { [weak self] d in self?.answerCurrent(d, viaKey: true) }
+        p.onKey = { [weak self] d, e in self?.answerCurrent(d, event: e, viaKey: true) }
         p.contentView = host
         let h = min(max(host.fittingSize.height, 110), 220)
         p.setContentSize(NSSize(width: 400, height: h))
@@ -245,10 +341,16 @@ final class AgentAsk {
             ctx.duration = Motion.reduce ? 0.12 : 0.22
             p.animator().alphaValue = 1
         }
-        // ⌥⏎ / ⌥⎋ work without the mouse, only while a panel is up (registered now, removed in hidePanel).
-        let hk = HotKeys.shared
-        hotkeys = [hk.register(keyCode: kVK_Return, modifiers: optionKey) { [weak self] in self?.answerCurrent("allow", viaKey: true) },
-                   hk.register(keyCode: kVK_Escape, modifiers: optionKey) { [weak self] in self?.answerCurrent("deny", viaKey: true) }]
+        // ⌥⏎ allows, ⌥⎋ denies, from any app, only while a panel is up. A global monitor (not a hotkey) so the event's
+        // source can be checked: synthetic ⌥⏎ is ignored.
+        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard !e.isARepeat, e.modifierFlags.intersection([.command, .control, .option, .shift]) == .option else { return }
+            switch Int(e.keyCode) {
+            case kVK_Return, kVK_ANSI_KeypadEnter: self?.answerCurrent("allow", event: e, viaKey: true)
+            case kVK_Escape: self?.answerCurrent("deny", event: e, viaKey: true)
+            default: break
+            }
+        }
     }
 
     private func reposition(_ p: NSPanel) {
@@ -260,8 +362,7 @@ final class AgentAsk {
 
     private func hidePanel() {
         hoverKey?.cancel(); hoverKey = nil
-        for id in hotkeys { HotKeys.shared.unregister(id) }
-        hotkeys = []
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
         guard let p = panel else { return }
         panel = nil
         NSAnimationContext.runAnimationGroup({ ctx in
@@ -286,14 +387,14 @@ final class AgentAsk {
 
 /// Takes the keyboard only when asked (hover), never the app focus. ⏎ allows, Esc denies; everything else is ignored.
 final class AskPanel: NSPanel {
-    var onKey: (String) -> Void = { _ in }
+    var onKey: (String, NSEvent) -> Void = { _, _ in }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func keyDown(with e: NSEvent) {
         guard !e.isARepeat, e.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return }
         switch Int(e.keyCode) {
-        case kVK_Return, kVK_ANSI_KeypadEnter: onKey("allow")
-        case kVK_Escape: onKey("deny")
+        case kVK_Return, kVK_ANSI_KeypadEnter: onKey("allow", e)
+        case kVK_Escape: onKey("deny", e)
         default: break
         }
     }
@@ -302,10 +403,11 @@ final class AskPanel: NSPanel {
 
 struct AgentAskView: View {
     @ObservedObject var model: AgentAskModel
-    var onAllow: () -> Void
+    var onAllow: (NSEvent?) -> Void      // the real mouse-up (nil for a VoiceOver press)
     var onDeny: () -> Void
     var onHover: (Bool) -> Void
     @State private var remaining: CGFloat = 1
+    @State private var allowHover = false
 
     var body: some View {
         if let a = model.current {
@@ -328,7 +430,16 @@ struct AgentAskView: View {
                         .scaleEffect(x: remaining, y: 1, anchor: .leading)
                         .frame(maxWidth: .infinity)
                     AskDenyButton(action: onDeny)
-                    ApproveButton(title: "Allow ⏎", action: onAllow)
+                    // Not a Button: nothing here answers to an accessibility press (Peekaboo, jarvis-act, AppleScript) unless
+                    // VoiceOver is on. The catcher passes the real mouse-up event up so its source can be checked.
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                        Text("Allow ⏎").font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundColor(.black.opacity(0.85))
+                    .padding(.horizontal, 11).padding(.vertical, 5)
+                    .background(Capsule().fill(ion.opacity(allowHover ? 1 : 0.88)))
+                    .overlay(AllowCatcher(onClick: onAllow, onHover: { allowHover = $0 }))
                 }
             }
             .padding(14)
@@ -364,5 +475,44 @@ private struct AskDenyButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+    }
+}
+
+/// Click target for Allow. Receives the real `mouseUp` NSEvent (so its source pid can be checked) and is invisible to
+/// accessibility unless VoiceOver is running: AXPress from scripts finds nothing to press.
+private struct AllowCatcher: NSViewRepresentable {
+    var onClick: (NSEvent?) -> Void
+    var onHover: (Bool) -> Void
+    func makeNSView(context: Context) -> CatcherNSView { CatcherNSView(onClick: onClick, onHover: onHover) }
+    func updateNSView(_ v: CatcherNSView, context: Context) { v.onClick = onClick; v.onHover = onHover }
+
+    final class CatcherNSView: NSView {
+        var onClick: (NSEvent?) -> Void
+        var onHover: (Bool) -> Void
+        init(onClick: @escaping (NSEvent?) -> Void, onHover: @escaping (Bool) -> Void) {
+            self.onClick = onClick; self.onHover = onHover
+            super.init(frame: .zero)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func mouseEntered(with event: NSEvent) { onHover(true) }
+        override func mouseExited(with event: NSEvent) { onHover(false) }
+        override func mouseDown(with event: NSEvent) {}
+        override func mouseUp(with event: NSEvent) {
+            guard bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            onClick(event)
+        }
+        override func isAccessibilityElement() -> Bool { NSWorkspace.shared.isVoiceOverEnabled }
+        override func accessibilityRole() -> NSAccessibility.Role? { .button }
+        override func accessibilityLabel() -> String? { "Allow" }
+        override func accessibilityPerformPress() -> Bool {
+            guard NSWorkspace.shared.isVoiceOverEnabled else { return false }
+            onClick(nil); return true
+        }
     }
 }
