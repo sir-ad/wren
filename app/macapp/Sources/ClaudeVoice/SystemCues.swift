@@ -27,6 +27,14 @@ final class SystemCues {
         reload()
     }
 
+    deinit {
+        // Tear everything down so no run-loop source or monitor outlives us (the power callback holds an unretained pointer).
+        keyMonitors.forEach { NSEvent.removeMonitor($0) }
+        query?.stop()
+        queryObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        if let src = powerSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .defaultMode) }
+    }
+
     /// Start or stop each cue to match its setting. Safe to call any time.
     func reload() {
         setCopy(Self.copyOn)
@@ -49,9 +57,10 @@ final class SystemCues {
 
     private func keyDown(_ e: NSEvent) {
         // Only the bare ⌘C: keyCode 8 ("c") with command as the sole modifier, and not a held key repeat.
-        guard !e.isARepeat, e.keyCode == 8 else { return }
+        guard !e.isARepeat else { return }
         let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard mods == .command else { return }
+        guard e.charactersIgnoringModifiers == "c" else { return }   // layout-aware: "c" on any keyboard, not keyCode 8
         jarvisLog("cue: copied")
         model?.fire(.copied)
     }
@@ -66,6 +75,8 @@ final class SystemCues {
     }
 
     private func setCapture(_ on: Bool) {
+        // Screenshot folder can change in Settings: restart the query when it no longer matches.
+        if on, let q = query, (q.searchScopes.first as? String) != Self.shotsFolder { setCapture(false) }
         if on, query == nil {
             let q = NSMetadataQuery()
             q.predicate = NSPredicate(format: "kMDItemIsScreenCapture == 1")
