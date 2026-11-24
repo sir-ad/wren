@@ -177,6 +177,9 @@ final class MeetingMonitor {
         let busy = micRunningSomewhere()
         let holders = busy ? inputHolders() : []
         var call = busy ? classify(holders) : nil
+        // Teams' join screen holds the mic for its preview: that started "meetings" and Meetily recordings with no
+        // call on (2026-11-23 14:44). Checked only until a call is detected (an Accessibility read of Teams).
+        if call == "Teams", !state.active, TeamsCall.onJoinScreenOnly { call = nil }
         // Camera + a running call app only helps where per-process attribution is unknown (pre-14.2);
         // otherwise it mistakes Teams merely being open (plus any camera use) for a call.
         if call == nil && cameraOn && busy && holders == nil {

@@ -180,21 +180,24 @@ struct CommandCenterView: View {
     private var conversation: some View {
         panel("Today") {
             if model.exchanges.isEmpty {
-                Text("Nothing yet. Say \u{201C}Hey Jarvis\u{201D}.").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.4))
+                Text("Nothing yet. Say \u{201C}Hey Jarvis\u{201D}.").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.55))
             }
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
                     ForEach(model.exchanges) { e in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text(e.time).font(.system(size: 10.5, weight: .semibold)).monospacedDigit().foregroundColor(.white.opacity(0.4))
+                                Text(e.time).font(.system(size: 10.5, weight: .semibold)).monospacedDigit().foregroundColor(.white.opacity(0.55))
                                 Text(e.how).font(.system(size: 9.5, weight: .bold)).foregroundColor(accent.opacity(0.7))
                             }
                             Text(e.q).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.9)).lineLimit(3)
-                            Text(e.a).font(.system(size: 12)).foregroundColor(.white.opacity(0.55)).lineLimit(4)
+                            Text(e.a).font(.system(size: 12)).foregroundColor(.white.opacity(0.62)).lineLimit(4)
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { model.draft = e.q; typing = true }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityHint("Puts this question back in the box to ask again")
                     }
                 }
             }
@@ -214,7 +217,7 @@ struct CommandCenterView: View {
                         Text(voice.attending ? "Listening for you" : "Ask anything, or say \u{201C}Hey Jarvis\u{201D}")
                             .font(.system(size: 14, weight: .medium)).foregroundColor(.white.opacity(0.55))
                         Text("Explanations with shape build here as Jarvis talks.")
-                            .font(.system(size: 12)).foregroundColor(.white.opacity(0.3))
+                            .font(.system(size: 12)).foregroundColor(.white.opacity(0.5))
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(HoloBackdrop(accent: accent))
@@ -237,7 +240,7 @@ struct CommandCenterView: View {
         VStack(spacing: 12) {
             panel("Now and next") {
                 if model.meetings.isEmpty {
-                    Text("No more meetings today.").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.45))
+                    Text("No more meetings today.").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.55))
                 }
                 ForEach(model.meetings.prefix(5)) { m in
                     let live = m.start <= model.now && m.end > model.now
@@ -255,12 +258,13 @@ struct CommandCenterView: View {
                 }
             }
             panel("Radar") {
-                if model.radar.isEmpty { Text("Quiet.").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.45)) }
+                if model.radar.isEmpty { Text("Quiet.").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.55)) }
                 ForEach(model.radar) { r in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(r.lane.uppercased()).font(.system(size: 9, weight: .bold)).tracking(1).foregroundColor(accent.opacity(0.65))
-                        Text(r.title).font(.system(size: 12)).foregroundColor(.white.opacity(0.8)).lineLimit(2)
+                        Text(r.title).font(.system(size: 12)).foregroundColor(.white.opacity(0.85)).lineLimit(2)
+                        Text(r.lane.prefix(1).uppercased() + r.lane.dropFirst()).font(.system(size: 10.5, weight: .medium)).foregroundColor(accent.opacity(0.8))
                     }
+                    .accessibilityElement(children: .combine)
                 }
             }
             Spacer(minLength: 0)
@@ -278,7 +282,7 @@ struct CommandCenterView: View {
                  on: voice.headphones || voice.echoCancelling, symbol: "waveform.badge.minus")
             Spacer()
             spend
-            Text("⌥⌘K").font(.system(size: 11, weight: .medium)).foregroundColor(.white.opacity(0.3))
+            Text("⌥⌘K").font(.system(size: 11, weight: .medium)).foregroundColor(.white.opacity(0.45)).help("Show or hide the Command Center")
         }
         .padding(.horizontal, 20).frame(height: 46)
         .background(Color.white.opacity(0.03))
@@ -288,9 +292,13 @@ struct CommandCenterView: View {
     /// Today's model spend: Claude turns vs requests answered without Claude (Jev, shortcuts, instant).
     private var spend: some View {
         let t = Spend.today
-        return Text(String(format: "Today: %d Claude turns $%.3f · Jev %d calls $%.4f · %d answered without Claude",
-                           t.claudeTurns, t.claude, t.jevCalls, t.jev, t.skipped))
-            .font(.system(size: 10.5, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.4))
+        let answers = t.claudeTurns + t.skipped
+        let summary = answers == 0 ? "No answers yet today"
+            : "\(answers) \(answers == 1 ? "answer" : "answers") today · \(t.skipped) without Claude · " + String(format: "$%.2f", t.claude + t.jev)
+        return Text(summary)
+            .font(.system(size: 11, weight: .medium)).monospacedDigit().foregroundColor(.white.opacity(0.55))
+            .help(String(format: "Claude: %d turns, $%.3f\nJev: %d calls, $%.4f\nAnswered without Claude: %d",
+                         t.claudeTurns, t.claude, t.jevCalls, t.jev, t.skipped))
             .id(model.now)
     }
 
@@ -299,7 +307,7 @@ struct CommandCenterView: View {
             Image(systemName: symbol).font(.system(size: 11, weight: .semibold))
             Text(text).font(.system(size: 11.5, weight: .medium))
         }
-        .foregroundColor(on ? accent : .white.opacity(0.4))
+        .foregroundColor(on ? accent : .white.opacity(0.55))
         .padding(.horizontal, 10).padding(.vertical, 5)
         .background(Capsule().fill((on ? accent : .white).opacity(0.08)))
     }

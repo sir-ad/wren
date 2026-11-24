@@ -74,6 +74,12 @@ enum ScreenPointer {
         var how = "accessibility"
         if let hit = axFind(name, pid: app.processIdentifier) {
             rect = hit.rect; axElement = hit.element
+        } else if cmd.click, let item = AppHands.bestMenu(name, AppHands.menuItems(app).items, voice: false) {
+            // Not in the window but a menu command ("click Export as PDF"): press it there, no screenshot.
+            // pressMenu refuses risky items itself.
+            let o = AppHands.pressMenu(item.path, app: app)
+            jarvisLog("pointer: '\(name)' → menu \(item.path.joined(separator: " ▸ ")): \(o.ok ? "pressed" : o.line)")
+            return (o.ok, o.line)
         } else if let win = frontWindowFrame(pid: app.processIdentifier),
                   let r = jevFind(name, in: win, bar: cmd.click && !isRisky(name) ? 0.9 : 0.75) {
             rect = r; how = "Jev"

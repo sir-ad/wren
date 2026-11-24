@@ -82,7 +82,7 @@ final class LocalBrain {
             p.standardOutput = FileHandle.nullDevice
             p.standardError = FileHandle.nullDevice
             p.qualityOfService = .userInitiated
-            do { try p.run(); process = p; jarvisLog("local brain: loading \(modelName)") } catch { process = nil }
+            do { try p.run(); process = p; Energy.loaded("brain"); jarvisLog("local brain: loading \(modelName)") } catch { process = nil }
         }
         lock.unlock()
         touch()

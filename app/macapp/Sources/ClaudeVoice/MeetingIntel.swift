@@ -33,6 +33,8 @@ struct MeetingInsight: Equatable, Identifiable {
 final class MeetingIntel: NSObject, SCStreamOutput, SCStreamDelegate {
     var transcribe: (URL) -> String? = { _ in nil }
     var onInsights: ([MeetingInsight]) -> Void = { _ in }
+    /// The call's own audio (16 kHz mono float, this queue), for AutoMeet's "can you hear me?" spotter.
+    var onCallAudio: (([Float]) -> Void)?
 
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: "meetingIntel") as? Bool ?? true }
@@ -184,7 +186,9 @@ final class MeetingIntel: NSObject, SCStreamOutput, SCStreamDelegate {
                                           dataPointerOut: &ptr) == noErr, let ptr else { return }
         let n = length / MemoryLayout<Float>.size
         ptr.withMemoryRebound(to: Float.self, capacity: n) { f in
-            sysBuf += Array(UnsafeBufferPointer(start: f, count: n))   // already 16 kHz mono float
+            let chunk = Array(UnsafeBufferPointer(start: f, count: n))   // already 16 kHz mono float
+            sysBuf += chunk
+            onCallAudio?(chunk)
         }
     }
 

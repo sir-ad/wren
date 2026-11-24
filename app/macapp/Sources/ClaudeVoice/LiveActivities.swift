@@ -225,7 +225,7 @@ struct NowPlayingRow: View {
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(accent.opacity(0.12)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(song.title).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
-                Text(song.artist.isEmpty ? song.app : song.artist).font(.system(size: 11)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
+                Text(song.artist.isEmpty ? song.app : song.artist).font(.system(size: 11)).foregroundColor(.white.opacity(0.58)).lineLimit(1)
             }
             Spacer(minLength: 0)
             ForEach([("backward.fill", "previous"), (song.playing ? "pause.fill" : "play.fill", "playpause"), ("forward.fill", "next")],
@@ -235,6 +235,8 @@ struct NowPlayingRow: View {
                         .frame(width: 26, height: 26).background(Circle().fill(Color.white.opacity(0.07)))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(verb == "previous" ? "Previous track" : verb == "next" ? "Next track" : (song.playing ? "Pause" : "Play"))
+                .help(verb == "previous" ? "Previous track" : verb == "next" ? "Next track" : (song.playing ? "Pause" : "Play"))
             }
         }
     }

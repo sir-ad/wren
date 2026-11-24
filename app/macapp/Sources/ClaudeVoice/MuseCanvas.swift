@@ -102,10 +102,12 @@ struct MuseView: View {
                 }
                 Spacer()
                 if model.state == .thinking || model.expanding != nil { ProgressView().controlSize(.small).tint(MuseStyle.ion) }
-                Button(action: onCollapse) { Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 12)).foregroundColor(.white.opacity(0.5)) }
-                    .buttonStyle(.plain).help("Back to the rays")
-                Button(action: onHide ?? onClose) { Image(systemName: "eye.slash").font(.system(size: 12)).foregroundColor(.white.opacity(0.5)) }
-                    .buttonStyle(.plain).help("Hide Muse (⌥⌘M or the menu brings it back)")
+                Button(action: onCollapse) { Image(systemName: "arrow.down.right.and.arrow.up.left").font(.system(size: 12)).foregroundColor(.white.opacity(0.62))
+                        .frame(width: 24, height: 24).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Back to the rays").accessibilityLabel("Back to the rays")
+                Button(action: onHide ?? onClose) { Image(systemName: "eye.slash").font(.system(size: 12)).foregroundColor(.white.opacity(0.62))
+                        .frame(width: 24, height: 24).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Hide Muse (⌥⌘M or the menu brings it back)").accessibilityLabel("Hide Muse")
             }
             // Views
             HStack(spacing: 6) {
@@ -309,7 +311,7 @@ struct MuseRadar: View {
             let focus = hover ?? model.selected
             ZStack {
                 // Rings, sectors, a slow sweep.
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering)) { tl in
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering || Motion.reduce)) { tl in
                     let t = tl.date.timeIntervalSinceReferenceDate
                     Canvas { ctx, _ in
                         for h in MuseStyle.horizons {
@@ -381,7 +383,7 @@ struct MuseRadar: View {
                     }
                 }
                 // The ideas, floating.
-                TimelineView(.animation(minimumInterval: 1 / 20, paused: Muse.rendering)) { tl in
+                TimelineView(.animation(minimumInterval: 1 / 20, paused: Muse.rendering || Motion.reduce)) { tl in
                     let t = tl.date.timeIntervalSinceReferenceDate
                     ZStack {
                         ForEach(Array(visible.enumerated()), id: \.element.id) { i, n in
@@ -483,7 +485,7 @@ struct MuseNodeLabel: View {
             if branching {
                 Circle().trim(from: 0, to: 0.7).stroke(MuseStyle.ion, lineWidth: 1.2).frame(width: s + 9, height: s + 9)
                     .rotationEffect(.degrees(spin ? 360 : 0))
-                    .onAppear { withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spin = true } }
+                    .onAppear { if !Motion.reduce { withAnimation(.linear(duration: 1).repeatForever(autoreverses: false)) { spin = true } } }
             }
         }
         .frame(height: 15)
@@ -504,7 +506,7 @@ struct MuseFlywheelView: View {
                 let c = CGPoint(x: g.size.width / 2, y: g.size.height / 2)
                 let r = min(g.size.width * 0.32, g.size.height * 0.36)
                 let n = f.steps.count
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering)) { tl in
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering || Motion.reduce)) { tl in
                     let t = Muse.rendering ? 0.6 : tl.date.timeIntervalSinceReferenceDate
                     Canvas { ctx, _ in
                         // The wheel, with arrowheads between steps.
@@ -629,7 +631,7 @@ struct MuseTensionView: View {
             }
             Spacer(minLength: 0)
         }
-        .onAppear { if !Muse.rendering { withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { pull = true } } }
+        .onAppear { if !Muse.rendering && !Motion.reduce { withAnimation(.easeInOut(duration: 2.4).repeatForever(autoreverses: true)) { pull = true } } }
     }
 
     private func pole(_ text: String, _ col: Color, leading: Bool) -> some View {
@@ -696,7 +698,7 @@ struct MuseTeaser: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 20, paused: !model.teaser)) { tl in
+        TimelineView(.animation(minimumInterval: 1 / 20, paused: !model.teaser || Motion.reduce)) { tl in
             let t = tl.date.timeIntervalSinceReferenceDate
             let picks = Self.picks(model.nodes)
             ZStack(alignment: .topLeading) {

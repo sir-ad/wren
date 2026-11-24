@@ -133,9 +133,10 @@ ACTING ON THE MAC (do it, don't describe it):
 - System things (open/quit apps, links, volume, media, timers, reminders, notes, lock, screenshots, \
 Shortcuts) → `jarvis-do …`. One call, then "Done." Opening a Jira key: `jarvis-do open \
 https://example.atlassian.net/browse/KEY`.
-- Inside an app: jarvis-hands `see` on that app FIRST, then click/type using element IDs from that \
-snapshot. When the app must be in front (typing, menus, focus), pass foreground: true; that's allowed. \
-Then `see` once more to confirm it worked. Never act on screen during a screen share unless asked.
+- Inside an app: ONE `jarvis-act "<what to do>" --app <App>` call first (menu commands, buttons, tabs, \
+fields, windows, Settings panes, files; local, ~0.1–0.5 s; it prints what it did or the closest matches). \
+`jarvis-act ui --app <App>` lists the window's controls and menu commands as text. Only when it can't: \
+jarvis-hands `see`, act (foreground: true is allowed), `see` again. Never act on screen during a screen share unless asked.
 - If a step is refused, don't retry it or explain the harness. Do the nearest thing that works \
 (open the right page or app with jarvis-do) and say in one line what's left for the user.
 
@@ -571,7 +572,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let speaker = Speaker()
     private let runner = ClaudeRunner()
     private let hud = JarvisHUD()
-    private let prefs = PreferencesController()
     private let workQueue = DispatchQueue(label: "claudevoice.pipeline")
     private var meterTimer: Timer?
 
@@ -604,7 +604,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let glowItem = NSMenuItem(title: "Edge glow", action: #selector(toggleGlow), keyEquivalent: "")
     private let meetingIntel = MeetingIntel()
     private let intelItem = NSMenuItem(title: "Live meeting intelligence", action: #selector(toggleIntel), keyEquivalent: "")
+    private let autoMeetItem = NSMenuItem(title: "Join Teams meetings muted (asks first)", action: #selector(toggleAutoMeet), keyEquivalent: "")
+    /// Captions of the call's own audio, only for AutoMeet's "Alex, can you hear me?" spotter (never stored).
+    private let callCaptions = LiveCaptions()
     private var handsFree = false        // the current turn started from "Hey Jarvis" / a follow-up
+    private var turnSource = "key"       // key | typed | wake | attend | follow | barge: set where each turn starts (Gate.decide)
     private let wakeItem = NSMenuItem(title: "Listen for \u{201C}Hey Jarvis\u{201D}", action: #selector(toggleWake), keyEquivalent: "")
     private let killItem = NSMenuItem(title: "Kill switch: turn Jarvis off", action: #selector(toggleKill), keyEquivalent: "k")
     private let muteItem = NSMenuItem(title: "Stop listening for 1 hour", action: #selector(muteHour), keyEquivalent: "")
@@ -663,6 +667,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let projectItem = NSMenuItem(title: "", action: #selector(chooseProject), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--write-config-schema") {   // for jarvis-config, without starting Jarvis
+            JarvisSettings.writeSchema(); print(JarvisSettings.schemaPath); exit(0)
+        }
+        if CommandLine.arguments.contains("--settings-only") {         // preview the Settings window alone
+            JarvisSettings.observeExternal(onChange: { _ in }, onOpen: { slug in
+                SettingsWindowController.shared.show(section: SettingSection.allCases.first { $0.slug == slug })
+            })
+            SettingsWindowController.shared.show(); return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--fast-check") {   // how phrases parse, nothing is run
+            for q in CommandLine.arguments.dropFirst(i + 1) { print(q, "→", FastActions.parse(q)?.args.joined(separator: " | ") ?? "nil (to the models)") }
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--gate-check") {   // replay logged questions through Gate
+            Gate.replay(Array(CommandLine.arguments.dropFirst(i + 1)))
+            exit(0)
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--render-ui"), i + 1 < CommandLine.arguments.count {
             UIRender.run(to: CommandLine.arguments[i + 1], model: hud.model)
             exit(0)
@@ -804,6 +825,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let json = try? String(contentsOfFile: CommandLine.arguments[i + 1], encoding: .utf8) {
             // Renders every Muse surface (mark, bloom, canvas) from a saved reply (design checks without a model call).
             MainActor.assumeIsolated { Muse.renderChecks(json: json, dir: "/tmp/wren-ui") }
+            exit(0)
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--automeet-probe"), i + 1 < CommandLine.arguments.count {
+            print(TeamsCall.probe(CommandLine.arguments[i + 1]))
             exit(0)
         }
         if let i = CommandLine.arguments.firstIndex(of: "--muse-check"), i + 1 < CommandLine.arguments.count,
@@ -1253,6 +1278,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         speaker.onLevel = { [weak self] level in self?.hud.setLevel(level) }
         hud.setPTTName(Config.pttKey.name.replacingOccurrences(of: " Option", with: "")
             .replacingOccurrences(of: " Command", with: ""))
+        startSettings()
         speaker.onIdle = { [weak self] in self?.syncSpeaking(); self?.checkTurnComplete() }
         speaker.onStart = { [weak self] in self?.syncSpeaking() }
         speaker.onStopped = { [weak self] in self?.bargePending = false; self?.syncSpeaking() }
@@ -1296,7 +1322,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         widgetParser.onWidgets = { [weak self] ws in self?.hud.addWidgets(ws) }
         widgetParser.onStage = { [weak self] json in
             guard let self else { return }
-            DispatchQueue.main.async { Stage.shared.present(json: json, spoken: self.speakThisTurn) }
+            DispatchQueue.main.async {
+                // The scene block comes after the answer's text: keep what was said, for the slides' speaker notes.
+                let said = self.hud.model.reply; Stage.shared.answerText = { said }
+                Stage.shared.present(json: json, spoken: self.speakThisTurn)
+            }
         }
         Stage.shared.isBlocked = { [weak self] in (self?.meeting.active ?? false) || (self?.shareGuard.sharing ?? false) || (self?.screenLocked ?? false) }
         Stage.shared.accent = { [weak self] in self?.hud.model.dayPhase.accent ?? Color(red: 0.42, green: 0.84, blue: 1.0) }
@@ -1312,6 +1342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shareGuard.onChange = { [weak self] on in
             guard let self else { return }
             self.hud.setSharing(on)
+            AppHands.noteSharing(on)   // AppHands: jarvis-act (Claude's app hands) refuses to act while a share is on
             // A full-screen share shows the menu bar: take Jarvis's icon out of it too.
             self.statusItem.isVisible = !on
             if on { self.focusHUD.close() }
@@ -1328,6 +1359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if previous.active && !st.active {
                 self.wrapMoment(previous)
                 self.meetingIntel.stop()
+                self.callCaptions.end()
                 // Give a dropped call a minute to come back before stopping Meetily: a re-join used to split
                 // one meeting into two recordings (Omar <> Alex, 2026-11-23 12:54).
                 DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self] in
@@ -1354,6 +1386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 self.hud.clearInsights()
                 self.meetingIntel.start(title: st.title ?? st.app ?? "a call")
+                if AutoMeet.enabled { self.callCaptions.begin() }
             }
             self.shareGuard.browserCall = (st.app ?? "").contains("Browser")
             self.shareGuard.inMeeting = st.active
@@ -1366,6 +1399,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
         }
         meetings.start()
+        // AutoMeet: join muted / leave when over / "can you hear me?" while you've just stepped away.
+        let am = AutoMeet.shared
+        am.meetingActive = { [weak self] in self?.meeting.active ?? false }
+        am.screenLocked = { [weak self] in self?.screenLocked ?? false }
+        Memory.isLocked = { [weak self] in self?.screenLocked ?? false }   // nothing is written while locked
+        // A receipt for every change to what Jarvis remembers (from a voice "remember", or Claude's jarvis-do).
+        Memory.observeChanges { [weak self] remembered, fact in
+            guard let self else { return }
+            let short = fact.count > 90 ? String(fact.prefix(88)) + "…" : fact
+            self.hud.showHint(NotchHint(key: "memory-\(Date().timeIntervalSince1970)", symbol: remembered ? "brain.head.profile" : "trash",
+                                        text: remembered ? "Remembered: \(short). Say \u{201C}forget that\u{201D} to undo." : "Forgotten: \(short).",
+                                        ask: ""))
+        }
+        am.sharing = { [weak self] in self?.shareGuard.sharing ?? false }
+        am.moment = { [weak self] symbol, title, line in
+            self?.hud.showMoment(NotchMoment(symbol: symbol, title: title, line: line), seconds: 8)
+        }
+        am.start()
+        callCaptions.ignoresSetting = true
+        callCaptions.extraVocab = [am.userName]
+        callCaptions.onText = { text in AutoMeet.shared.heard(text) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in self?.callCaptions.prepare() }
+        var lastSoundMark = Date.distantPast
+        meetingIntel.onCallAudio = { [weak self] f in
+            guard let self, AutoMeet.enabled, !f.isEmpty else { return }
+            let rms = sqrt(f.reduce(Float(0)) { $0 + $1 * $1 } / Float(f.count))
+            if rms > 0.01, Date().timeIntervalSince(lastSoundMark) > 1 {
+                lastSoundMark = Date()
+                DispatchQueue.main.async { AutoMeet.shared.lastCallSound = Date() }
+            }
+            self.callCaptions.feed(f.map { Int16(max(-1, min(1, $0)) * 32767) })
+        }
         // A recording Jarvis started before a restart: stop it once we know no call is on.
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in
             if self?.meeting.active == false {
@@ -1500,6 +1565,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // ⌃⌥⌘M: stop / start listening (M for mute). ⌃⌥⌘K: the kill switch (Jarvis off / on). ⌥⌘L is left alone: browsers use it for Downloads.
         HotKeys.shared.register(keyCode: kVK_ANSI_M, modifiers: cmdKey | optionKey | controlKey) { [weak self] in self?.toggleListening() }
         HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey | controlKey) { [weak self] in self?.toggleKill() }
+        // ⌃⌥⌘P: the notch teleprompter (Teleprompter.swift). Its step keys exist only while it's up.
+        PrompterController.shared.start()
+        HotKeys.shared.register(keyCode: kVK_ANSI_P, modifiers: cmdKey | optionKey | controlKey) { PrompterController.shared.toggle() }
         hud.onContextMenu = { [weak self] p in self?.showListenMenu(at: p) }
         scheduleMuteExpiry()
         if Silence.killed { updateListenerPause() }
@@ -2054,6 +2122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state = .transcribing
         runner.prepare()
         Trace.begin("ptt")
+        turnSource = "key"
         workQueue.async { [self] in
             guard let text = transcribe(wav), !text.isEmpty else {
                 if case .transcribing = state { state = .idle }
@@ -2157,6 +2226,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                      options: .regularExpression) != nil {
             DispatchQueue.main.async { self.endAttention() }
             deliver("Right. I'll be here.", ok: true, kind: .brief)
+            return
+        }
+        // "Off the record": nothing is saved (conversation log, facts, recall) until "back on the record".
+        let said = Briefing.clean(raw)
+        if said.range(of: #"^(ok(ay)?,? )?(let'?s )?(go |going |we'?re |this is )?off the record( for now| please)?( jarvis)?$"#, options: .regularExpression) != nil {
+            Memory.goPrivate()
+            DispatchQueue.main.async { self.refreshMenuStates() }
+            deliver("Off the record. I won't keep anything until you say \u{201C}back on the record\u{201D}.", ok: true, kind: .brief)
+            return
+        }
+        if said.range(of: #"^(ok(ay)?,? )?(we'?re |go |going )?back on( the)? record( now)?( jarvis)?$"#, options: .regularExpression) != nil {
+            let was = Memory.offRecord
+            Memory.endPrivate()
+            DispatchQueue.main.async { self.refreshMenuStates() }
+            deliver(was ? "Back on the record." : "We're on the record already.", ok: true, kind: .brief)
             return
         }
         // Locked: anyone near the Mac can hear. Only harmless, instant answers (time, date, maths, small talk).
@@ -2277,6 +2361,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             deliver("Pinned. It'll keep itself current.", ok: true, kind: .brief)
             return
         }
+        // 2a'. Meetings: "join it", "stay", "auto for today", "I'm stepping away, take over".
+        if let reply = Thread.isMainThread ? AutoMeet.shared.voice(text) : DispatchQueue.main.sync(execute: { AutoMeet.shared.voice(text) }) {
+            jarvisLog("route: auto-meet")
+            deliver(reply, ok: true, kind: .brief)
+            return
+        }
         // 2a. Talking to Jarvis about Jarvis ("call me Alex", "stop the jokes").
         if let reply = Persona.handle(text) {
             jarvisLog("route: persona")
@@ -2366,18 +2456,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             jarvisLog("web lane: didn't finish, handing to Claude")
         }
-        // 2b'. A fragment ("Zero…", "Hmm"): ask again instead of a 4-second Claude round trip.
-        let words = Briefing.clean(text).split(whereSeparator: { $0 == " " })
-        if words.count <= 2, context.selection == nil,
-           Briefing.clean(text).range(of: #"\b(open|close|quit|play|pause|show|translate|summari[sz]e|explain|rewrite|status|agenda|next|help|weather|news|search|google|call|remind|timer|note)\b"#,
-                                      options: .regularExpression) == nil,
-           Briefing.clean(text).range(of: #"^(yes|yeah|yep|sure|ok(ay)?,? (go|do it)|go ahead|do it|please do|yes please|sounds good)\b"#,
-                                      options: .regularExpression) == nil {   // answers to "Shall I…?" go to Claude
-            let t = Briefing.clean(text)
-            let reply = t.range(of: #"^(no|nope|nothing|never ?mind|cancel|stop|thanks|thank you|ok|okay|cool|fine)$"#,
-                                 options: .regularExpression) != nil ? "Okay." : "Didn't catch that. Again?"
-            jarvisLog("route: fragment (\(words.count) word(s))")
+        // 2b'. A fragment ("Zero…", "Hmm") or a prompt echo: decided by the gate before anything is said.
+        // Hands-free fragments are dropped without a sound (a spoken "Didn't catch that" reopened the floor
+        // and the room kept it talking); deliberate ones get a short reply instead of a Claude round trip.
+        switch Gate.decide(text, source: turnSource, hasSelection: context.selection != nil) {
+        case .pass: break
+        case .reply(let reply):
+            jarvisLog("route: fragment, replied")
             deliver(reply, ok: true, kind: .brief)
+            return
+        case .listenAgain:
+            jarvisLog("route: fragment after the wake word, listening again")
+            DispatchQueue.main.async { self.state = .recording; self.listener.follow() }
+            return
+        case .hint(let line):
+            jarvisLog("route: follow-up fragment, shown silently")
+            Gate.dropped()
+            DispatchQueue.main.async {
+                Trace.finish(); self.state = .idle
+                self.hud.showHint(NotchHint(key: "unheard-\(Date().timeIntervalSince1970)", symbol: "ear", text: line, ask: ""))
+            }
+            return
+        case .drop(let why):
+            jarvisLog("route: hands-free \(why), dropped silently")
+            Gate.dropped()
+            DispatchQueue.main.async { Trace.finish(); self.state = .idle }
             return
         }
         // 3. On-device model, 4. Claude.
@@ -2445,7 +2548,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.model.actionDone = nil
         }
         let prefix = (context.promptPrefix(for: text) ?? "")
-        let system = Router.systemPrompt(ambient: AmbientContext.snapshot(), brief: Persona.promptLine + knowledgeBrief() + Memory.context(maxExchanges: 6))
+        let system = Router.systemPrompt(ambient: AmbientContext.snapshot(), brief: Persona.promptLine + Memory.context(maxExchanges: 6) + knowledgeBrief())   // memory first: the local brief is cut at 2,500 chars
         // Local answers are short: hold the whole reply, so an escalation is never half-spoken.
         let reply = LocalBrain.shared.chat(system: system, user: prefix + text, maxTokens: 500) { _ in }
         let trimmed = (reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2503,6 +2606,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Trace.hint(used: !laneHintLine.isEmpty)
         }
         var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot() + laneHintLine
+        if let recalled = Recall.prefetch(text) { prefix += recalled; Trace.mark("recall") }   // "what did we decide…": the record, with sources
         if let cut = DispatchQueue.main.sync(execute: { () -> String? in let n = self.interruptNote; self.interruptNote = nil; return n }) {
             prefix += "\n[The user talked over you and cut you off while you were saying: \"\(cut)\". "
                 + "Don't repeat that. Respond to what they say now; if it's a correction, adjust.]\n"
@@ -2689,7 +2793,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // A spoken answer leaves the floor open for ~8 s: just keep talking.
                 // Never while locked: "Unlock and I'll tell you" reopened the floor, the room's next sound was declined
                 // again, and so on (35 declines in 4 minutes, 2026-11-23 09:30). Locked turns need the wake word.
-                if spoke, Listener.enabled, !self.listener.paused, !self.meeting.active, !self.shareGuard.sharing, !self.screenLocked {
+                // Nor after a non-answer ("Didn't catch that"): the next sound in the room would be taken as the
+                // reply to it (2026-11-22 13:13–13:18).
+                if spoke, Listener.enabled, !self.listener.paused, !self.meeting.active, !self.shareGuard.sharing, !self.screenLocked,
+                   !Gate.isNonAnswer(self.lastReply) {
                     self.openFloor()
                 }
             default: break
@@ -2737,6 +2844,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !CGPreflightScreenCaptureAccess() { _ = CGRequestScreenCaptureAccess() }
         if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
         jarvisLog("call audio: permission requested from the menu (granted: \(CGPreflightScreenCaptureAccess()))")
+    }
+
+    @objc private func toggleAutoMeet() {
+        AutoMeet.enabled.toggle()
+        autoMeetItem.state = AutoMeet.enabled ? .on : .off
+        if !AutoMeet.enabled { callCaptions.end() }
     }
 
     @objc private func toggleIntel() {
@@ -2799,6 +2912,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         listener.start()
         updateListenerPause(); render()
         say("Listening.", symbol: "mic.fill")
+    }
+
+    @objc private func toggleOffRecord() {
+        if Memory.offRecord {
+            Memory.endPrivate()
+            say("Back on the record.", symbol: "brain.head.profile")
+        } else {
+            Memory.goPrivate()
+            say("Off the record. Nothing is kept until you say \u{201C}back on the record\u{201D}.", symbol: "eye.slash")
+        }
+        refreshMenuStates()
     }
 
     @objc private func muteHour() {
@@ -2873,6 +2997,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 add("Start listening", #selector(toggleListening), key: "m", mods: [.control, .option, .command])
             }
             m.addItem(.separator())
+            add(Memory.offRecord ? "Back on the record (start remembering)" : "Off the record (remember nothing)", #selector(toggleOffRecord))
             add("Kill switch: turn Jarvis off", #selector(toggleKill), key: "k", mods: [.control, .option, .command])
             m.addItem(.separator())
             let att = NSMenuItem(title: "Keep listening after answers (needs your voice trained)", action: #selector(toggleAttention), keyEquivalent: "")
@@ -2880,6 +3005,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             att.state = attentionEnabled ? .on : .off
             m.addItem(att)
         }
+        m.addItem(.separator())
+        add("Teleprompter", #selector(toggleTeleprompter))
+        add("Settings…", #selector(showPreferences), key: ",")
         m.addItem(.separator())
         add("Quit Jarvis", #selector(NSApplication.terminate(_:)))
         m.items.last?.target = NSApp
@@ -3009,6 +3137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         jarvisLog(String(format: "hands-free: utterance (%@, %@, voice %.2f, jarvis %@)", source, verdict.rawValue, voice,
                          speaker.isActive ? "speaking" : runnerActive ? "working" : "idle"))
         Trace.begin(source)
+        turnSource = source
         // A talk-over counts only if it was accepted when it started (otherwise it's Jarvis hearing itself
         // or someone else, captured before the "drop" arrived).
         if source == "barge", !bargeAccepted {
@@ -3041,6 +3170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.followUp(false)
         if verdict == .other {
             jarvisLog(String(format: "hands-free: ignored speech in another voice (%@, %.2f)", source, voice))
+            Gate.dropped()
             try? FileManager.default.removeItem(at: wav)
             if case .recording = state { state = .idle }
             if source == "wake" {
@@ -3056,6 +3186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let secs = Double(max(0, bytes - 44)) / 32000
             if secs < 0.6 {
                 jarvisLog(String(format: "hands-free: ignored a %.1f s noise (%@)", secs, source))
+                Gate.dropped()
                 try? FileManager.default.removeItem(at: wav)
                 return
             }
@@ -3067,6 +3198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let needsAddressCheck = source == "attend" && (!recent || verdict != .you)
         if source == "attend", verdict == .unsure, !recent {
             jarvisLog("hands-free: attention speech too unsure to be you, ignored")
+            Gate.dropped()
             try? FileManager.default.removeItem(at: wav)
             return
         }
@@ -3088,6 +3220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Trace.mark("stt")
             if (source == "attend" || source == "follow") && Self.looksLikeNoise(text) || Self.echoesPrompt(text) {
                 jarvisLog("hands-free: ignored a noise transcript (\(source), \(text.split(separator: " ").count) word(s))")
+                Gate.dropped()
                 DispatchQueue.main.async { if case .transcribing = self.state { self.state = .idle } }
                 return
             }
@@ -3109,6 +3242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let bar = recent ? 0.35 : 0.6
                 guard (p ?? ((recent || Attention.mentionsJarvis(text)) ? 1 : 0)) >= bar else {
                     jarvisLog("hands-free: not meant for Jarvis, ignored")
+                    Gate.dropped()
                     return
                 }
                 DispatchQueue.main.sync {
@@ -3321,6 +3455,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(briefingItem)
         intelItem.state = MeetingIntel.enabled ? .on : .off
         menu.addItem(intelItem)
+        autoMeetItem.state = AutoMeet.enabled ? .on : .off
+        autoMeetItem.target = self
+        autoMeetItem.toolTip = "A minute before a Teams meeting, asks to join it muted with the camera off, and asks to leave once it's over. Say \"auto for today\" or \"I'm stepping away\" to skip asking."
+        menu.addItem(autoMeetItem)
         meetilyItem.state = MeetilyRecorder.enabled ? .on : .off
         menu.addItem(meetilyItem)
         meetingStatusItem.isEnabled = false
@@ -3328,13 +3466,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetingSpeakItem.state = speakInMeetings ? .on : .off
         menu.addItem(meetingSpeakItem)
         menu.addItem(hideItem)
+        menu.addItem(withTitle: "Teleprompter: Show / Hide (⌃⌥⌘P)", action: #selector(toggleTeleprompter), keyEquivalent: "")
+        menu.addItem(withTitle: "Teleprompter: Edit Script…", action: #selector(editTeleprompter), keyEquivalent: "")
         menu.addItem(withTitle: "Check Screen-Share Detection…", action: #selector(checkShare), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Allow Call Audio (Meeting Intelligence)…", action: #selector(allowCallAudio), keyEquivalent: "")
         menu.addItem(withTitle: "Use Jarvis Glow as Screen Saver…", action: #selector(useGlow), keyEquivalent: "")
         menu.addItem(withTitle: "Preview Jarvis Glow", action: #selector(previewGlow), keyEquivalent: "")
         menu.addItem(withTitle: "Fix Accessibility…", action: #selector(fixAccessibility), keyEquivalent: "")
-        menu.addItem(withTitle: "Preferences…", action: #selector(showPreferences), keyEquivalent: ",")
+        menu.addItem(withTitle: "Settings…", action: #selector(showPreferences), keyEquivalent: ",")
         if Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "vision") != nil {
             menu.addItem(withTitle: "Jarvis Vision…", action: #selector(openVision), keyEquivalent: "")
         }
@@ -3354,7 +3494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                    "Edit Vocabulary", "Smarter answers"]),
             ("Ambient", "sparkles", ["Muse", "Writing assist", "Edge glow", "Spoken morning briefing", "Hide notch"]),
             ("Meetings", "person.3", ["Live meeting intelligence", "Auto-record calls", "Meeting:", "Speak replies during meetings",
-                                      "Check Screen-Share", "Allow Call Audio"]),
+                                      "Check Screen-Share", "Allow Call Audio", "Teleprompter"]),
             ("Autonomy & checks", "bolt.shield", ["Act without asking", "Fact-check with Jev", "Set Up Permissions"]),
             ("Lock screen", "lock.display", ["Use Jarvis Glow", "Preview Jarvis Glow"]),
             ("Setup", "gearshape", ["Fix Accessibility", "Preferences", "Jarvis Vision", "Project:", "Claude project"]),
@@ -3443,6 +3583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state = .thinking
         runner.prepare()
         Trace.begin("typed")
+        turnSource = "typed"
         workQueue.async { [self] in
             let ctx = ContextReader.capture()
             hud.setContextApp(ctx.app)
@@ -3475,6 +3616,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         meetingSpeakItem.state = speakInMeetings ? .on : .off
     }
 
+    @objc private func toggleTeleprompter() { PrompterController.shared.toggle() }
+    @objc private func editTeleprompter() { PrompterController.shared.openEditor() }
+
     @objc private func toggleHide() {
         shareGuard.manualHide.toggle()
         hideItem.state = shareGuard.manualHide ? .on : .off
@@ -3495,7 +3639,87 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showPreferences() {
-        prefs.show()
+        SettingsWindowController.shared.show()
+    }
+
+    // MARK: Settings (JarvisSettings.swift): one hook for the Settings window, the menu and jarvis-config
+
+    private func startSettings() {
+        JarvisSettings.writeSchema()
+        NotificationCenter.default.addObserver(forName: JarvisSettings.changed, object: nil, queue: .main) { [weak self] n in
+            self?.applySetting(n.object as? String)
+        }
+        JarvisSettings.observeExternal(onChange: { [weak self] key in
+            guard let self, let key, let s = JarvisSettings.setting(key), s.guardLevel != .open else { return }
+            // Sensitive settings never change silently, whoever changed them.
+            self.say("\(s.title): \(JarvisSettings.value(s).display) (changed from the command line)", symbol: "slider.horizontal.3")
+        }, onOpen: { slug in
+            SettingsWindowController.shared.show(section: SettingSection.allCases.first { $0.slug == slug })
+        })
+    }
+
+    /// Reconciles live state after a setting changed. `key` nil = several changed (import, reset all).
+    private func applySetting(_ key: String?) {
+        refreshMenuStates()
+        let all = key == nil
+        func is_(_ k: String) -> Bool { all || key == k }
+        if is_("killSwitch"), Silence.killed != killApplied { setKilled(Silence.killed) }
+        if is_("wakeWord") {
+            if Listener.enabled, !Silence.killed { Silence.unmute(); listener.start() } else { listener.stop() }
+            updateListenerPause()
+        }
+        if is_("edgeGlow"), !EdgeGlow.enabled { edgeGlow.set(.off) }
+        if is_("notch.hideInFullscreen") { hud.refreshFullscreen() }
+        if is_("writing.assist"), !WritingAssist.enabled { writingAssist.hidePill() }
+        if is_("muse.enabled"), !Muse.enabled { Muse.shared.hide() }
+        if is_("meetingIntel") {
+            if !MeetingIntel.enabled { meetingIntel.stop() }
+            else if meeting.active { meetingIntel.start(title: meeting.title ?? meeting.app ?? "a call") }
+        }
+        if is_("autoMeet"), !AutoMeet.enabled { callCaptions.end() }
+        if is_("attentionMode"), !attentionEnabled { endAttention() }
+        if is_("echoCancel") { AudioCore.shared.refresh() }
+        if is_("polishDictation") { hud.model.polish = polishDictation }
+        if is_("dictKey") { fn.restart() }
+        if all || (key ?? "").hasPrefix("prompter.") { syncPrompter() }
+        if is_("pttIndex") {
+            hud.setPTTName(Config.pttKey.name.replacingOccurrences(of: " Option", with: "")
+                .replacingOccurrences(of: " Command", with: ""))
+        }
+        // The warm Claude session fixes its permission mode, folder and flags at start.
+        if all || ["autonomous", "projectDir", "claudeArgs"].contains(key ?? "") { runner.discardWarm(); prewarmClaude() }
+        render()
+    }
+    /// The teleprompter keeps its settings in a live model; copy the stored values in (only when they differ,
+    /// so its own didSet writes don't loop).
+    private func syncPrompter() {
+        let p = Prompter.shared
+        func v(_ k: String) -> SettingValue? { JarvisSettings.setting(k).map(JarvisSettings.value) }
+        if case .double(let x)? = v("prompter.speed"), x != p.speed { p.speed = x }
+        if case .double(let x)? = v("prompter.fontSize"), x != p.fontSize { p.fontSize = x }
+        if case .double(let x)? = v("prompter.width"), x != p.width { p.width = x }
+        if case .int(let x)? = v("prompter.lines"), x != p.lines { p.lines = max(2, min(10, x)) }
+        if case .string(let x)? = v("prompter.ink"), let ink = PrompterInk(rawValue: x), ink != p.ink { p.ink = ink }
+        if case .bool(let x)? = v("prompter.centered"), x != p.centered { p.centered = x }
+        if case .bool(let x)? = v("prompter.voiceGlow"), x != p.voiceGlow { p.voiceGlow = x }
+        if case .bool(let x)? = v("prompter.followVoice"), x != p.followVoice { p.followVoice = x }
+        if case .bool(let x)? = v("prompter.hideFromShare"), x != p.hideFromShare { p.hideFromShare = x }
+    }
+
+    /// setKilled retitles the kill item, so its title says which state was last applied.
+    private var killApplied: Bool { killItem.title == "Turn Jarvis back on" }
+
+    /// Menu checkmarks from the stored values (the menu is built once).
+    private func refreshMenuStates() {
+        let pairs: [(NSMenuItem, Bool)] = [
+            (jevItem, Jev.enabled), (meetilyItem, MeetilyRecorder.enabled), (writingItem, WritingAssist.enabled),
+            (briefingItem, morningBriefingEnabled), (glowItem, EdgeGlow.enabled), (intelItem, MeetingIntel.enabled),
+            (autoMeetItem, AutoMeet.enabled), (wakeItem, Listener.enabled), (museItem, Muse.enabled),
+            (autonomyItem, autonomous), (attentionItem, attentionEnabled), (echoItem, AudioCore.echoCancelEnabled),
+            (meetingSpeakItem, speakInMeetings), (polishItem, polishDictation), (smartItem, voiceModel == "opus"),
+        ]
+        for (item, on) in pairs { item.state = on ? .on : .off }
+        dictKeyMenu.items.forEach { $0.state = $0.title == FnMonitor.key.name ? .on : .off }
     }
 
     /// The "Jarvis for Work" concept page, bundled by packaging/build.sh into Resources/vision.
@@ -3552,6 +3776,18 @@ func describeTool(_ raw: String) -> NotchActivity {
 // MARK: - Entry point
 
 let app = NSApplication.shared
+// --prompter-demo: only the notch teleprompter (and its editor), for trying it beside a running Jarvis.
+if CommandLine.arguments.contains("--prompter-demo") {
+    app.setActivationPolicy(.accessory)
+    PrompterController.shared.start()
+    HotKeys.shared.register(keyCode: kVK_ANSI_P, modifiers: cmdKey | optionKey | controlKey) { PrompterController.shared.toggle() }
+    DispatchQueue.main.async {
+        PrompterController.shared.show(restart: true)
+        if CommandLine.arguments.contains("--editor") { PrompterController.shared.openEditor() }
+    }
+    app.run()
+    exit(0)
+}
 let delegate = AppDelegate()
 app.delegate = delegate
 app.setActivationPolicy(.accessory)

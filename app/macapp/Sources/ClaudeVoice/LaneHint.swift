@@ -68,7 +68,7 @@ enum LaneHint {
         "kb": "run `jarvis-kb search \"<words>\"`, then `jarvis-kb show <file>#heading` for the one section you need. Cite the doc.",
         "web": "`jarvis-web read <url>` for a known page, or WebSearch/WebFetch. Name the source.",
         "meetings": "query `jarvis-meetily \"SELECT …\"` for recorded meetings (screenpipe for earlier screen activity).",
-        "screen": "`see` first with the jarvis-hands tools, act on what's there, then `see` again to confirm.",
+        "screen": "`jarvis-act \"<what to do>\" --app <App>` first (one local call, ~0.1–0.5 s, no screenshot; `jarvis-act ui --app <App>` lists what's there). Only if it can't, `see` with the jarvis-hands tools, act, then `see` again.",
         "chat": "reply in one short line, no tools.", "quick": "answer directly, no tools.",
         "deep": "think it through and answer; use tools only for facts you don't have.",
     ]

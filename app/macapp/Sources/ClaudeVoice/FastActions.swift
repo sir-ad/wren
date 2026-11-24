@@ -63,6 +63,10 @@ enum FastActions {
             let q = g[3].addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? g[3]
             return a(["open", "https://www.google.com/search?q=\(q)"])
         }
+        // "open Bluetooth settings", "switch to the Downloads window", "open report.pdf in Preview": deep links and
+        // window/tab switches, before the app-launch pattern below claims them.
+        if t.range(of: #"(?i)^(open|show|switch to|go to|bring up|take me to|jump to)\b"#, options: .regularExpression) != nil,
+           let h = AppHands.voiceAction(t) { return a(["hands"] + h) }
         if let g = m(#"(open|launch|start|switch to|go to|bring up) (the )?(.+?)( app)?"#) {
             let target = g[3]
             // "open my calendar for tomorrow" is a question, not an app: keep it short.
@@ -93,7 +97,7 @@ enum FastActions {
         if let g = m(#"(set (a |an )?)?timer (for )?(\d+(\.\d+)?) ?(minutes?|mins?|m)( (for|called) (.+))?"#) {
             return a(["timer", g[4], g[9]].filter { !$0.isEmpty })
         }
-        if let g = m(#"remind me to (.+?) (in|at) (\d{1,2}(:\d{2})?)( ?(minutes?|mins?|am|pm))?"#) {
+        if let g = m(#"(?:remind me|remember) to (.+?) (in|at) (\d{1,2}(:\d{2})?)( ?(minutes?|mins?|am|pm))?"#) {
             if g[2].lowercased() == "in" { return a(["remind", g[1], "--in", g[3]]) }
             var hhmm = g[3].contains(":") ? g[3] : g[3] + ":00"
             if g[6].lowercased() == "pm", let h = Int(hhmm.split(separator: ":")[0]), h < 12 {
@@ -108,12 +112,26 @@ enum FastActions {
         if m(#"(make (this|it) )?full ?screen|go full ?screen"#) != nil { return a(["window", "fullscreen"]) }
         if m(#"minimi[sz]e( (this|the) window)?"#) != nil { return a(["window", "minimize"]) }
         if let g = m(#"run (the |my )?shortcut (.+)"#) { return a(["shortcut", g[2]]) }
+        // "remember what I asked yesterday" is a question, "remember to call Tara" a reminder without a time:
+        // both go to Claude. Only statements become facts.
+        if m(#"remember (what|when|where|who|why|how|if|whether|which|to)\b.*"#) != nil { return nil }
         if let g = m(#"remember (that )?(.{4,})"#) { return a(["remember", g[2]]) }
+        // "forget that" right after a receipt undoes it; "forget that I …/my …" drops a named fact.
+        // "forget it" means "never mind" and is left alone.
+        if m(#"forget (that|what i (just )?(said|told you)|the last (one|thing))"#) != nil, Memory.recentlyRemembered {
+            return a(["forget", "last"])
+        }
+        if let g = m(#"forget (that )?((i|my|me|about) .{3,})"#) { return a(["forget", g[2]]) }
+        // In-app commands nothing above claimed: "new note in Notes", "export as PDF" (the front app's own menu
+        // item, said exactly), "open Bluetooth settings", "switch to the Inbox tab". AppHands resolves them
+        // locally (menus via Accessibility, cached per app version) and returns nil unless it's confident.
+        if let h = AppHands.voiceAction(t) { return a(["hands"] + h) }
         return nil
     }
 
     /// Runs it; returns the line to say.
     static func run(_ action: FastAction) -> (ok: Bool, line: String) {
+        if action.args.first == "hands" { return AppHands.runVoice(Array(action.args.dropFirst())) }   // in-process, ~50–150 ms
         guard let tool else { return (false, "My action tool isn't installed.") }
         let r = runProcess(tool, action.args, timeout: 30)
         let line = r.out.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -186,6 +186,8 @@ struct RadarBoard: View {
     @ObservedObject var store = RadarStore.shared
     var accent: Color
     var onAsk: (String) -> Void
+    /// false: drawn as a plain section (Focus HUD's rail), without its own card.
+    var boxed = true
     private var current: String {
         if !store.selectedLane.isEmpty { return store.selectedLane }
         return RadarStore.lanes.first { !store.lane($0.key).isEmpty }?.key ?? "market"
@@ -195,8 +197,8 @@ struct RadarBoard: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 Rectangle().fill(accent).frame(width: 10, height: 1.5)
-                Text("Radar").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.8))
-                Spacer()
+                Text("Radar").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.85))
+                Spacer(minLength: 8)
                 ForEach(RadarStore.lanes, id: \.key) { l in
                     let n = store.lane(l.key).count
                     Button { withAnimation(Motion.state) { store.selectedLane = l.key } } label: {
@@ -230,10 +232,10 @@ struct RadarBoard: View {
                 }
             }
         }
-        .padding(18)
+        .padding(boxed ? 18 : 0)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(0.05)))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.6))
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.white.opacity(boxed ? 0.05 : 0)))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(boxed ? 0.08 : 0), lineWidth: 0.6))
     }
 }
 
@@ -255,7 +257,7 @@ struct RadarRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     if item.high {
-                        Text("HIGH").font(.system(size: 8.5, weight: .heavy)).foregroundColor(.black)
+                        Text("High").font(.system(size: 10, weight: .bold)).foregroundColor(.black)
                             .padding(.horizontal, 4).padding(.vertical, 1.5)
                             .background(RoundedRectangle(cornerRadius: 3).fill(Color(red: 1.0, green: 0.55, blue: 0.45)))
                     }

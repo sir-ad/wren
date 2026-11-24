@@ -60,7 +60,9 @@ enum UIRender {
             print("radar items:", RadarStore.shared.items.count, RadarStore.shared.items.prefix(3).map { "\($0.lane) \($0.meta)" })
             model.reply = ""
             let data = FocusData.load(model: model)
+            FocusView.rendering = true
             png(FocusView(model: model, data: data, onAsk: { _ in }, onClose: {}), size: CGSize(width: 1680, height: 1050), to: dir + "/hud.png")
+            png(FocusView(model: model, data: data, onAsk: { _ in }, onClose: {}), size: CGSize(width: 1440, height: 900), to: dir + "/hud-1440.png")
             // The resting pill on a screen without a notch (what sits in the menu bar between turns).
             let rest = NotchModel()
             rest.noNotch = true; rest.barHeight = 30; rest.nextUp = "18:30 Standup"
@@ -68,11 +70,61 @@ enum UIRender {
                        onDraft: { _, _ in }, onAsk: { _ in })
                     .frame(width: 520, height: 44, alignment: .top).background(Color(white: 0.85)),
                 size: CGSize(width: 520, height: 44), to: dir + "/notch-rest.png")
+            renderNotchStates(dir)
+            let line = NotchModel(); line.noNotch = true; line.barHeight = 30
+            png(Island(model: line, onCopy: {}, onToggle: {}, onDismiss: {}, onCard: { _ in }, onCloseCard: { _ in },
+                       onDraft: { _, _ in }, onAsk: { _ in })
+                    .frame(width: 640, height: 44, alignment: .top).background(Color(white: 0.85)),
+                size: CGSize(width: 640, height: 44), to: dir + "/notch-restline.png")
             rest.nextUp = nil
             png(Island(model: rest, onCopy: {}, onToggle: {}, onDismiss: {}, onCard: { _ in }, onCloseCard: { _ in },
                        onDraft: { _, _ in }, onAsk: { _ in })
                     .frame(width: 520, height: 44, alignment: .top).background(Color(white: 0.85)),
                 size: CGSize(width: 520, height: 44), to: dir + "/notch-rest-empty.png")
         }
+    }
+
+    /// Every open notch state, with sample content: --render-ui <dir> writes notch-<state>.png.
+    @MainActor static func renderNotchStates(_ dir: String) {
+        func island(_ name: String, _ setup: (NotchModel) -> Void) {
+            let m = NotchModel()
+            m.noNotch = false; m.notchWidth = 200; m.barHeight = 32
+            m.daySummary = "Tue 24 Nov · 3 meetings left"
+            setup(m)
+            png(Island(model: m, onCopy: {}, onToggle: {}, onDismiss: {}, onCard: { _ in }, onCloseCard: { _ in },
+                       onDraft: { _, _ in }, onAsk: { _ in })
+                    .frame(width: 760, height: 520, alignment: .top).background(Color(white: 0.16)),
+                size: CGSize(width: 760, height: 520), to: dir + "/notch-\(name).png")
+        }
+        island("listening") { m in m.phase = .listening; m.heard = "What did we decide in the payroll sync" }
+        island("working") { m in
+            m.phase = .thinking; m.heard = "What did we decide in the payroll sync?"
+            m.trace = [NotchActivity(symbol: "calendar", text: "Found Payroll sync, 11:00"),
+                       NotchActivity(symbol: "waveform", text: "Reading the Meetily notes"),
+                       NotchActivity(symbol: "sparkle", text: "Pulling out the decisions")]
+            m.activity = m.trace.last
+        }
+        island("answer") { m in
+            m.phase = .done; m.heard = "What did we decide in the payroll sync?"
+            m.reply = "Three things: arrears move to the next cycle, Tara owns the LOP fix by Friday, and the bank file goes out a day earlier."
+            m.widgets = [JarvisWidget(type: "list", title: "Decisions", items: [
+                WidgetItem(title: "Arrears move to the next cycle", meta: "Omar"),
+                WidgetItem(title: "LOP fix by Friday", meta: "Tara"),
+                WidgetItem(title: "Bank file a day earlier", meta: "Finance")])]
+        }
+        island("hover") { m in
+            m.phase = .rest; m.hovering = true; m.reply = "The bank file goes out a day earlier."
+            m.cards = [NotchCard(id: "a", kind: "meeting", title: "Standup in 12 min", subtitle: "Teams · 4 people", body: nil, url: nil, expires: nil, draft: nil, action: nil, state: nil),
+                       NotchCard(id: "b", kind: "jira", title: "Follow-up to Tara: LOP fix", subtitle: "Draft · Teams", body: "Hi Tara, as agreed in the payroll sync…", url: nil, expires: nil, draft: "d1", action: "Send", state: nil)]
+        }
+        island("attention") { m in m.phase = .attention("Jarvis needs Accessibility access to type for you. Menu → Fix Accessibility…") }
+        island("dictating") { m in m.phase = .dictating; m.dictApp = "Microsoft Teams" }
+        let meet = NotchCard(id: "m", kind: "meeting", title: "In 6 min · Payroll sync", subtitle: "Tara, Omar · Teams", body: nil,
+                             url: "https://teams.microsoft.com/l/meetup-join/x", expires: nil, draft: nil, action: nil, state: nil)
+        let draft = NotchCard(id: "d", kind: "draft", title: "Follow-up to Tara: LOP fix", subtitle: "Draft · Teams", body: "Hi Tara…",
+                              url: nil, expires: nil, draft: "d1", action: "Send", state: nil)
+        png(VStack(spacing: 6) { CardRow(card: meet, open: false, onTap: {}, onClose: {}); CardRow(card: draft, open: false, onTap: {}, onClose: {}) }
+                .padding(12).frame(width: 420).background(Color.black),
+            size: CGSize(width: 420, height: 150), to: dir + "/notch-cards.png")
     }
 }

@@ -158,9 +158,78 @@ final class NotchModel: ObservableObject {
         cards.first { $0.kind == "meeting" && ($0.title.hasPrefix("Now") || $0.title.hasPrefix("In 1 min") || $0.title.hasPrefix("In 2 min")) }
     }
 
+    // Rest footprint -------------------------------------------------------------------
+    // Every point wider than the hardware notch hides a menu-bar status icon (macOS doesn't
+    // reflow them), so the closed island at rest grows by at most one `ear` per side, and only
+    // while it carries something live. Screens under 1500 pt (a 13" Air) get the left ear only.
+
+    static let ear: CGFloat = 56
+    var narrowScreen = false
+    /// The frontmost app is full screen on the notch's display: rest draws nothing there.
+    @Published var fullscreenBelow = false
+
+    /// In a call with nothing to say right now: a slim progress bar, out of Teams' way.
+    var slimMeeting: Bool {
+        guard phase == .rest, !isOpen, hint == nil, meeting.active, case .meeting = liveStrip else { return false }
+        return true
+    }
+
+    /// Compact label: the most time-sensitive card (meeting/alert), else the newest.
+    var restLabel: String? {
+        guard phase == .rest, !isOpen else { return nil }
+        if let c = imminentCard { return c.title }
+        let urgent = cards.first { $0.kind == "meeting" || $0.kind == "alert" }
+        if urgent == nil, Memory.offRecord { return "Off the record" }   // you should always see it while it's on
+        return (urgent ?? cards.first)?.title ?? (noNotch ? nextUp : nil)
+    }
+
+    /// Closed at rest with something to carry: the ear layout beside the notch.
+    /// A Mac without a notch, resting with nothing live: the time and the next meeting (RestLine).
+    var restLine: Bool { noNotch && phase == .rest && !isOpen && !slimMeeting && liveStrip == nil }
+
+    var compactRest: Bool {
+        phase == .rest && !isOpen && !slimMeeting && (liveStrip != nil || restLabel != nil)
+    }
+
+    /// The few characters an ear can hold: "4:59", "12m", "2m", "Now", "18:30". nil when there's no value.
+    func earValue(_ now: Date = Date()) -> String? {
+        switch liveStrip {
+        case .countdown(let i)?:
+            let s = max(0, Int(i.end.timeIntervalSince(now)))
+            return s >= 3600 ? "\(s / 3600)h\(s % 3600 / 60)m" : String(format: "%d:%02d", s / 60, s % 60)
+        case .meeting(_, let start, let end)?:
+            if end <= start { return "\(max(1, Int(now.timeIntervalSince(start) / 60)))m" }
+            let m = Int(ceil(end.timeIntervalSince(now) / 60))
+            return m > 0 ? "\(m)m" : "+\(max(1, -m))m"
+        case .hint?: return "Ask"
+        case .music?: return nil
+        case nil: return restLabel.flatMap(Self.timeLead)
+        }
+    }
+
+    /// "In 2 min · Standup" → "2m", "Now · Standup" → "Now", "18:30 Standup" → "18:30"; nil without a time.
+    static func timeLead(_ s: String) -> String? {
+        let head = s.components(separatedBy: " · ").first ?? s
+        if head.hasPrefix("In ") { return String(head.dropFirst(3)).replacingOccurrences(of: " min", with: "m") }
+        if head.hasPrefix("Now") { return "Now" }
+        if let t = head.split(separator: " ").first, t.count <= 5, t.contains(":"),
+           t.allSatisfy({ $0.isNumber || $0 == ":" }) { return String(t) }
+        return nil
+    }
+
+    /// Two ears, or the left one alone (narrow screens, or nothing for the right to say).
+    /// Notchless screens keep both: there is no notch to straddle, the pair sits side by side.
+    var restRightEar: Bool { earValue() != nil && (!narrowScreen || noNotch) }
+    var restWidth: CGFloat { notchWidth + Self.ear * (restRightEar ? 2 : 1) }
+    /// A left-ear-only island moves left so its gap still sits on the hardware notch.
+    var restShift: CGFloat { compactRest && !restRightEar && !noNotch ? -Self.ear / 2 : 0 }
+
     /// Ambient: nothing is drawn unless something is happening.
     var visible: Bool {
         if sharing { return false }
+        // Over a full-screen app (video, slides, a game) rest stays out of the way entirely;
+        // only a turn you started (or a notch you pinned open) shows.
+        if fullscreenBelow, phase == .rest, !pinned { return false }
         // In a call, nothing is drawn unless you reach for it: on macOS 15.4+ screen capture
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil
@@ -368,13 +437,14 @@ final class JarvisHUD {
             self.model.sharing = on
             self.floating.setHidden(on)
             if on {
-                self.catcher?.orderOut(nil)
+                self.showCatcher()
+                self.disarm()
                 panel.orderOut(nil)          // gone from the window list, not just transparent
                 NotchLive.shared.on = false
                 self.model.hovering = false
                 self.model.peeking = false
             } else {
-                self.catcher?.orderFrontRegardless()
+                self.showCatcher()
                 if self.model.visible { self.ensureOnScreen() }
             }
         }
@@ -407,11 +477,92 @@ final class JarvisHUD {
 
     private func ensureOnScreen() {
         hiddenSince = nil
+        retireWork?.cancel()
         refreshDaylight()
-        guard let panel, !model.sharing, !panel.isVisible else { return }
+        guard let panel, !model.sharing else { return }
+        // Something is showing or about to: watch the pointer. If it turns out to be a resting
+        // strip with the pointer elsewhere, the first tick disarms again.
+        if pollTimer == nil { setPollRate(fast: true) }
+        guard !panel.isVisible else { return }
         panel.orderFrontRegardless()
         NotchLive.shared.on = true
+    }
+
+    // Event-driven rest ---------------------------------------------------------------
+    // At rest nothing runs on a clock. The catcher's tracking area (over the hardware notch and
+    // the closed island) arms the pointer watch; it disarms itself once the pointer leaves the
+    // top edge with nothing open. Retiring the window is a one-shot after the model settles.
+
+    private var retireWork: DispatchWorkItem?
+    private var modelWatch: Any?
+
+    private func arm() {
+        guard !model.sharing, !model.fullscreenBelow || model.phase != .rest else { return }
+        if pollTimer == nil {   // seed the trail with where the pointer came in, so a flick reads on the next tick
+            trail = [(ProcessInfo.processInfo.systemUptime, NSEvent.mouseLocation)]
+        }
         setPollRate(fast: true)
+    }
+
+    private func disarm() {
+        stopPolling()
+        trail.removeAll()
+        hoverSince = nil
+        if let panel, !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
+        if !model.visible { scheduleRetire() }
+    }
+
+    private func scheduleRetire() {
+        retireWork?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self, let panel = self.panel, panel.isVisible, !self.model.visible, !panel.isKeyWindow else { return }
+            panel.orderOut(nil)
+            NotchLive.shared.on = false
+            self.hiddenSince = nil
+        }
+        retireWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w) // after the collapse animation
+    }
+
+    /// The model changed (debounced): follow the island with the catcher, retire the window if
+    /// nothing is drawn and nothing is polling to notice.
+    private func modelSettled() {
+        placeCatcher()
+        guard let panel else { return }
+        if !model.visible, panel.isVisible, pollTimer == nil { scheduleRetire() }
+    }
+
+    /// The catcher stays out of full-screen spaces (the menu bar slides down there) and shares.
+    private func showCatcher() {
+        guard let c = catcher else { return }
+        let want = !model.sharing && !model.fullscreenBelow
+        if want != c.isVisible { if want { c.orderFrontRegardless() } else { c.orderOut(nil) } }
+    }
+
+    /// A space or the frontmost app changed: maybe a new focused display, maybe a full-screen app.
+    private func spaceChanged() {
+        let next = NotchDisplay.preferred().flatMap(NotchDisplay.displayID)
+        if next != screen.flatMap(NotchDisplay.displayID) { place(); placeCatcher() }
+        checkFullscreen()
+        // Entering full screen animates; ask once more after it lands.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in self?.checkFullscreen() }
+    }
+
+    /// Settings → Notch & Visuals. Off by default: in full screen the notch is often the only way to see Jarvis.
+    static var hideInFullscreen: Bool { UserDefaults.standard.bool(forKey: "notch.hideInFullscreen") }
+
+    /// Re-read the full-screen rule (the setting changed).
+    func refreshFullscreen() { checkFullscreen() }
+
+    private func checkFullscreen() {
+        let fs = Self.hideInFullscreen && (screen.map(NotchDisplay.isFullscreen) ?? false)
+        guard fs != model.fullscreenBelow else { return }
+        withAnimation(Motion.close) {
+            model.fullscreenBelow = fs
+            if fs { model.hovering = false; model.peeking = false }
+        }
+        showCatcher()
+        if fs, model.phase == .rest, !model.pinned { disarm() } else if model.visible { ensureOnScreen() }
     }
 
     private func retireIfIdle() {
@@ -494,7 +645,7 @@ final class JarvisHUD {
         c.sharingType = .none
         c.hidesOnDeactivate = false
         let v = CatcherView()
-        v.onEnter = { [weak self] in self?.setPollRate(fast: true) }
+        v.onEnter = { [weak self] in self?.arm() }
         v.onRightClick = { [weak self] in self?.onContextMenu?(NSEvent.mouseLocation) }
         v.onClick = { [weak self] in
             guard let self else { return }
@@ -504,12 +655,20 @@ final class JarvisHUD {
         c.contentView = v
         catcher = c
         placeCatcher()
-        c.orderFrontRegardless()
+        showCatcher()
     }
 
     private func placeCatcher() {
         guard let c = catcher, let panel else { return }
-        c.setFrame(notchCore(panel.frame), display: false)   // only the dead hardware notch: menu extras stay clickable
+        let f = panel.frame
+        var r = notchCore(f)   // only the dead hardware notch: menu extras stay clickable
+        // A closed island showing something beside the notch already covers those menu extras:
+        // catch hover and clicks over all of it, so they open Jarvis instead of the hidden icon below.
+        if model.visible, model.compactRest || model.restLine {
+            let w = model.restLine ? RestLine.width(model) : model.restWidth
+            r = r.union(CGRect(x: f.midX - w / 2 + model.restShift, y: r.minY, width: w, height: r.height))
+        }
+        if c.frame != r { c.setFrame(r, display: false) }
     }
 
     /// Right-click on the notch or the strip beside it: the "stop listening / kill switch" menu (built by the app).
@@ -635,12 +794,17 @@ final class JarvisHUD {
         }
         cards.start()
 
-        // Pointer poll for hover-to-open and click-through outside the island:
-        // 20 Hz near or over the notch, 5 Hz otherwise (fewer wake-ups, less heat).
-        pollTimer = nil
-        setPollRate(fast: false)
+        // No pointer poll at rest: the catcher's tracking area arms it (see "Event-driven rest").
         p.orderOut(nil) // starts invisible; ensureOnScreen() brings it back
         setUpCatcher()
+        modelWatch = model.objectWillChange
+            .debounce(for: .milliseconds(120), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.modelSettled() }
+        let ws = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
+            ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.spaceChanged() }
+        }
+        checkFullscreen()
         watchOutsideClicks()
         watchRightClicks()
         if model.visible { ensureOnScreen() }
@@ -657,11 +821,14 @@ final class JarvisHUD {
         }
     }
 
+    /// The screen the island lives on: the built-in display, else the focused one (lid closed).
+    private var screen: NSScreen?
+
     private func place() {
         guard let panel else { return }
-        let screen = NSScreen.screens.first(where: { $0.safeAreaInsets.top > 0 })
-            ?? NSScreen.screens.first ?? NSScreen.main
-        guard let s = screen else { return }
+        guard let s = NotchDisplay.preferred() else { return }
+        screen = s
+        model.narrowScreen = s.frame.width < 1500
         let bar = s.frame.maxY - s.visibleFrame.maxY
         model.barHeight = max(24, s.safeAreaInsets.top > 0 ? s.safeAreaInsets.top : bar)
         if let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, s.safeAreaInsets.top > 0 {
@@ -671,10 +838,9 @@ final class JarvisHUD {
         }
         model.noNotch = model.notchWidth == 0
         if model.visible { ensureOnScreen() }
-        panel.setFrame(NSRect(x: s.frame.midX - windowSize.width / 2,
-                              y: s.frame.maxY - windowSize.height,
-                              width: windowSize.width, height: windowSize.height),
-                       display: true)
+        let target = NSRect(x: s.frame.midX - windowSize.width / 2, y: s.frame.maxY - windowSize.height,
+                            width: windowSize.width, height: windowSize.height)
+        if panel.frame != target { panel.setFrame(target, display: true) }
     }
 
     static let debugPointer = ProcessInfo.processInfo.environment["JARVIS_DEBUG_POINTER"] == "1"
@@ -702,11 +868,17 @@ final class JarvisHUD {
             lastInside = inside
             jarvisLog("pointer: inside=\(inside) visible=\(model.visible) m=\(m) zone=\(r) panelVisible=\(panel.isVisible) frame=\(f)")
         }
-        let near = m.y > f.maxY - 90 && abs(m.x - f.midX) < 360
+        // Armed only while the pointer is in the top ~40 pt near the notch (the menu bar, not the
+        // tab strip below it) or Jarvis has something open.
+        let near = m.y > f.maxY - 40 && abs(m.x - f.midX) < 360
         retireIfIdle()
-        // At rest with the pointer elsewhere: stop polling entirely (the catcher wakes us).
-        if !model.visible && !near && !(panel.isVisible) { stopPolling(); return }
-        setPollRate(fast: near || model.isOpen || model.phase != .rest)
+        // Resting with the pointer elsewhere: no clock at all, even with a live strip showing.
+        // The catcher's tracking area re-arms us.
+        if !near && !inside && model.phase == .rest && !model.isOpen && !panel.isKeyWindow {
+            disarm()
+            return
+        }
+        setPollRate(fast: near || inside || model.isOpen)
         if model.visible && !Motion.reduce {
             // The orb sits at the island's left; look toward the pointer.
             let orbX = f.minX + islandRect.minX + 36, orbY = f.maxY - model.barHeight / 2
@@ -960,6 +1132,11 @@ final class JarvisHUD {
     /// Approve/Skip a debrief draft. Only a fixed binary, a fixed verb and a
     /// validated id are ever executed: card files can't run arbitrary commands.
     private func runDraft(_ verb: String, _ card: NotchCard) {
+        // AutoMeet's own "Join muted?" / "Leave?" cards: acted on only if Jarvis is asking that right now.
+        if let id = card.draft, id.hasPrefix("meet-") {
+            if AutoMeet.shared.cardAction(verb, id: id), verb == "approve" { chime("Tink") }
+            return
+        }
         guard verb == "approve" || verb == "skip",
               let id = card.draft,
               id.range(of: "^[A-Za-z0-9_-]{1,64}$", options: .regularExpression) != nil,
@@ -1114,7 +1291,8 @@ struct NotchRoot: View {
                    onCard: onCard, onCloseCard: onCloseCard, onDraft: onDraft, onAsk: onAsk)
                 .background(GeometryReader { g in
                     // Report the island's frame directly (preferences from here proved unreliable).
-                    let r = g.frame(in: .named("root"))
+                    // The left-ear-only shift is an offset inside Island, so add it back here.
+                    let r = g.frame(in: .named("root")).offsetBy(dx: model.restShift, dy: 0)
                     Color.clear
                         .onAppear { onRect(r) }
                         .onChange(of: r) { onRect($0) }
@@ -1146,18 +1324,19 @@ struct Island: View {
     var onDraft: (String, NotchCard) -> Void
     var onAsk: (String) -> Void
 
-    /// In a call with nothing to say right now: a slim progress bar, out of Teams' way.
-    private var slimMeeting: Bool {
-        guard model.phase == .rest, !model.isOpen, model.hint == nil, model.meeting.active,
-              case .meeting = model.liveStrip else { return false }
-        return true
-    }
+    private var slimMeeting: Bool { model.slimMeeting }
 
     private var width: CGFloat {
-        if slimMeeting { return model.notchWidth > 0 ? model.notchWidth + 40 : 200 }
+        if slimMeeting { return model.notchWidth > 0 ? model.notchWidth + 40 : 2 * NotchModel.ear }
+        if model.restLine { return RestLine.width(model) }
+        // Closed at rest: never more than the notch plus one ear a side (see NotchModel.ear).
+        if model.compactRest { return model.restWidth }
+        if model.noNotch, model.phase == .rest, !model.isOpen { return 2 * NotchModel.ear }
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
         if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
         if model.phase.isDictation { return base + 190 }
+        // While you're talking, room for your words (a live moment, not the resting width the menu bar cares about).
+        if model.phase == .listening, !model.heard.isEmpty { return base + 300 }
         if model.isWide { return base + 150 }
         if model.phase == .rest, model.liveStrip != nil { return base + 230 }
         if restLabel != nil { return base + 168 }
@@ -1172,13 +1351,7 @@ struct Island: View {
 
     private var pendingDrafts: Int { model.cards.filter { $0.draft != nil }.count }
 
-    /// Compact label: the most time-sensitive card (meeting/alert), else the newest.
-    private var restLabel: String? {
-        guard model.phase == .rest, !model.isOpen else { return nil }
-        if let c = model.imminentCard { return c.title }
-        let urgent = model.cards.first { $0.kind == "meeting" || $0.kind == "alert" }
-        return (urgent ?? model.cards.first)?.title ?? (model.noNotch ? model.nextUp : nil)
-    }
+    private var restLabel: String? { model.restLabel }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1186,6 +1359,16 @@ struct Island: View {
                 SlimMeetingBar(start: start, end: end, notchHeight: model.notchWidth > 0 ? model.barHeight : 0)
                     .contentShape(Rectangle())
                     .onTapGesture { onToggle() }
+            } else if model.restLine {
+                RestLine(model: model)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onToggle() }
+                    .transition(.opacity)
+            } else if model.compactRest {
+                RestEars(model: model)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onToggle() }
+                    .transition(.opacity)
             } else {
             header
                 .contentShape(Rectangle())
@@ -1228,6 +1411,7 @@ struct Island: View {
         .animation(Motion.state, value: slimMeeting)
         .animation(model.visible ? Motion.open : Motion.close, value: model.visible)
         .environment(\.colorScheme, .dark)
+        .offset(x: model.restShift)   // left ear only: keep the gap on the hardware notch
     }
 
     // Header: left ear | (notch gap) | right ear, exactly menu-bar height.
@@ -1261,7 +1445,12 @@ struct Island: View {
         switch model.phase {
         case .listening:
             // Live captions: the last few words as you say them.
-            label(model.heard.isEmpty ? "Listening" : model.heard.split(separator: " ").suffix(4).joined(separator: " "))
+            // Live captions fill the strip, newest words always in view (older ones fall off the front).
+            if model.heard.isEmpty { label("Listening") } else {
+                Text(model.heard.split(separator: " ").suffix(14).joined(separator: " "))
+                    .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                    .lineLimit(1).truncationMode(.head)
+            }
         case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55))
         case .thinking: jarvisLabel("Working")
         case .speaking: jarvisLabel("Jarvis")
@@ -1270,7 +1459,7 @@ struct Island: View {
         case .dictating:
             HStack(spacing: 6) {
                 label(model.dictLocked ? "Hands-free" : "Dictating")
-                if let app = model.dictApp { Chip(text: "→ " + app) }
+                if let app = model.dictApp { Chip(text: "→ " + app.replacingOccurrences(of: "Microsoft ", with: "")) }
             }
         case .dictProcessing:
             Shimmer(text: model.polish ? "Polishing" : "Writing", base: .white.opacity(0.6))
@@ -1526,8 +1715,9 @@ struct Island: View {
             .frame(maxHeight: 336)
             .fixedSize(horizontal: false, vertical: model.cards.count <= 4)
             if pendingDrafts > 0 {
-                Text("\(pendingDrafts) draft\(pendingDrafts == 1 ? "" : "s") wait for you. Nothing is sent until you approve.")
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.45))
+                Text(pendingDrafts == 1 ? "1 draft is waiting for you. Nothing is sent until you approve it."
+                                        : "\(pendingDrafts) drafts are waiting for you. Nothing is sent until you approve.")
+                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.58))
             }
         }
     }
@@ -1555,15 +1745,15 @@ struct Island: View {
         // Short labels; each sends a fuller question.
         let items: [(String, String)] = model.meeting.active
             ? [("Brief me", "Brief me on the meeting I'm in now: who's in it, what's open with them, and what I should push for."),
-               ("Open items with them", "What's open in Jira or waiting on the people in this meeting?"),
-               ("What should I raise?", "Given this meeting and my current priorities, what should I raise?")]
+               ("Open items", "What's open in Jira or waiting on the people in this meeting?"),
+               ("What to raise", "Given this meeting and my current priorities, what should I raise?")]
             : (model.cards.contains { $0.draft != nil }
-                ? [("What's waiting on me?", "What's waiting on me right now?"),
-                   ("What's next today?", "What's next on my calendar today, and what should I prepare?"),
-                   ("Summarise my drafts", "Summarise the debrief drafts waiting for my approval.")]
-                : [("What's next today?", "What's next on my calendar today, and what should I prepare?"),
-                   ("What's waiting on me?", "What's waiting on me right now?"),
-                   ("Any risks this week?", "What are the biggest risks for my team this week?")])
+                ? [("Waiting on me", "What's waiting on me right now?"),
+                   ("Next up", "What's next on my calendar today, and what should I prepare?"),
+                   ("My drafts", "Summarise the debrief drafts waiting for my approval.")]
+                : [("Next up", "What's next on my calendar today, and what should I prepare?"),
+                   ("Waiting on me", "What's waiting on me right now?"),
+                   ("Risks this week", "What are the biggest risks for my team this week?")])
         return HStack(spacing: 6) {
             ForEach(items, id: \.0) { item in
                 SuggestionChip(text: item.0) { onAsk(item.1) }
@@ -1820,8 +2010,9 @@ struct SuggestionChip: View {
         Button(action: action) {
             Text(text)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundColor(.white.opacity(hover ? 0.92 : 0.62))
+                .foregroundColor(.white.opacity(hover ? 0.92 : 0.66))
                 .lineLimit(1)
+                .fixedSize()   // a chip is never cut mid-word; labels are kept short instead
                 .padding(.horizontal, 9).padding(.vertical, 4)
                 .background(Capsule().fill(Color.white.opacity(hover ? 0.12 : 0.06)))
         }
@@ -2030,6 +2221,12 @@ struct CardRow: View {
         }
     }
 
+    /// A meeting card carrying a call link (pre-flight adds Teams/Zoom/Meet links from your calendar).
+    private var isJoinable: Bool {
+        guard card.kind == "meeting", let u = card.url?.lowercased() else { return false }
+        return ["teams.microsoft", "zoom.us", "meet.google", "webex"].contains { u.contains($0) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
@@ -2056,9 +2253,25 @@ struct CardRow: View {
                     .buttonStyle(.plain)
                     .transition(.opacity)
                 }
-                Image(systemName: card.url != nil ? "arrow.up.right" : (open ? "chevron.up" : "chevron.down"))
-                    .font(.system(size: 9.5, weight: .bold))
-                    .foregroundColor(.white.opacity(card.url != nil || card.body != nil ? 0.4 : 0))
+                if isJoinable {
+                    // The call link from your calendar: one click, no hunting in Teams.
+                    Button(action: onTap) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "video.fill").font(.system(size: 9.5, weight: .bold))
+                            Text("Join").font(.system(size: 11.5, weight: .semibold))
+                        }
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .background(Capsule().fill(mint))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Join the call")
+                    .accessibilityLabel("Join \(card.title)")
+                } else {
+                    Image(systemName: card.url != nil ? "arrow.up.right" : (open ? "chevron.up" : "chevron.down"))
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundColor(.white.opacity(card.url != nil || card.body != nil ? 0.5 : 0))
+                }
             }
             if open, let b = card.body {
                 Text(b).font(.system(size: 12)).lineSpacing(2)

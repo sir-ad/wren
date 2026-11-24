@@ -7,6 +7,7 @@
 // The mic lives in AudioCore (echo-cancelled through the speakers) and is released whenever the
 // listener is paused: in calls, during screen shares, while dictating, or when switched off.
 
+import Accelerate
 import AVFoundation
 import Foundation
 
@@ -65,18 +66,36 @@ final class Listener {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = ["--pipe"]     // the app owns the mic; the worker only listens to frames
-        let inPipe = Pipe(), outPipe = Pipe()
+        let inPipe = Pipe(), outPipe = Pipe(), errPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
-        p.standardError = FileHandle.nullDevice
+        // Keep the tail of stderr so a crash says why (it used to go to /dev/null).
+        var errTail = Data()
+        let errLock = NSLock()
+        p.standardError = errPipe
+        errPipe.fileHandleForReading.readabilityHandler = { h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil; return }
+            errLock.lock(); errTail.append(d); if errTail.count > 2000 { errTail = errTail.suffix(800) }; errLock.unlock()
+        }
+        let born = Date()
         p.qualityOfService = .utility
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] h in self?.read(h.availableData) }
-        p.terminationHandler = { [weak self] _ in
+        p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.process = nil
+                self.input = nil                      // writes to a dead worker were the "listener: write failed" lines
+                if !self.stopping {
+                    errLock.lock(); let tail = String(decoding: errTail.suffix(300), as: UTF8.self); errLock.unlock()
+                    jarvisLog("listener: worker exited (status \(proc.terminationStatus))"
+                              + (tail.isEmpty ? "" : ": " + tail.replacingOccurrences(of: "\n", with: " ⏎ ")))
+                }
+                // A worker that ran a while before dying isn't a crash loop: don't let 5 crashes over days end hands-free.
+                if Date().timeIntervalSince(born) > 60 { self.restarts = 0 }
                 // Crashed or killed: come back (with backoff), unless we stopped it on purpose.
-                guard !self.stopping, Self.enabled, self.restarts < 5 else { return }
+                guard !self.stopping, Self.enabled else { return }
+                guard self.restarts < 5 else { jarvisLog("listener: worker keeps crashing; hands-free off until relaunch"); return }
                 self.restarts += 1
                 let wasPaused = self.paused
                 DispatchQueue.main.asyncAfter(deadline: .now() + Double(self.restarts * 3)) {
@@ -117,10 +136,29 @@ final class Listener {
 
     private var phase: Double = 0          // resampler position carried across buffers
     private var lastSample: Float = 0
+    private var firHistory: [Float] = []   // input carried over between buffers (FIR path)
+    private var firTaps: [Float] = []
+    private var firFactor = 0
 
-    /// Mic buffer (any rate, float) → 16 kHz int16. Box-averages each output step (a cheap
-    /// anti-alias filter) and carries the fractional position across buffers, so the output
-    /// rate is exact. (AVAudioConverter with a one-shot input block held back ~3/4 of it.)
+    /// Windowed-sinc low-pass for decimating by `factor` (cutoff at 90% of the new Nyquist, Blackman window).
+    private static func lowpass(factor: Int, taps: Int = 96) -> [Float] {
+        let fc = 0.9 / (2.0 * Double(factor))           // cycles per input sample
+        let m = Double(taps - 1)
+        var h = (0..<taps).map { i -> Double in
+            let x = Double(i) - m / 2
+            let sinc = x == 0 ? 2 * fc : sin(2 * .pi * fc * x) / (.pi * x)
+            let w = 0.42 - 0.5 * cos(2 * .pi * Double(i) / m) + 0.08 * cos(4 * .pi * Double(i) / m)
+            return sinc * w
+        }
+        let sum = h.reduce(0, +)
+        h = h.map { $0 / sum }
+        return h.map(Float.init)
+    }
+
+    /// Mic buffer (any rate, float) → 16 kHz int16. At whole-number ratios (48 kHz, 32 kHz, the usual case) it's
+    /// a proper anti-aliased decimation (96-tap FIR through vDSP); the old 3-sample box average let 8–16 kHz
+    /// fold back into the band the wake model listens to at only about -6 dB. Other rates (44.1 kHz) keep the
+    /// box average, which carries its fractional position across buffers so the output rate stays exact.
     private func convert(_ buf: AVAudioPCMBuffer) {
         if !loggedFirst { loggedFirst = true; jarvisLog("listener: mic audio flowing (\(buf.format.sampleRate) Hz)") }
         guard let src = buf.floatChannelData?[0], buf.frameLength > 0 else { return }
@@ -128,16 +166,35 @@ final class Listener {
         let step = buf.format.sampleRate / 16000.0       // 3.0 at 48 kHz
         var samples: [Int16] = []
         samples.reserveCapacity(Int(Double(n) / step) + 2)
-        var pos = phase
-        while pos + step <= Double(n) {
-            let i0 = Int(pos), i1 = min(n, Int(pos + step))
-            var acc: Float = 0
-            for i in i0..<max(i1, i0 + 1) { acc += src[min(i, n - 1)] }
-            let v = acc / Float(max(1, i1 - i0))
-            samples.append(Int16(max(-1, min(1, v)) * 32767))
-            pos += step
+        let whole = Int(step.rounded())
+        if whole >= 1, abs(step - Double(whole)) < 1e-6 {
+            if whole == 1 {
+                for i in 0..<n { samples.append(Int16(max(-1, min(1, src[i])) * 32767)) }
+            } else {
+                if firFactor != whole { firFactor = whole; firTaps = Self.lowpass(factor: whole); firHistory = [] }
+                let p = firTaps.count
+                firHistory.append(contentsOf: UnsafeBufferPointer(start: src, count: n))
+                let outN = firHistory.count >= p ? (firHistory.count - p) / whole + 1 : 0
+                if outN > 0 {
+                    var out = [Float](repeating: 0, count: outN)
+                    vDSP_desamp(firHistory, vDSP_Stride(whole), firTaps, &out, vDSP_Length(outN), vDSP_Length(p))
+                    for v in out { samples.append(Int16(max(-1, min(1, v)) * 32767)) }
+                    firHistory.removeFirst(outN * whole)
+                }
+            }
+        } else {
+            var pos = phase
+            while pos + step <= Double(n) {
+                let i0 = Int(pos), i1 = min(n, Int(pos + step))
+                var acc: Float = 0
+                for i in i0..<max(i1, i0 + 1) { acc += src[min(i, n - 1)] }
+                let v = acc / Float(max(1, i1 - i0))
+                samples.append(Int16(max(-1, min(1, v)) * 32767))
+                pos += step
+            }
+            phase = pos - Double(n)
         }
-        phase = pos - Double(n)
+        guard !samples.isEmpty else { return }
         LiveCaptions.shared.feed(samples)      // no-op unless you're mid-sentence
         Self.tapSink?(samples)
         spotQueue.async { self.spot(samples) }
@@ -233,13 +290,16 @@ final class Listener {
         }
     }
 
-    private static let nameRx = try! NSRegularExpression(pattern: #"(?i)\b(jarvis|jarvish|jervis|jarwis|javis)\b"#)
+    /// When the acoustic wake model last came close ("near" from the worker). Main thread.
+    private var lastNear = Date.distantPast
+
     /// Main thread: partial text from the spotter.
     private func spotted(_ text: String) {
-        guard !spotFired, !paused, !deaf, !jarvisTalking,
-              Self.nameRx.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return }
+        guard !spotFired, !paused, !deaf, !jarvisTalking else { return }
+        let nearMiss = Date().timeIntervalSince(lastNear) < 2.0
+        guard let why = WakeName.addressed(text, nearMiss: nearMiss) else { return }
         spotFired = true
-        jarvisLog("listener: heard the name (speech recogniser): \"\(text.suffix(60))\"")
+        jarvisLog("listener: heard the name (speech recogniser, \(why)): \"\(text.suffix(60))\"")
         send("spot")
         spotQueue.async {
             self.spotCooldown = Date().addingTimeInterval(5)
@@ -289,6 +349,7 @@ final class Listener {
             let rest = parts.dropFirst().joined(separator: " ")
             let ev: Event?
             switch kind {
+            case "near": DispatchQueue.main.async { self.lastNear = Date() }; ev = nil
             case "wake": ev = .wake(score: d(1), voice: d(2))
             case "rejected": ev = .rejected(voice: d(1))
             case "level": ev = .level(CGFloat(max(0, d(1))))

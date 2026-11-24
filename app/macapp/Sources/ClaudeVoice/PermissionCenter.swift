@@ -198,15 +198,16 @@ struct PermissionView: View {
                     "Grant these once and Jarvis won't ask again mid-task.")
                 .font(.system(size: 18, weight: .semibold)).foregroundColor(.white)
             Text("macOS asks you for each one; no app can grant itself. Everything Jarvis runs uses these grants.")
-                .font(.system(size: 12)).foregroundColor(.white.opacity(0.5))
+                .font(.system(size: 12)).foregroundColor(.white.opacity(0.6))
             VStack(spacing: 5) {
                     ForEach(center.items) { it in
                         HStack(spacing: 10) {
-                            Image(systemName: it.symbol).frame(width: 20).foregroundColor(ion.opacity(0.8))
+                            rowIcon(it)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(it.name).font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.9))
-                                Text(it.why).font(.system(size: 11)).foregroundColor(.white.opacity(0.45))
+                                Text(it.why).font(.system(size: 11)).foregroundColor(.white.opacity(0.58))
                             }
+                            .accessibilityElement(children: .combine)
                             Spacer()
                             badge(it)
                         }
@@ -223,10 +224,10 @@ struct PermissionView: View {
                 Spacer()
                 Button("Check again") { center.refresh() }.buttonStyle(.plain).foregroundColor(.white.opacity(0.6))
                 Button { center.grantAll() } label: {
-                    Text(center.busy ? "Asking…" : "Grant everything")
-                        .font(.system(size: 13, weight: .semibold)).foregroundColor(.black)
+                    Text(center.busy ? "Asking…" : center.missing == 0 ? "All granted" : "Grant the \(center.missing) left")
+                        .font(.system(size: 13, weight: .semibold)).foregroundColor(center.missing == 0 ? .white.opacity(0.55) : .black)
                         .padding(.horizontal, 16).padding(.vertical, 8)
-                        .background(Capsule().fill(ion))
+                        .background(Capsule().fill(center.missing == 0 ? Color.white.opacity(0.08) : ion))
                 }.buttonStyle(.plain).disabled(center.busy || center.missing == 0)
             }
         }
@@ -235,14 +236,24 @@ struct PermissionView: View {
         .background(Color.black)
     }
 
+    /// The app's own icon for automation targets (recognised at a glance), else the grant's symbol.
+    @ViewBuilder private func rowIcon(_ it: PermissionCenter.Item) -> some View {
+        if let bid = it.bundleID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path)).resizable().interpolation(.high)
+                .frame(width: 22, height: 22).accessibilityHidden(true)
+        } else {
+            Image(systemName: it.symbol).frame(width: 22).foregroundColor(ion.opacity(0.8)).accessibilityHidden(true)
+        }
+    }
+
     @ViewBuilder private func badge(_ it: PermissionCenter.Item) -> some View {
         switch it.status {
         case .granted: Label("Allowed", systemImage: "checkmark.circle.fill").font(.system(size: 11, weight: .semibold)).foregroundColor(mint)
-        case .notInstalled: Text("Not installed").font(.system(size: 11)).foregroundColor(.white.opacity(0.3))
+        case .notInstalled: Text("Not installed").font(.system(size: 11)).foregroundColor(.white.opacity(0.5))
         case .denied:
             Button("Open Settings") { center.openSettings(for: it) }.buttonStyle(.plain)
                 .font(.system(size: 11, weight: .semibold)).foregroundColor(amber)
-        default: Text("Not asked yet").font(.system(size: 11, weight: .medium)).foregroundColor(.white.opacity(0.5))
+        default: Text("Not asked yet").font(.system(size: 11, weight: .medium)).foregroundColor(amber.opacity(0.85))
         }
     }
 }

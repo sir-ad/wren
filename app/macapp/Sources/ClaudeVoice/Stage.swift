@@ -198,9 +198,64 @@ final class Stage {
         DispatchQueue.main.asyncAfter(deadline: .now() + s, execute: w)
     }
 
+    /// The spoken text of the answer that drew the current scene (empty when unknown). Capture it when the
+    /// scene arrives, not at export time: "put that in Keynote" is itself a new answer. The ```stage block
+    /// ends the answer, so the reply text is complete then, e.g. in widgetParser.onStage:
+    ///     let said = self.hud.model.reply; Stage.shared.answerText = { said }
+    /// Export hands each block the sentences said for its beat, so a Keynote deck arrives with
+    /// presenter notes in Jarvis's own words.
+    var answerText: () -> String = { "" }
+
+    /// Sentences the way the speaker counts beats: a sentence ends at . ! ? … before a space, or a line break.
+    static func spokenSentences(_ text: String) -> [String] {
+        var out: [String] = [], cur = ""
+        let chars = Array(text)
+        for (i, ch) in chars.enumerated() {
+            if ch == "\n" {
+                let t = cur.trimmingCharacters(in: .whitespaces); if !t.isEmpty { out.append(t) }; cur = ""; continue
+            }
+            cur.append(ch)
+            if ".!?…".contains(ch), i + 1 < chars.count, chars[i + 1].isWhitespace {
+                let t = cur.trimmingCharacters(in: .whitespaces); if !t.isEmpty { out.append(t) }; cur = ""
+            }
+        }
+        let t = cur.trimmingCharacters(in: .whitespaces); if !t.isEmpty { out.append(t) }
+        return out
+    }
+
+    /// The spec with "say" filled in: each block gets the sentences from its beat up to the next block's
+    /// beat; sentences before the first beat go to the deck ("say" at the top). Blocks that already
+    /// carry "say" keep it; with no answer text the spec is returned unchanged.
+    static func withSpeech(_ spec: [String: Any], answer: String) -> [String: Any] {
+        let sentences = spokenSentences(answer)
+        guard !sentences.isEmpty, var blocks = spec["blocks"] as? [Any] else { return spec }
+        var out = spec
+        let beats: [Int] = blocks.enumerated().map { i, b in ((b as? [String: Any])?["beat"] as? Int) ?? i }
+        let distinct = Array(Set(beats)).sorted()
+        func said(_ from: Int, _ to: Int) -> String {
+            let lo = max(0, from), hi = min(sentences.count, to)
+            return lo < hi ? sentences[lo..<hi].joined(separator: " ") : ""
+        }
+        if out["say"] == nil, let first = distinct.first, first > 0 {
+            let intro = said(0, first)
+            if !intro.isEmpty { out["say"] = intro }
+        }
+        for (i, b) in blocks.enumerated() {
+            guard var d = b as? [String: Any], d["say"] == nil else { continue }
+            let beat = beats[i]
+            let next = distinct.first(where: { $0 > beat }) ?? sentences.count
+            let text = said(beat, next)
+            if !text.isEmpty { d["say"] = text; blocks[i] = d }
+        }
+        out["blocks"] = blocks
+        return out
+    }
+
     /// "Put that in Numbers": hand the scene to jarvis-show. Returns the spoken line.
     func export(to app: String) -> String {
-        guard let spec = lastSpec, let data = try? JSONSerialization.data(withJSONObject: spec) else {
+        guard let scene = lastSpec else { return "There's nothing on the stage to save yet." }
+        let spec = Self.withSpeech(scene, answer: answerText())
+        guard let data = try? JSONSerialization.data(withJSONObject: spec) else {
             return "There's nothing on the stage to save yet."
         }
         let tool = NSString(string: "~/.local/bin/jarvis-show").expandingTildeInPath
@@ -344,7 +399,7 @@ struct StageView: View {
                 Text(s).font(.system(size: 11, weight: .medium)).foregroundColor(.white.opacity(0.6)).lineLimit(1)
             } else {
                 Text("Say \u{201C}put that in Numbers\u{201D} to keep it").font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.38))
+                    .foregroundColor(.white.opacity(0.55))
             }
             Spacer()
             ForEach([("Notes", "notes", "note.text"), ("Numbers", "numbers", "tablecells"),
@@ -415,6 +470,7 @@ struct StageButton: View {
                 .background(Circle().fill(Color.white.opacity(hover ? 0.16 : 0.08)))
                 .foregroundColor(.white.opacity(0.8))
         }.buttonStyle(.plain).help(help).onHover { hover = $0 }
+        .accessibilityLabel(help)
     }
 }
 
@@ -567,9 +623,13 @@ struct StageChart: View {
         }
         .chartForegroundStyleScale(range: [accent, accent.opacity(0.55), Color(red: 1, green: 0.74, blue: 0.3), Color(red: 0.45, green: 0.9, blue: 0.62)])
         .chartLegend(block.series.count > 1 ? .visible : .hidden)
-        .chartXAxis { AxisMarks { _ in AxisValueLabel().foregroundStyle(Color.white.opacity(0.6)) } }
-        .chartYAxis { AxisMarks { _ in AxisGridLine().foregroundStyle(accent.opacity(0.12)); AxisValueLabel().foregroundStyle(Color.white.opacity(0.45)) } }
+        // Labels truncate rather than running into each other in a narrow column.
+        .chartXAxis { AxisMarks { _ in AxisValueLabel(collisionResolution: .truncate).font(.system(size: 10.5)).foregroundStyle(Color.white.opacity(0.65)) } }
+        .chartYAxis { AxisMarks { _ in AxisGridLine().foregroundStyle(accent.opacity(0.12)); AxisValueLabel().foregroundStyle(Color.white.opacity(0.55)) } }
         .frame(height: 170)
-        .onAppear { withAnimation(.spring(response: 0.9, dampingFraction: 0.8).delay(0.1)) { grown = true } }
+        .onAppear {
+            if Motion.reduce || StageView.rendering { grown = true }
+            else { withAnimation(.spring(response: 0.9, dampingFraction: 0.8).delay(0.1)) { grown = true } }
+        }
     }
 }

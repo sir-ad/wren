@@ -56,7 +56,7 @@ final class WhisperServer {
                 jarvisLog("whisper: server stopped on its own (\(how))")
             }
             stopping = false
-            if (try? p.run()) != nil { process = p; jarvisLog("whisper: loading large-v3-turbo") }
+            if (try? p.run()) != nil { process = p; Energy.loaded("whisper"); jarvisLog("whisper: loading large-v3-turbo") }
         }
         lock.unlock()
         touch()

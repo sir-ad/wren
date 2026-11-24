@@ -47,6 +47,7 @@ final class Speaker: NSObject {
         guard !isActive else { return }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("claudevoice-clip-\(UUID().uuidString).wav")
         guard (try? FileManager.default.copyItem(at: url, to: tmp)) != nil else { return }
+        AudioCore.shared.voice(active: true)
         Ducker.shared.duck()
         readyURL = tmp
         readyText = ""
@@ -57,6 +58,7 @@ final class Speaker: NSObject {
         Ducker.shared.duck()
         let spoken = SpeechText.prepare(text)
         guard !spoken.isEmpty else { return }
+        AudioCore.shared.voice(active: true)   // echo cancelling settles while the sentence renders
         if text.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix(",") { clauseEnds.insert(spoken) }
         queue.append(spoken)
         pump()
@@ -82,6 +84,7 @@ final class Speaker: NSObject {
         meterTimer = nil
         fx.stop()
         playing = false
+        AudioCore.shared.voice(active: false)
         if let u = playingURL { try? FileManager.default.removeItem(at: u) }
         playingURL = nil
         if let u = readyURL { try? FileManager.default.removeItem(at: u) }
@@ -118,7 +121,7 @@ final class Speaker: NSObject {
                 self.rendering = false
                 if let url { self.readyURL = url; self.readyText = text } // render failed ⇒ skip sentence
                 self.pump()
-                if !self.isActive { self.onIdle?() }
+                if !self.isActive { AudioCore.shared.voice(active: false); self.onIdle?() }
             }
         }
         if Config.voiceId.isEmpty || Config.voiceId.hasPrefix("kokoro:"), neural.isAvailable {
@@ -186,14 +189,14 @@ final class Speaker: NSObject {
             if let u = self.playingURL { try? FileManager.default.removeItem(at: u) }
             self.playingURL = nil
             self.pump()
-            if !self.isActive { self.fx.idle(); Ducker.shared.restore(); self.onIdle?() }
+            if !self.isActive { self.fx.idle(); Ducker.shared.restore(); AudioCore.shared.voice(active: false); self.onIdle?() }
         }
         if !ok {
             playing = false
             try? FileManager.default.removeItem(at: url)
             playingURL = nil
             pump()
-            if !isActive { onIdle?() }
+            if !isActive { AudioCore.shared.voice(active: false); onIdle?() }
         }
     }
 }

@@ -398,7 +398,8 @@ private struct ListRow: View {
             }
             if item.url != nil || item.ask != nil {
                 Image(systemName: item.ask != nil ? "arrow.turn.down.right" : "arrow.up.right")
-                    .font(.system(size: 9, weight: .bold)).foregroundColor(wIon.opacity(hover ? 0.9 : 0.35))
+                    .font(.system(size: 9, weight: .bold)).foregroundColor(wIon.opacity(hover ? 0.9 : 0.5))
+                    .accessibilityHidden(true)
             }
         }
         .padding(.vertical, 3).padding(.horizontal, 4)
@@ -406,6 +407,9 @@ private struct ListRow: View {
         .contentShape(Rectangle())
         .onTapGesture { WidgetHub.perform(ask: item.ask, url: item.url, copy: item.copy) }
         .onHover { hover = $0 }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(item.url != nil || item.ask != nil || item.copy != nil ? .isButton : [])
+        .accessibilityHint(item.ask != nil ? "Asks Jarvis about this" : item.url != nil ? "Opens the link" : "")
     }
 }
 
@@ -434,6 +438,9 @@ private struct ItemTap: ViewModifier {
                 .contentShape(Rectangle())
                 .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
                 .onTapGesture { WidgetHub.perform(ask: item.ask, url: item.url, copy: item.copy) }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityHint(item.ask != nil ? "Asks Jarvis about this" : item.copy != nil ? "Copies it" : "Opens the link")
                 .padding(.horizontal, -6)
         } else {
             content

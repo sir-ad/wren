@@ -246,8 +246,8 @@ struct MuseMarkView: View {
     @State private var hover = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering)) { tl in
-            let t = Muse.rendering ? 1.3 : tl.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering || Motion.reduce)) { tl in
+            let t = Muse.rendering || Motion.reduce ? 1.3 : tl.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 Self.draw(ctx, size: size, t: t, model: model, hover: hover)
             }
@@ -336,7 +336,7 @@ struct MuseBloomView: View {
         ZStack(alignment: .topLeading) {
             TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering)) { tl in
                 let now = tl.date
-                let pos = motion.step(target, from: a, instant: Muse.rendering)
+                let pos = motion.step(target, from: a, instant: Muse.rendering || Motion.reduce)
                 let focus = model.bloomHover ?? model.selected
                 let _ = hits(its, pos)
                 ZStack(alignment: .topLeading) {
@@ -531,8 +531,8 @@ struct MuseBloomView: View {
     private func icon(_ symbol: String, _ help: String, disabled: Bool = false, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             Image(systemName: symbol).font(.system(size: 11.5, weight: .medium))
-                .foregroundColor(.white.opacity(disabled ? 0.2 : 0.62)).frame(width: 18, height: 18).contentShape(Rectangle())
-        }.buttonStyle(.plain).disabled(disabled).help(help)
+                .foregroundColor(.white.opacity(disabled ? 0.25 : 0.68)).frame(width: 24, height: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(disabled).help(help).accessibilityLabel(help)
     }
 
     // MARK: Detail: the selected ray, else the question, else a hint

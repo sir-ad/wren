@@ -1,0 +1,469 @@
+// Jarvis settings: one registry for every user-facing knob.
+//
+// Each setting lives where it always did (UserDefaults, domain dev.bernardo.claudevoice), so the code that reads
+// it is unchanged. This file only describes them: title, help, section, type, default, and how far a
+// non-interactive caller (Claude itself, via `jarvis-config`) may change it. Three things read the registry:
+//   • the Settings window (SettingsWindow.swift)
+//   • `jarvis-config` (bin/), through the schema exported to ~/.jarvis/config-schema.json at launch
+//   • AppDelegate.applySetting, which reconciles live state after any change (window, menu or CLI)
+
+import AppKit
+import AVFoundation
+
+enum SettingSection: String, CaseIterable, Identifiable {
+    case general = "General"
+    case voice = "Voice & Persona"
+    case listening = "Listening"
+    case dictation = "Dictation & Writing"
+    case meetings = "Meetings"
+    case visuals = "Notch & Visuals"
+    case teleprompter = "Teleprompter"
+    case intelligence = "Intelligence"
+    case agents = "Background Agents"
+    case files = "Files & Data"
+
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .general: return "gearshape"
+        case .voice: return "waveform"
+        case .listening: return "ear"
+        case .dictation: return "keyboard"
+        case .meetings: return "person.2.wave.2"
+        case .visuals: return "sparkles"
+        case .teleprompter: return "text.alignleft"
+        case .intelligence: return "brain"
+        case .agents: return "clock.arrow.circlepath"
+        case .files: return "folder"
+        }
+    }
+    var slug: String {
+        switch self {
+        case .general: return "general"
+        case .voice: return "voice"
+        case .listening: return "listening"
+        case .dictation: return "dictation"
+        case .meetings: return "meetings"
+        case .visuals: return "visuals"
+        case .teleprompter: return "teleprompter"
+        case .intelligence: return "intelligence"
+        case .agents: return "agents"
+        case .files: return "files"
+        }
+    }
+}
+
+/// A stored value. Kept to the four plist types the existing readers use.
+enum SettingValue: Equatable {
+    case bool(Bool), int(Int), double(Double), string(String)
+
+    var any: Any {
+        switch self { case .bool(let v): return v; case .int(let v): return v; case .double(let v): return v; case .string(let v): return v }
+    }
+    var display: String {
+        switch self {
+        case .bool(let v): return v ? "on" : "off"
+        case .int(let v): return String(v)
+        case .double(let v): return v == v.rounded() ? String(Int(v)) : String(v)
+        case .string(let v): return v
+        }
+    }
+}
+
+struct SettingOption: Identifiable, Hashable {
+    let value: String       // as stored (Int choices use their decimal string)
+    let label: String
+    var id: String { value }
+}
+
+enum SettingKind {
+    case toggle
+    case choice(() -> [SettingOption])          // stored as String
+    case intChoice([SettingOption])             // stored as Int
+    case number(min: Double, max: Double, step: Double, unit: String)   // stored as Double
+    case text(placeholder: String)
+}
+
+/// How far `jarvis-config` may go when it isn't run by you at a terminal (Claude runs it with no TTY).
+enum SettingGuard: String {
+    case open          // anyone may change it
+    case offOnly       // anyone may turn it off; turning it on needs you (it widens what Jarvis sees or sends)
+    case locked        // only you, in the Settings window or at a terminal (it widens what Jarvis may do)
+}
+
+struct JarvisSetting: Identifiable {
+    let key: String
+    let section: SettingSection
+    let title: String
+    let help: String
+    let kind: SettingKind
+    let defaultValue: SettingValue
+    var guardLevel: SettingGuard = .open
+    /// Also searched, so "glow", "sir" or "opus" find the right row.
+    var keywords: String = ""
+    var id: String { key }
+
+    var options: [SettingOption] {
+        switch kind {
+        case .choice(let f): return f()
+        case .intChoice(let o): return o
+        default: return []
+        }
+    }
+}
+
+enum JarvisSettings {
+    static let changed = Notification.Name("JarvisSettingChanged")       // object: key (String) or nil = many
+    static let externalChange = "com.jarvis.config.changed"              // posted by jarvis-config
+    static let openRequest = "com.jarvis.config.open"                    // `jarvis-config open [section]`
+    static var schemaPath: String { NSString(string: "~/.jarvis/config-schema.json").expandingTildeInPath }
+
+    private static let d = UserDefaults.standard
+
+    // MARK: The registry
+
+    static let all: [JarvisSetting] = [
+        // General
+        .init(key: "killSwitch", section: .general, title: "Kill switch: Jarvis off",
+              help: "Stops listening, speaking, Muse and background Claude until turned back on (⌃⌥⌘K).",
+              kind: .toggle, defaultValue: .bool(false), keywords: "off disable stop power"),
+        .init(key: "voiceModel", section: .general, title: "Answer model",
+              help: "Sonnet is noticeably faster for voice turns; Opus is smarter but slower.",
+              kind: .choice { [SettingOption(value: "sonnet", label: "Sonnet (faster)"),
+                               SettingOption(value: "opus", label: "Opus (smarter, slower)")] },
+              defaultValue: .string("sonnet"), keywords: "smart smarter claude opus sonnet"),
+        .init(key: "autonomous", section: .general, title: "Act without asking (auto mode)",
+              help: "Routine actions are approved automatically. Irreversible ones still wait for you.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .locked, keywords: "autonomy permission approve"),
+        .init(key: "projectDir", section: .general, title: "Claude project folder",
+              help: "Where Claude Code runs, so its CLAUDE.md and permissions apply.",
+              kind: .text(placeholder: "~/Projects/jarvis"), defaultValue: .string(NSHomeDirectory()),
+              guardLevel: .locked, keywords: "cwd workspace directory"),
+        .init(key: "claudeArgs", section: .general, title: "Extra Claude CLI arguments",
+              help: "Appended to every `claude` run, e.g. --permission-mode acceptEdits.",
+              kind: .text(placeholder: "--permission-mode acceptEdits"), defaultValue: .string(""),
+              guardLevel: .locked, keywords: "flags cli"),
+
+        // Voice & persona
+        .init(key: "voiceId", section: .voice, title: "Voice",
+              help: "Natural voices run on this Mac (Kokoro). System voices are the fallback.",
+              kind: .choice(voiceOptions), defaultValue: .string(""), keywords: "tts speech george kokoro"),
+        .init(key: "voiceFX", section: .voice, title: "Voice effects",
+              help: "High-pass, presence lift and a touch of room reverb for the crisp \"in the suit\" sound.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "reverb fx sound chain"),
+        .init(key: "persona.address", section: .voice, title: "How Jarvis addresses you",
+              help: "Your first name (used sparingly), \"sir\" (now and then), or nothing.",
+              kind: .choice { [SettingOption(value: "name", label: "First name"),
+                               SettingOption(value: "sir", label: "Sir"),
+                               SettingOption(value: "none", label: "Nothing")] },
+              defaultValue: .string("name"), keywords: "sir call me"),
+        .init(key: "persona.name", section: .voice, title: "Your name",
+              help: "The name Jarvis uses for you.",
+              kind: .text(placeholder: "First name"),
+              defaultValue: .string(NSFullUserName().split(separator: " ").first.map(String.init) ?? ""), keywords: "call me"),
+        .init(key: "persona.wit", section: .voice, title: "Wit",
+              help: "0 = straight, 1 = a dry remark now and then, 2 = more wit.",
+              kind: .intChoice([SettingOption(value: "0", label: "Straight"),
+                                SettingOption(value: "1", label: "Dry, now and then"),
+                                SettingOption(value: "2", label: "Witty")]),
+              defaultValue: .int(1), keywords: "jokes funny humour humor"),
+        .init(key: "persona.length", section: .voice, title: "Answer length",
+              help: "Short is at most two spoken sentences.",
+              kind: .choice { [SettingOption(value: "short", label: "Short"),
+                               SettingOption(value: "detailed", label: "Detailed")] },
+              defaultValue: .string("short"), keywords: "verbose long brief"),
+        .init(key: "briefing.spoken", section: .voice, title: "Spoken morning briefing",
+              help: "Jarvis says your first meetings and what's waiting the first time you're back in the morning.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "morning brief"),
+        .init(key: "speakInMeetings", section: .voice, title: "Speak replies during meetings",
+              help: "Off: during a call, answers appear silently in the notch.",
+              kind: .toggle, defaultValue: .bool(false), keywords: "silent call"),
+
+        // Listening
+        .init(key: "pttIndex", section: .listening, title: "Push-to-talk key",
+              help: "Hold it, speak, release.",
+              kind: .intChoice(Config.pttOptions.enumerated().map { SettingOption(value: String($0.offset), label: $0.element.name) }),
+              defaultValue: .int(0), keywords: "hotkey ptt option command"),
+        .init(key: "wakeWord", section: .listening, title: "Listen for \u{201C}Hey Jarvis\u{201D}",
+              help: "On-device wake word. Nothing is recorded or sent until you say it.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "wake word hey hands-free mic"),
+        .init(key: "wake.spotter", section: .listening, title: "Also spot \u{201C}Jarvis\u{201D} in speech",
+              help: "A second, on-device recogniser that catches the name at a normal speaking volume.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "wake spotter"),
+        .init(key: "attentionMode", section: .listening, title: "Keep listening after answers",
+              help: "Follow up without the wake word. Only your trained voice counts.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "follow up conversation attention"),
+        .init(key: "attentionSeconds", section: .listening, title: "Follow-up window",
+              help: "How long Jarvis keeps listening for your voice after an answer.",
+              kind: .number(min: 15, max: 600, step: 15, unit: "s"), defaultValue: .double(180), keywords: "attention timeout"),
+        .init(key: "echoCancel", section: .listening, title: "Echo cancellation",
+              help: "Lets you talk over Jarvis while it speaks.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "barge interrupt aec"),
+        .init(key: "vernacular", section: .listening, title: "Understand Hindi and Hinglish",
+              help: "Voice commands auto-detect English or Hindi. Dictation stays English-first for speed.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "hindi language multilingual"),
+
+        // Dictation & writing
+        .init(key: "dictKey", section: .dictation, title: "Dictation key",
+              help: "Hold it in any app to dictate; double-tap for hands-free.",
+              kind: .choice { FnMonitor.Key.all.map { SettingOption(value: $0.name, label: $0.name) } },
+              defaultValue: .string("fn"), keywords: "globe fn hotkey"),
+        .init(key: "polishDictation", section: .dictation, title: "Polish dictation",
+              help: "Fixes grammar, punctuation and speech-recognition slips without changing meaning.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "grammar cleanup"),
+        .init(key: "whisperModel", section: .dictation, title: "Fallback speech model",
+              help: "whisper-cli model used when the resident large-v3-turbo server isn't available.",
+              kind: .choice(whisperOptions), defaultValue: .string(Config.modelsDir + "/ggml-base.en.bin"),
+              keywords: "whisper stt transcription"),
+        .init(key: "writing.assist", section: .dictation, title: "Writing assist",
+              help: "Glossary hints and help while you type in work apps.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "glossary"),
+        .init(key: "muse.enabled", section: .dictation, title: "Muse: ideas while you write",
+              help: "Sends your draft to Claude for ideas, after an on-device privacy check.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "ideas caret"),
+        .init(key: "muse.model", section: .dictation, title: "Muse model",
+              help: "Haiku is faster; Sonnet is sharper.",
+              kind: .choice { [SettingOption(value: "haiku", label: "Haiku (faster)"),
+                               SettingOption(value: "sonnet", label: "Sonnet (sharper)")] },
+              defaultValue: .string("haiku"), keywords: "muse ideas"),
+
+        // Meetings
+        .init(key: "meetingIntel", section: .meetings, title: "Live meeting intelligence",
+              help: "Listens to the call audio for decisions and asks, on-device. Needs Screen Recording.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "call intel"),
+        .init(key: "autoMeet", section: .meetings, title: "Join Teams meetings muted",
+              help: "Offers to join when a meeting starts, always muted, and asks first.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "teams join auto"),
+        .init(key: "meetily.autorecord", section: .meetings, title: "Auto-record calls in Meetily",
+              help: "Bot-free transcripts that feed debriefs.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "record transcript meetily"),
+        .init(key: "liveCaptions", section: .meetings, title: "Live captions",
+              help: "On-device captions of what's said, used for meeting cues. Never stored.",
+              kind: .toggle, defaultValue: .bool(true), guardLevel: .offOnly, keywords: "captions subtitles"),
+
+        // Notch & visuals
+        .init(key: "notchSensitivity", section: .visuals, title: "Notch sensitivity",
+              help: "How quickly the notch opens when the pointer reaches the top of the screen.",
+              kind: .choice { JarvisHUD.Sensitivity.allCases.map { SettingOption(value: $0.rawValue, label: $0.label) } },
+              defaultValue: .string("normal"), keywords: "hover notch"),
+        .init(key: "notch.hideInFullscreen", section: .visuals, title: "Hide the notch in full-screen apps",
+              help: "The resting notch steps out of the way while a full-screen app is in front. It still opens when Jarvis talks or listens.",
+              kind: .toggle, defaultValue: .bool(false), keywords: "fullscreen full screen hide notch"),
+        .init(key: "edgeGlow", section: .visuals, title: "Edge glow",
+              help: "A thin light on the screen edges while listening, thinking and speaking. Off during shares.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "glow light border"),
+        .init(key: "stage.enabled", section: .visuals, title: "Holographic stage",
+              help: "Explanations with shape are drawn in a floating panel in step with the answer.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "stage hologram panel"),
+
+        // Teleprompter (Teleprompter.swift keeps a live copy; AppDelegate.applySetting syncs it)
+        .init(key: "prompter.speed", section: .teleprompter, title: "Scroll speed",
+              help: "How fast the script rolls past the reading line.",
+              kind: .number(min: 5, max: 120, step: 1, unit: " pt/s"), defaultValue: .double(30), keywords: "prompter scroll faster slower"),
+        .init(key: "prompter.followVoice", section: .teleprompter, title: "Pause when I stop talking",
+              help: "Rolls only while you speak, so it waits when you pause.",
+              kind: .toggle, defaultValue: .bool(false), keywords: "prompter voice follow"),
+        .init(key: "prompter.fontSize", section: .teleprompter, title: "Text size",
+              help: "Size of the script text.",
+              kind: .number(min: 12, max: 40, step: 1, unit: " pt"), defaultValue: .double(20), keywords: "prompter font bigger smaller"),
+        .init(key: "prompter.width", section: .teleprompter, title: "Width",
+              help: "How wide the teleprompter opens under the notch.",
+              kind: .number(min: 320, max: 800, step: 10, unit: " pt"), defaultValue: .double(500), keywords: "prompter wide"),
+        .init(key: "prompter.lines", section: .teleprompter, title: "Lines shown",
+              help: "How many lines are visible at once.",
+              kind: .intChoice((2...10).map { SettingOption(value: String($0), label: "\($0) lines") }),
+              defaultValue: .int(4), keywords: "prompter height"),
+        .init(key: "prompter.centered", section: .teleprompter, title: "Centre the text",
+              help: "Off aligns it to the left.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "prompter align center"),
+        .init(key: "prompter.ink", section: .teleprompter, title: "Text colour",
+              help: "Daylight follows Jarvis's time-of-day accent.",
+              kind: .choice { PrompterInk.allCases.map { SettingOption(value: $0.rawValue, label: $0.label) } },
+              defaultValue: .string("white"), keywords: "prompter color ink"),
+        .init(key: "prompter.voiceGlow", section: .teleprompter, title: "Voice glow",
+              help: "The edge of the teleprompter glows with your voice.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "prompter glow"),
+        .init(key: "prompter.hideFromShare", section: .teleprompter, title: "Hide from screen shares and recordings",
+              help: "You see it; the people on the call don't.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "prompter share private"),
+
+        // Intelligence
+        .init(key: "jev.enabled", section: .intelligence, title: "Fact-check with Jev",
+              help: "A fast local judge that checks answers, routes turns and guards privacy.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "jev typesafe judge"),
+        .init(key: "jev.model", section: .intelligence, title: "Jev model",
+              help: "Pinned Jev model id.",
+              kind: .text(placeholder: "jev-1.14.0"), defaultValue: .string("jev-1.14.0"), keywords: "jev"),
+        .init(key: "jev.shadowLanes", section: .intelligence, title: "Jev lane hints",
+              help: "Jev guesses which lane (web, local, Claude) a question belongs to.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "jev lanes router"),
+        .init(key: "jev.log", section: .intelligence, title: "Keep a local Jev log",
+              help: "~/.jarvis/jev.log, for calibration. Never leaves the Mac.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "jev log"),
+        .init(key: "webLane", section: .intelligence, title: "Fast web lane",
+              help: "Simple web lookups run without a full Claude turn.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "web search fast"),
+
+        // Background agents (read by the CLIs through jarvis_common.setting; env vars still win)
+        .init(key: "agents.debriefModel", section: .agents, title: "Meeting debrief model",
+              help: "jarvis-debrief: turns meeting notes into drafts. Env JARVIS_DEBRIEF_MODEL wins.",
+              kind: .choice(claudeModels), defaultValue: .string("sonnet"), keywords: "debrief"),
+        .init(key: "agents.agendaModel", section: .agents, title: "Agenda model",
+              help: "jarvis-preflight: today's agenda. Env JARVIS_AGENDA_MODEL wins.",
+              kind: .choice(claudeModels), defaultValue: .string("haiku"), keywords: "preflight agenda"),
+        .init(key: "agents.prepModel", section: .agents, title: "Meeting prep model",
+              help: "jarvis-preflight: pre-meeting cards. Env JARVIS_PREP_MODEL wins.",
+              kind: .choice(claudeModels), defaultValue: .string("sonnet"), keywords: "preflight prep"),
+        .init(key: "agents.radarModel", section: .agents, title: "Radar model",
+              help: "jarvis-radar: competitors, customers, waiting-on-you. Env JARVIS_RADAR_MODEL wins.",
+              kind: .choice(claudeModels), defaultValue: .string("sonnet"), keywords: "radar"),
+        .init(key: "agents.wakeThreshold", section: .agents, title: "Wake-word threshold",
+              help: "jarvis-listen: lower wakes more easily, higher means fewer false wakes. Env JARVIS_WAKE_THRESHOLD wins.",
+              kind: .number(min: 0.2, max: 0.9, step: 0.05, unit: ""), defaultValue: .double(0.5), keywords: "wake sensitivity false"),
+    ]
+
+    static func setting(_ key: String) -> JarvisSetting? { all.first { $0.key == key } }
+
+    // MARK: Dynamic options
+
+    private static func claudeModels() -> [SettingOption] {
+        [SettingOption(value: "haiku", label: "Haiku (fastest)"),
+         SettingOption(value: "sonnet", label: "Sonnet"),
+         SettingOption(value: "opus", label: "Opus (smartest)")]
+    }
+
+    private static func voiceOptions() -> [SettingOption] {
+        var out = [SettingOption(value: "", label: "Natural · \(NeuralVoice.voices.first?.label ?? "Jarvis") (default)")]
+        for v in NeuralVoice.voices.dropFirst() { out.append(SettingOption(value: "kokoro:" + v.id, label: "Natural · " + v.label)) }
+        let system = AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("en") }
+            .sorted { $0.name < $1.name }
+        for v in system {
+            let q = v.quality == .premium ? " · premium" : v.quality == .enhanced ? " · enhanced" : ""
+            out.append(SettingOption(value: v.identifier, label: "System · \(v.name) (\(v.language))\(q)"))
+        }
+        let cur = Config.voiceId
+        if !cur.isEmpty, !out.contains(where: { $0.value == cur }) { out.append(SettingOption(value: cur, label: cur)) }
+        return out
+    }
+
+    private static func whisperOptions() -> [SettingOption] {
+        let dir = Config.modelsDir
+        var paths = ((try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? [])
+            .filter { $0.hasSuffix(".bin") }.sorted().map { dir + "/" + $0 }
+        if !paths.contains(Config.whisperModel) { paths.append(Config.whisperModel) }
+        return paths.map { p in
+            let name = (p as NSString).lastPathComponent
+            return SettingOption(value: p, label: FileManager.default.fileExists(atPath: p) ? name : name + " (missing)")
+        }
+    }
+
+    // MARK: Read / write
+
+    static func value(_ s: JarvisSetting) -> SettingValue {
+        guard let raw = d.object(forKey: s.key) else { return s.defaultValue }
+        switch s.defaultValue {
+        case .bool: return .bool((raw as? Bool) ?? (raw as? NSNumber)?.boolValue ?? false)
+        case .int: return .int((raw as? Int) ?? (raw as? NSNumber)?.intValue ?? 0)
+        case .double: return .double((raw as? Double) ?? (raw as? NSNumber)?.doubleValue ?? 0)
+        case .string: return .string((raw as? String) ?? s.defaultValue.display)
+        }
+    }
+
+    static func isDefault(_ s: JarvisSetting) -> Bool { d.object(forKey: s.key) == nil || value(s) == s.defaultValue }
+
+    static func set(_ s: JarvisSetting, _ v: SettingValue) {
+        d.set(v.any, forKey: s.key)
+        jarvisLog("settings: \(s.key) → \(v.display)")
+        NotificationCenter.default.post(name: changed, object: s.key)
+    }
+
+    static func reset(_ s: JarvisSetting) {
+        d.removeObject(forKey: s.key)
+        jarvisLog("settings: \(s.key) reset to \(s.defaultValue.display)")
+        NotificationCenter.default.post(name: changed, object: s.key)
+    }
+
+    static func resetAll() {
+        for s in all { d.removeObject(forKey: s.key) }
+        jarvisLog("settings: all reset to defaults")
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+
+    // MARK: Export / import (a plain JSON of key → value, non-default values only unless `full`)
+
+    static func exportJSON(full: Bool = false) -> Data {
+        var out: [String: Any] = [:]
+        for s in all where full || !isDefault(s) { out[s.key] = value(s).any }
+        return (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data("{}".utf8)
+    }
+
+    /// Applies what it understands; returns keys skipped (unknown or wrong type).
+    @discardableResult
+    static func importJSON(_ data: Data) -> [String] {
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return ["(not a JSON object)"] }
+        var skipped: [String] = []
+        for (k, raw) in obj {
+            guard let s = setting(k), let v = coerce(raw, for: s) else { skipped.append(k); continue }
+            d.set(v.any, forKey: k)
+        }
+        jarvisLog("settings: imported \(obj.count - skipped.count) values")
+        NotificationCenter.default.post(name: changed, object: nil)
+        return skipped
+    }
+
+    static func coerce(_ raw: Any, for s: JarvisSetting) -> SettingValue? {
+        switch s.defaultValue {
+        case .bool: return (raw as? Bool).map(SettingValue.bool)
+        case .int: return (raw as? Int).map(SettingValue.int)
+        case .double: return (raw as? Double).map(SettingValue.double) ?? (raw as? Int).map { .double(Double($0)) }
+        case .string: return (raw as? String).map(SettingValue.string)
+        }
+    }
+
+    // MARK: Schema for jarvis-config
+
+    /// Written at launch so the CLI validates against exactly what the app understands.
+    static func writeSchema() {
+        let items: [[String: Any]] = all.map { s in
+            var o: [String: Any] = [
+                "key": s.key, "section": s.section.slug, "sectionTitle": s.section.rawValue,
+                "title": s.title, "help": s.help, "default": s.defaultValue.any, "guard": s.guardLevel.rawValue,
+                "keywords": s.keywords,
+            ]
+            switch s.kind {
+            case .toggle: o["type"] = "bool"
+            case .choice: o["type"] = "choice"; o["options"] = s.options.map { ["value": $0.value, "label": $0.label] }
+            case .intChoice(let opts): o["type"] = "intChoice"; o["options"] = opts.map { ["value": Int($0.value) ?? 0, "label": $0.label] }
+            case .number(let lo, let hi, let step, let unit): o["type"] = "number"; o["min"] = lo; o["max"] = hi; o["step"] = step; o["unit"] = unit
+            case .text: o["type"] = "text"
+            }
+            return o
+        }
+        let doc: [String: Any] = ["domain": Bundle.main.bundleIdentifier ?? "dev.bernardo.claudevoice", "version": 1, "settings": items]
+        guard let data = try? JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys]) else { return }
+        let dir = (schemaPath as NSString).deletingLastPathComponent
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        FileManager.default.createFile(atPath: schemaPath, contents: data, attributes: [.posixPermissions: 0o600])
+    }
+
+    // MARK: Changes from jarvis-config
+
+    /// `onChange(key, guarded)`: key is nil when many changed. `guarded` is true when the key isn't `.open`,
+    /// so the app can say out loud that something sensitive changed from outside.
+    static func observeExternal(onChange: @escaping (String?) -> Void, onOpen: @escaping (String?) -> Void) {
+        let dc = DistributedNotificationCenter.default()
+        dc.addObserver(forName: Notification.Name(externalChange), object: nil, queue: .main) { n in
+            // cfprefsd has the new value; make sure our cached copy is dropped before anyone reads it.
+            CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+            let key = n.object as? String
+            let k = (key?.isEmpty ?? true) || key == "*" ? nil : key
+            jarvisLog("settings: changed from jarvis-config: \(k ?? "several")")
+            NotificationCenter.default.post(name: changed, object: k)
+            onChange(k)
+        }
+        dc.addObserver(forName: Notification.Name(openRequest), object: nil, queue: .main) { n in
+            onOpen(n.object as? String)
+        }
+    }
+}

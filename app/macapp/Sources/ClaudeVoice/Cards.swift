@@ -193,6 +193,7 @@ struct GlassCard: View {
                 CardIcon(symbol: model.pinned ? "pin.fill" : "pin", active: model.pinned, action: onPin)
                     .help(model.pinned ? "Unpin" : "Keep this card")
                 CardIcon(symbol: "xmark", active: false, action: onClose)
+                    .help("Close")
             }
             if !model.body.isEmpty {
                 Text(model.body).font(.system(size: 13.5)).foregroundColor(.white.opacity(0.88))
@@ -236,5 +237,15 @@ private struct CardIcon: View {
         }
         .buttonStyle(.plain)
         .onHover { hover = $0 }
+        .accessibilityLabel(label)
+    }
+
+    private var label: String {
+        switch symbol {
+        case "xmark": return "Close"
+        case "pin.fill": return "Unpin"
+        case "pin": return "Keep this card"
+        default: return symbol
+        }
     }
 }

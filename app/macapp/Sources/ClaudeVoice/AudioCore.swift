@@ -12,6 +12,11 @@
 //
 // When the mic is released (calls, shares, dictation, wake word off) the engine is rebuilt without an
 // input, so the orange mic indicator really goes away and the voice still works.
+//
+// Voice processing is only *running* while Jarvis's own voice can reach the mic: from the moment a reply is
+// queued until 0.8 s after it ends. The rest of the time it's bypassed (a live switch, no rebuild). Its echo
+// canceller and neural noise suppression cost 28% of a core with nothing to cancel; bypassed, 5.4%
+// (measured 2026-11-23). `defaults write dev.bernardo.claudevoice echoCancelAlways -bool true` keeps it on.
 
 import AVFoundation
 import CoreAudio
@@ -34,6 +39,12 @@ final class AudioCore {
     private var rebuilding = false
     private var lastRebuild = Date.distantPast
     private var recentRebuilds: [Date] = []
+
+    /// Jarvis's voice is queued or playing (VoiceFX through Speaker). Drives the idle bypass.
+    private var voiceActive = false
+    private var bypassWork: DispatchWorkItem?
+
+    static var echoCancelAlways: Bool { UserDefaults.standard.bool(forKey: "echoCancelAlways") }
 
     static var echoCancelEnabled: Bool {
         get { UserDefaults.standard.object(forKey: "echoCancel") as? Bool ?? true }
@@ -118,7 +129,17 @@ final class AudioCore {
         if micOn {
             do {
                 try e.start()
-                jarvisLog("audio: mic on\(echoCancelling ? " · echo cancelling" : Self.outputIsPrivate() ? " · headphones" : " · speakers, no echo cancelling")")
+                jarvisLog("audio: mic on\(echoCancelling ? " · echo cancelling" : Self.outputIsPrivate() ? " · headphones" : " · speakers, no echo cancelling")"
+                          + (echoCancelling && Self.voiceIsolation ? " · mic mode Voice Isolation (always processing)" : ""))
+                // Set after start: starting the engine resets the bypass.
+                if echoCancelling, !Self.echoCancelAlways, !voiceActive {
+                    setBypass(true)
+                    // Voice processing settles after start (and may restart the engine once): set it again.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                        guard let self, self.engine === e else { return }
+                        self.reassertBypass()
+                    }
+                }
             } catch {
                 jarvisLog("audio: engine failed to start (\(error.localizedDescription)); retrying without echo cancelling")
                 if echoCancelling {
@@ -136,14 +157,75 @@ final class AudioCore {
         lastRebuild = Date()
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: .main) { [weak self] _ in
             guard let self, self.engine === e else { return }
-            // Switching voice processing on can itself post a change: ignore those, and never loop.
-            guard Date().timeIntervalSince(self.lastRebuild) > 2 else { return }
+            // Switching voice processing on can itself post a change: ignore those, and never loop. The
+            // engine restarts underneath, which resets the idle bypass: put it back.
+            guard Date().timeIntervalSince(self.lastRebuild) > 2 else { self.reassertBypass(); return }
             self.recentRebuilds = self.recentRebuilds.filter { Date().timeIntervalSince($0) < 60 } + [Date()]
             guard self.recentRebuilds.count <= 4 else { jarvisLog("audio: too many device changes, holding the current setup"); return }
             jarvisLog("audio: device configuration changed, rebuilding")
             self.rebuild(mic: self.micTap != nil)
         }
         if wasPlaying { onPlaybackInterrupted?() }
+    }
+
+    // MARK: Echo cancelling only while Jarvis talks
+
+    /// Speaker calls this when a reply is queued (true) and when it has gone quiet (false).
+    func voice(active on: Bool) {
+        let apply = { [self] in
+            voiceActive = on
+            bypassWork?.cancel(); bypassWork = nil
+            if on { setBypass(false); return }
+            // The room's echo of the last word takes a moment to die away.
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, !self.voiceActive else { return }
+                self.setBypass(true)
+            }
+            bypassWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: w)
+        }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
+    }
+
+    private var refusalLogged = false
+
+    /// Control Center → Mic Mode → Voice Isolation for Jarvis: the system runs its neural voice isolation on
+    /// every buffer and won't let the app bypass it. Only the user can change it (Energy panel → Change…).
+    static var voiceIsolation: Bool { AVCaptureDevice.activeMicrophoneMode == .voiceIsolation }
+
+    /// What the voice-processing IO unit itself says (nil if it has no unit).
+    static func unitBypassed(_ input: AVAudioInputNode) -> Bool? {
+        guard let au = input.audioUnit else { return nil }
+        var v: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioUnitGetProperty(au, kAUVoiceIOProperty_BypassVoiceProcessing, kAudioUnitScope_Global, 0, &v, &size) == noErr else { return nil }
+        return v != 0
+    }
+
+    private func reassertBypass() {
+        guard !voiceActive else { return }
+        setBypass(true)
+    }
+
+    private func setBypass(_ bypass: Bool) {
+        guard echoCancelling, micOn, !(bypass && Self.echoCancelAlways) else { return }
+        // Always assigned, on the node and on the IO unit itself: after the engine restarts underneath us the
+        // node's flag can read true while the unit runs the full chain (measured: 22% of a core, "bypassed").
+        let input = engine.inputNode
+        let before = Self.unitBypassed(input)
+        input.isVoiceProcessingBypassed = bypass
+        if let au = input.audioUnit {
+            var v: UInt32 = bypass ? 1 : 0
+            AudioUnitSetProperty(au, kAUVoiceIOProperty_BypassVoiceProcessing, kAudioUnitScope_Global, 0, &v, UInt32(MemoryLayout<UInt32>.size))
+        }
+        let after = Self.unitBypassed(input)
+        if after == bypass, before != after {
+            jarvisLog("audio: echo cancelling \(bypass ? "paused (quiet)" : "on (Jarvis speaking)")")
+        } else if after != bypass, !refusalLogged {
+            // Voice Isolation (Control Center → Mic Mode) keeps Apple's neural processing running: ~22% of a core.
+            refusalLogged = true
+            jarvisLog("audio: can't pause echo cancelling while quiet (mic mode \(Self.voiceIsolation ? "Voice Isolation" : "unknown"))")
+        }
     }
 
     // MARK: Route
