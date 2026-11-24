@@ -221,6 +221,7 @@ struct SectionExtras: View {
         switch section {
         case .general: LoginItemRow()
         case .dictation: ModelDownloads(model: model)
+        case .visuals: GlowStylePicker()
         case .teleprompter:
             HStack {
                 Button("Show / Hide Teleprompter") { PrompterController.shared.toggle() }
@@ -231,6 +232,48 @@ struct SectionExtras: View {
         case .voice:
             Button("Edit pronunciations…") { openFile("~/.jarvis/pronounce.txt", seed: "# word = how to say it\n") }
         default: EmptyView()
+        }
+    }
+}
+
+/// Three swatches for `glowStyle`: each shows its done and needsYou colours. Hovering fires a `.done`
+/// preview in that style (via the cue notification the running app already listens for); clicking saves it.
+struct GlowStylePicker: View {
+    @State private var selected = GlowStyle(rawValue: UserDefaults.standard.string(forKey: "glowStyle") ?? "") ?? .aurora
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Text("Style")
+            ForEach(GlowStyle.allCases, id: \.self) { style in
+                Button {
+                    selected = style
+                    if let s = JarvisSettings.setting("glowStyle") { JarvisSettings.set(s, .string(style.rawValue)) }
+                } label: {
+                    VStack(spacing: 4) {
+                        HStack(spacing: 3) {
+                            Capsule().fill(style.color(.done)).frame(width: 14, height: 3)
+                            Capsule().fill(style.color(.needsYou)).frame(width: 14, height: 3)
+                        }
+                        .padding(.vertical, 6).padding(.horizontal, 8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.85)))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected == style ? Color.accentColor : .clear, lineWidth: 2))
+                        Text(style.label).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .help("Preview \(style.label) on hover; click to use it")
+                .onHover { inside in
+                    GlowStyle.preview = inside ? style : nil
+                    if inside {
+                        DistributedNotificationCenter.default().postNotificationName(LightCue.notification, object: LightCue.done.rawValue, userInfo: nil, deliverImmediately: true)
+                    }
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 2)
+        .onReceive(NotificationCenter.default.publisher(for: JarvisSettings.changed)) { _ in
+            selected = GlowStyle(rawValue: UserDefaults.standard.string(forKey: "glowStyle") ?? "") ?? .aurora
         }
     }
 }

@@ -8,15 +8,7 @@ enum LightCue: String, CaseIterable, Equatable {
 
     enum Shape { case flash, breathe }
 
-    var color: Color {
-        switch self {
-        case .ack: return ion
-        case .done, .charging: return mint
-        case .needsYou: return amber
-        case .copied, .captured: return Color.white.opacity(0.6)
-        case .error: return coral
-        }
-    }
+    var color: Color { GlowStyle.current.color(self) }
     /// Seconds a flash stays lit. needsYou holds until `clearHold()`.
     var duration: Double {
         switch self {
@@ -42,6 +34,52 @@ enum LightCue: String, CaseIterable, Equatable {
         }
         DistributedNotificationCenter.default().postNotificationName(notification, object: name, userInfo: nil, deliverImmediately: true)
         exit(0)
+    }
+}
+
+/// The glow's personality (setting `glowStyle`): Aurora is today's colours, Ember is warm, Mono is white.
+enum GlowStyle: String, CaseIterable {
+    case aurora, ember, mono
+
+    var label: String {
+        switch self { case .aurora: return "Aurora"; case .ember: return "Ember"; case .mono: return "Mono" }
+    }
+
+    /// Set only while the Settings swatch is hovered, so the preview cue shows that style without saving it.
+    static var preview: GlowStyle?
+
+    static var current: GlowStyle {
+        if let preview { return preview }
+        return GlowStyle(rawValue: UserDefaults.standard.string(forKey: "glowStyle") ?? "") ?? .aurora
+    }
+
+    func color(_ c: LightCue) -> Color {
+        switch self {
+        case .aurora:
+            switch c {
+            case .ack: return ion
+            case .done, .charging: return mint
+            case .needsYou: return amber
+            case .copied, .captured: return Color.white.opacity(0.6)
+            case .error: return coral
+            }
+        case .ember:
+            switch c {
+            case .ack: return Color(red: 1.0, green: 0.62, blue: 0.30)
+            case .done, .charging: return Color(red: 1.0, green: 0.80, blue: 0.35)     // warm gold
+            case .needsYou: return Color(red: 1.0, green: 0.42, blue: 0.12)            // deep orange
+            case .copied, .captured: return Color(red: 1.0, green: 0.90, blue: 0.78).opacity(0.6)
+            case .error: return Color(red: 0.95, green: 0.20, blue: 0.22)              // red
+            }
+        case .mono:
+            switch c {
+            case .ack: return Color.white.opacity(0.7)
+            case .done, .charging: return Color.white.opacity(0.8)
+            case .needsYou: return Color.white
+            case .copied, .captured: return Color.white.opacity(0.45)
+            case .error: return Color.white.opacity(0.6)
+            }
+        }
     }
 }
 
