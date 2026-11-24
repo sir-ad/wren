@@ -120,7 +120,14 @@ enum Moment {
 
     static func state(_ slots: [MomentSlot], narrow: Bool = false) -> IslandState {
         var s = IslandState(slots: slots)
-        guard let w = slots.first else { return s }
+        guard var w = slots.first else { return s }
+        // A wing never shows an ellipsis: a value too wide for the right wing (even squeezed to `minTextScale`)
+        // becomes the count when there is more than one thing, else nothing (the icon alone).
+        let room = IslandMetrics.wingRight.upperBound - 2 * IslandMetrics.wingInset
+        if let v = w.value, IslandMetrics.textWidth(v) * IslandMetrics.minTextScale > room {
+            w.value = w.count > 1 ? "\(w.count)" : nil
+            s.slots[0] = w
+        }
         // A solid mark or a person's initials is a bigger shape: it gets the wide wing.
         let big = w.initials != nil || w.kind == .agentAsking
         let left = big ? IslandMetrics.wingLeft.upperBound : IslandMetrics.wingLeft.lowerBound + IslandMetrics.wingLeftGlyphExtra
@@ -145,8 +152,24 @@ enum Moment {
         return out
     }
 
-    /// "Jordan Lee" is long in a wing: seven characters, then an ellipsis.
-    private static func short(_ s: String, _ n: Int = 7) -> String { s.count > n ? String(s.prefix(n - 1)) + "…" : s }
+    /// The longest label a wing carries (characters). A wing never shows an ellipsis: a label either fits whole or is
+    /// replaced by a count, or by the icon alone.
+    static let wingLabelMax = 7
+
+    /// A short name for the agent in the right wing: the project's first word ("payroll-api" → "payroll"), else the first
+    /// word of its title ("Refactor"), each only when it is ≤ 7 characters. nil when neither fits (the caller shows a count
+    /// or only the icon). Never a truncated word.
+    static func wingLabel(project: String, title: String?) -> String? {
+        func firstWord(_ s: String, splitting seps: CharacterSet) -> String {
+            s.components(separatedBy: seps).first { !$0.isEmpty } ?? ""
+        }
+        let seps = CharacterSet(charactersIn: "-_./ ").union(.whitespacesAndNewlines)
+        let abbr = firstWord(project, splitting: seps)
+        if !abbr.isEmpty, abbr.count <= wingLabelMax { return abbr }
+        let word = firstWord(title ?? "", splitting: seps.union(.punctuationCharacters))
+        if !word.isEmpty, word.count <= wingLabelMax { return word }
+        return nil
+    }
 
     private static func ranked(_ x: MomentInputs) -> [MomentSlot] {
         var out: [MomentSlot] = []
@@ -158,7 +181,8 @@ enum Moment {
             out.append(MomentSlot(kind: .agentAsking,
                                   ear: .agent(count: needs.count, project: share ? nil : first.project, session: first),
                                   tint: IslandColor.asking, symbol: "exclamationmark",
-                                  count: needs.count, value: needs.count > 1 || share ? "\(needs.count)" : short(first.project),
+                                  count: needs.count,
+                                  value: needs.count > 1 || share ? "\(needs.count)" : wingLabel(project: first.project, title: first.title),
                                   label: needs.count == 1 ? "An agent needs you" : "\(needs.count) agents need you"))
         }
         // Full screen: nothing but an agent asking.
