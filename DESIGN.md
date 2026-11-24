@@ -371,11 +371,13 @@ Depth is light over dark, not shadow.
 
 - **The authored moment:** the island grows out of the notch while the eyes open.
 - **Responsive family** (springs, interruptible). The token is `enum Motion` in `NotchHUD.swift`; don't redefine it:
-  - `Motion.open` `spring(0.42, 0.80)` (the shape grows); `Motion.close` `spring(0.45, 1.0)` (shrinks, no overshoot); `Motion.state` `spring(0.3, 0.9)`; `Motion.interactive` `spring(0.38, 0.80)` (drag, swipe, hover nudge); `Motion.content` ease-in-out 0.35 s.
-  - `AnyTransition.contentIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn`, which starts 0.06 s after the shape.
-  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`).
+  - `Motion.open` `spring(0.42, 0.80)` (the shape grows); `Motion.close` `spring(0.45, 1.0)` (shrinks, no overshoot); `Motion.state` `spring(0.3, 0.9)`; `Motion.interactive` `spring(0.38, 0.80)` (drag, swipe, hover nudge); `Motion.content` `.smooth(0.35)` (ease-in-out on macOS 13).
+  - `AnyTransition.islandIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn` (an animation, 0.06 s after the shape) or `Motion.rowIn(i)` for list rows.
+  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`). The marquee rests 0.6 s at each end and moves 28 pt/s, only while hovered (`Motion.marqueePause`, `marqueeSpeed`).
   - Nothing lasts longer than 2 s, except the ambient glow loop. Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
-  - Sizes, radii and the key-line live in `IslandMetrics` (IslandMetrics.swift).
+  - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro Rounded: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 10 semibold caps, tracking 0.4, at 45 %. Chip and card fills are white at 6 / 10 / 16 % (`fill1/2/3`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
+  - **One island state:** `NotchModel.island` (`IslandState`: ranked slots, tint, bubbles, wing widths) is recomputed when an input changes (and once a minute), never from a view body or the pointer poll. Slot #1 is the wings (left 28–40, right 28–56, each snug to its content; unequal wings shift the island so the gap stays on the hardware notch), slots #2 and #3 are bubbles that emerge from behind the island's right edge. The key-line is a 1 pt inner border at 35 % that crossfades between colours and draws nothing when there is no tint.
+  - **See it before you ship it:** `ClaudeVoice --island-gallery` opens a normal window with every component in every state; `--island-gallery --png <file>` renders it to a PNG without a window.
   - Hover feedback: ease-out 0.12 s (`motion.hover`). Acknowledge "stop" and "not now" in under 150 ms.
 - **Ambient family** (authored, once per occasion): rings draw in over 0.7 s, the scan sweep takes 0.75 s, moments hold for 7 s.
 - **Reduce Motion:** `Motion.reduce` swaps every spring for a fade of 0.12–0.15 s. The eyes stop following the pointer and stop blinking. The scan sweep doesn't run.
@@ -539,18 +541,22 @@ States: rest; hover on interactive cells; loading as a Trace in the Room; error:
 ### Live-slot priority (closed notch)
 The closed notch has two ears; each holds at most one live slot. The highest-priority live thing wins; everything else waits. No slot means a clean black notch.
 
-| Priority | Slot | Left ear | Right ear | Hover shows |
+| Priority | Slot (`MomentKind`) | Left wing | Right wing | Hover shows |
 |---|---|---|---|---|
-| 1 | In a call | green dot + elapsed | mark button (⌥⌘.) | who's here, last thing asked of you |
-| 2 | Dictation / listening | coral orb | live level | captions |
-| 3 | Needs you (approval, refusal) | amber orb | count | the queue |
-| 4 | Timer / reminder | ⏱ | countdown | stop / +5 |
-| 5 | Next meeting ≤ 10 min | title, shortened | "in 6 min" | Join · prep card |
-| 6 | Coding agents (Agent Watch) | amber ◐ held while one needs you; green ✓ for 6 s on finish | count | one row per session; click jumps to its terminal |
-| 7 | Now playing | album tint | eq bars (only while visible) | controls |
-| 8 | Held for later (focus) | — | "3 held" | the held items, at your break |
+| 1 | Agent asking | solid amber ! | count or project | the queue |
+| 2 | Agent done (6 s) | mint ✓ | "Done" | the agents page |
+| 3 | Timer / reminder / keep-awake | ⏱ | countdown | stop / +5 |
+| 4 | Next meeting ≤ 10 min | video | "6m" | Join · prep card |
+| 5 | In a call | green dot | elapsed | who's here, last thing asked of you |
+| 6 | Hint | symbol | "Ask" | the suggestion |
+| 7 | Someone waiting (high priority, else over 24 h) | initials | "2d" | the thread |
+| 8 | A card with a time or an alert, "Off the record" | bell | time | the card |
+| 9 | Agents working | ◐ | count | one row per session; click jumps to its terminal |
+| 10 | Song just changed | album tile with glow | eq bars (only while visible) | controls |
 
-- **Width cap:** ≤ ~56 pt per side beyond the physical notch, only while live. On a narrow screen only the left ear shows. Settings can turn each slot off.
+Slot #1 is the wings; slots #2 and #3 are detached 24 pt bubbles with a count badge; a tap promotes one. The ranking is `Moment.rank` (pure) and the result is `NotchModel.island`.
+
+- **Width cap:** 28–40 pt left and 28–56 pt right beyond the physical notch, only while live. On a narrow screen only the left ear shows. Settings can turn each slot off.
 - **Update on change only:** at most one change per slot per minute; countdowns re-render once a minute.
 - **End cleanly:** a slot ends the moment its thing ends; a one-line summary may stay in hover for 15–30 min.
 - **One control** per slot; everything else is in hover.
@@ -656,6 +662,7 @@ A contract, not a goal. A component that breaks it isn't done.
 
 ## Change log
 
+- **2026-11-24 · v7 S2.** `Typo`, `IslandInk`, `IslandColor`, `fill1/2/3`, `rowHeight`, `pad`, `radius(outer:pad:)` added to `IslandMetrics`; `AnyTransition.contentIn` renamed `.islandIn`; `Motion.content` is `.smooth` on macOS 14; `stagger`, `hoverExit`, `dropClose` wired. One `IslandState` replaces every `Moment.now` call in a view body or the pointer poll. Real wings, an animated inner key-line, bubbles that emerge from behind the island, Home with NOW/NEXT/LAST on S3's cards, page dots in the header. Island Gallery added. Live-slot table replaced by the Moment ranking.
 - **2026-11-24 · v6 D0.** Motion tokens replaced per plans/v6-island.md §3 (`open` 0.42/0.80, `close` 0.45/1.0, new `interactive`, `content`, `stagger`, `hoverExit`, `dropClose`, `AnyTransition.contentIn`). Island sizes and radii moved to `IslandMetrics.swift`.
 - **2026-11-23 · v2.** Adopted Google Labs' DESIGN.md format: tokens in YAML front matter generating `Theme.swift` (`HUDColor`, `HUDInk`, `HUDType`, `HUDRadius`, `HUDSpace`); `enum Motion` documented as the motion token. Added Character, Surfaces (target six), component specs with states, Patterns (approval queue, confirmation, error, empty, memory receipt, undo, live slots), UI copy rules, the accessibility contract, budgets, `bin/jarvis-design-lint` with a baseline, and the contrast table. Type scale replaces "11–14.5 pt" (29 sizes in code) with eight steps, nothing under 10 pt. Night dimming gets a 0.5 floor after the contrast check found 3.8:1. All v1 identity rules, glass rules, moments and "Never" items carried over.
 - **2026-11-23 · v1.x.** Glass rules (one `Glass` component, always scrimmed, solid reading surfaces) and ambient-information rules (Phase 3).
