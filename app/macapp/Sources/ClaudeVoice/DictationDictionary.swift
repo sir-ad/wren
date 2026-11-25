@@ -27,6 +27,25 @@ final class DictationDictionary: @unchecked Sendable {
                                    NSString(string: "~/.jarvis/preflight/agenda.json").expandingTildeInPath] }
 
     var terms: [String] { refresh(); return applied }
+    /// Terms for the acoustic booster (DictationBoost): the applied terms, each with its `wrong => Right` aliases,
+    /// plus the stamp of the files they came from (a change means the booster must rebuild).
+    var boostEntries: (stamp: String, entries: [(text: String, aliases: [String])]) {
+        refresh()
+        lock.lock(); defer { lock.unlock() }
+        var byRight: [String: [String]] = [:]
+        for (wrong, right) in aliases { byRight[right.lowercased(), default: []].append(wrong) }
+        var seen = Set<String>(), out: [(String, [String])] = []
+        // Every name, ordinary-looking or not: the exact-replace pass skips "Ryan" (it is in the English word list), but
+        // the booster needs it as a competitor so "Ryan" is not turned into "Raju" by a close sound.
+        for t in explicit + imported where seen.insert(t.lowercased()).inserted {
+            if t.count > 6, t == t.uppercased() { continue }       // Jira keys like AIHELPDESK: the spotter fires on ordinary words
+            out.append((t, byRight[t.lowercased()] ?? []))
+        }
+        for (right, wrongs) in byRight where seen.insert(right).inserted {      // an alias whose target isn't a listed term
+            out.append((aliases.first(where: { $0.value.lowercased() == right })?.value ?? right, wrongs))
+        }
+        return (stamp, out)
+    }
     /// "Name, Name, …" for the refine prompt: vocabulary, today's attendees, imported names (capped).
     var promptNames: String { refresh(); return names }
 
@@ -46,6 +65,10 @@ final class DictationDictionary: @unchecked Sendable {
             if p.count == 2, !p[0].isEmpty, !p[1].isEmpty { aliases[p[0].lowercased()] = p[1] }
         }
         explicit = all.filter { !$0.contains("=>") }
+        let known = Set((all.filter { !$0.contains("=>") } + Self.importTeam(Self.home + "/knowledge/team.md") + Self.importGlossary(Self.home + "/knowledge/glossary.md")).map { $0.lowercased() })
+        for (term, wrongs) in Self.builtinAliases where known.contains(term.lowercased()) {      // only for terms you actually have
+            for w in wrongs where aliases[w.lowercased()] == nil { aliases[w.lowercased()] = term }
+        }
         imported = Self.importTeam(Self.home + "/knowledge/team.md") + Self.importGlossary(Self.home + "/knowledge/glossary.md")
         let common = Self.commonWords
         var seen = Set<String>(), out: [String] = []
@@ -61,10 +84,22 @@ final class DictationDictionary: @unchecked Sendable {
         names = String(prompt.joined(separator: ", ").prefix(900))
         rxKey = ""    // recompile on next apply
         phonetic = [:]
-        for t in explicit where t.count >= 5 && !t.contains(" ") && t.allSatisfy({ $0.isLetter }) {
-            phonetic[Self.key(t), default: []].append(t)
+        for t in applied where t.count >= 4 && !t.contains(" ") && t.allSatisfy({ $0.isLetter }) && !t.dropFirst().contains(where: \.isUppercase) {
+            phonetic[Self.key(t), default: []].append(t)      // plain names and words (Jarvis, Vanderberg); acronyms are left to the exact pass
         }
         jarvisLog("dictation: dictionary \(applied.count) terms (\(explicit.count) yours, \(imported.count) imported)")
+    }
+
+    /// Dictionary terms (canonical spelling, lowercase) that occur as whole words in `text`. `everyName` also counts
+    /// names that are ordinary English words (Ryan, Singh), which the exact-replace pass leaves alone.
+    func termsIn(_ text: String, everyName: Bool = false) -> Set<String> {
+        let low = " " + String(text.lowercased().map { $0.isLetter || $0.isNumber || $0 == "'" ? $0 : " " }) + " "
+        var out = Set<String>()
+        for t in (everyName ? boostEntries.entries.map(\.text) : terms) {
+            let k = t.lowercased()
+            if low.contains(" " + k + " ") { out.insert(k) }
+        }
+        return out
     }
 
     /// Exact replace (one cached regex), then the sounds-like pass.
@@ -93,19 +128,52 @@ final class DictationDictionary: @unchecked Sendable {
             }
             s = out + ns.substring(from: last)
         }
-        guard !ph.isEmpty, let word = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])[A-Za-z]{5,}(?![\\p{L}\\p{N}])") else { return s }
+        guard !ph.isEmpty, let word = try? NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])[A-Za-z]{3,}(?![\\p{L}\\p{N}])") else { return s }
+        return Self.soundsLike(s, word: word, map: map, ph: ph)
+    }
+
+    /// Words, and pairs of neighbouring words, that sound like a dictionary name but aren't an ordinary word:
+    /// "Charvis" → Jarvis, "Vander berg" → Vanderberg. Never touches an ordinary English word (an alias line is the way
+    /// to turn "charges" into Jarvis), and a pair needs one part that isn't a word.
+    static func soundsLike(_ s: String, word: NSRegularExpression, map: [String: String], ph: [String: [String]]) -> String {
         let common = Self.commonWords
         let ns = s as NSString
-        var out = "", last = 0
-        for m in word.matches(in: s, range: NSRange(location: 0, length: ns.length)) {
-            let w = ns.substring(with: m.range), lw = w.lowercased()
-            guard map[lw] == nil, !common.contains(lw), let cands = ph[Self.key(w)],
-                  let best = cands.first(where: { Self.distance($0.lowercased(), lw) <= 2 }) else { continue }
-            out += ns.substring(with: NSRange(location: last, length: m.range.location - last)) + best
-            last = m.range.location + m.range.length
+        let ms = word.matches(in: s, range: NSRange(location: 0, length: ns.length))
+        var out = "", last = 0, i = 0
+        func put(_ r: NSRange, _ with: String) {
+            out += ns.substring(with: NSRange(location: last, length: r.location - last)) + with
+            last = r.location + r.length
+        }
+        while i < ms.count {
+            let m = ms[i], w = ns.substring(with: m.range), lw = w.lowercased()
+            if map[lw] != nil { i += 1; continue }
+            if i + 1 < ms.count {
+                let n = ms[i + 1]
+                let gap = ns.substring(with: NSRange(location: m.range.location + m.range.length, length: n.range.location - m.range.location - m.range.length))
+                let w2 = ns.substring(with: n.range).lowercased()
+                let cat = lw + w2
+                if gap == " ", cat.count >= 6, map[w2] == nil, !(common.contains(lw) && common.contains(w2)),
+                   let best = ph[Self.key(cat)]?.first(where: { Self.distance($0.lowercased(), cat) <= 1 }) {
+                    put(NSRange(location: m.range.location, length: n.range.location + n.range.length - m.range.location), best)
+                    i += 2; continue
+                }
+            }
+            if w.count >= 4, !common.contains(lw), let cands = ph[Self.key(w)],
+               let best = cands.first(where: { Self.distance($0.lowercased(), lw) <= (w.count >= 5 ? 2 : 1) }) { put(m.range, best) }
+            i += 1
         }
         return out + ns.substring(from: last)
     }
+
+    /// How Parakeet and Whisper both spell a few product names when they have never seen them (measured on the term eval,
+    /// plan v5-dictation.md). Used only when the term is in your dictionary; your own `wrong => Right` lines win.
+    /// Real words ("charges") are never here: the booster hears those acoustically, or you add an alias line yourself.
+    static let builtinAliases: [String: [String]] = [
+        "Acme": ["Ackme", "Ack me"],
+        "Timekeep": ["time keep", "timeoffice"],
+        "helpAI": ["one AI", "one A I", "1 AI", "1AI"],
+        "Jarvis": ["Jarvish", "Jervis", "Jarwis", "Javis", "Charvis"],
+    ]
 
     // MARK: Importers
 

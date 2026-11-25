@@ -392,6 +392,10 @@ final class DictationStream {
     private let minChunk: Int
     /// Called on the stream's queue for each phrase as its text arrives (index = position in `phraseTexts`).
     var onPhrase: ((Int, String) -> Void)?
+    /// A better text for a phrase already announced (DictationHybrid: Whisper's second opinion). Same queue as `onPhrase`.
+    var onReplace: ((Int, String) -> Void)?
+    private var closed = false                       // q only: key-up has happened, a late second opinion is dropped
+    private let second = DispatchQueue(label: "jarvis.dictation.second", qos: .utility)
     private let q = DispatchQueue(label: "jarvis.dictation.stream", qos: .userInitiated)
     private var cut = 0                  // samples already sent (main thread)
     private var speechLevel: Float = 0   // loudness of your speech so far (main thread)
@@ -473,9 +477,11 @@ final class DictationStream {
             let prev = self.texts.joined(separator: " ")
             let prompt = (self.vocab.isEmpty ? "" : self.vocab + ". ") + String(prev.suffix(200))
             let t0 = Date()
-            let (t, engine) = DictationEngine.transcribe(samples: audio, prompt: prompt)
+            let heard = DictationEngine.hear(samples: audio, prompt: prompt)
+            let (t, engine) = (heard?.text, heard?.engine ?? .whisper)
             let range = String(format: "%.2f–%.2f s", Double(from + skip) / 16000, Double(from + skip + audio.count) / 16000)
-            self.log("dictation: phrase \(n) (\(why)) \(range) · \(engine.rawValue) \(Int(Date().timeIntervalSince(t0) * 1000)) ms · \"\(t ?? "(failed)")\"")
+            let note = heard.map { h in h.engine == .parakeet ? String(format: " (asr %d + boost %d ms, conf %.2f, %d shaky%@)", h.asrMs, h.boostMs, h.confidence ?? 0, h.shaky.count, h.applied.isEmpty ? "" : ", boosted " + h.applied.joined(separator: ",")) : "" } ?? ""
+            self.log("dictation: phrase \(n) (\(why)) \(range) · \(engine.rawValue) \(Int(Date().timeIntervalSince(t0) * 1000)) ms\(note) · \"\(t ?? "(failed)")\"")
             if let t {
                 let (kept, note) = Self.guardRepeats(t)
                 if let note { self.log("dictation: phrase \(n) \(note)") }
@@ -483,8 +489,26 @@ final class DictationStream {
                     self.texts.append(kept)
                     self.spans.append((from + skip, from + skip + audio.count))
                     self.onPhrase?(self.texts.count - 1, kept)
+                    if let h = heard, why != "release", DictationHybrid.wantsSecondOpinion(h) { self.secondOpinion(index: self.texts.count - 1, audio: audio, heard: h, kept: kept, prompt: prompt, n: n) }
                 }
             } else { self.ok = false }
+        }
+    }
+
+    /// Whisper (warm, vocabulary prompt) on a phrase Parakeet was unsure of, off the key-up path: used only if it lands before key-up.
+    private func secondOpinion(index: Int, audio: [Int16], heard h: DictationEngine.Heard, kept: String, prompt: String, n: Int) {
+        second.async { [self] in
+            let t0 = Date()
+            guard let w = WhisperServer.shared.transcribe(samples: audio, prompt: prompt, english: true),
+                  let better = DictationHybrid.prefer(parakeet: kept, whisper: DictationCleanup.dropRepeats(w), shaky: h.shaky) else {
+                log("dictation: phrase \(n) second opinion: kept Parakeet (\(Int(Date().timeIntervalSince(t0) * 1000)) ms)"); return
+            }
+            q.async { [self] in
+                guard !closed, index < texts.count else { log("dictation: phrase \(n) second opinion came after key-up, dropped"); return }
+                texts[index] = better
+                log("dictation: phrase \(n) second opinion used (\(Int(Date().timeIntervalSince(t0) * 1000)) ms)")
+                onReplace?(index, better)
+            }
         }
     }
 
@@ -511,7 +535,7 @@ final class DictationStream {
                 log(String(format: "dictation: last %.2f s not sent (no speech: %d loud frames, bar %.4f)", Double(tail.count) / 16000, voiced, bar))
             }
         }
-        return q.sync { ok ? texts.joined(separator: " ") : nil }
+        return q.sync { closed = true; return ok ? texts.joined(separator: " ") : nil }
     }
     var sent: Int { cut }
 }
@@ -691,7 +715,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if IslandGallery.requested { IslandGallery.show(); return }   // v7 S2: `ClaudeVoice --island-gallery` opens a capturable gallery window, nothing else starts
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
         FirstRun.postFromCommandLine()   // `--first-run-do next|skip|replay`
-        if DictationEngine.preferred == .parakeet { ParakeetEngine.shared.warmUp() }   // load Parakeet at launch, so the first dictation is already fast
+        if DictationEngine.preferred == .parakeet { ParakeetEngine.shared.warmUp(); DictationBoost.shared.warmUp() }   // load Parakeet and the vocabulary booster at launch, so the first dictation is already fast
         hud.model.listenForCues()
         if CommandLine.arguments.contains("--write-config-schema") {   // for jarvis-config, without starting Jarvis
             JarvisSettings.writeSchema(); print(JarvisSettings.schemaPath); exit(0)
@@ -792,6 +816,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         if CommandLine.arguments.contains("--dictation-selftest") { DictationSelfTest.run() }
+        if let i = CommandLine.arguments.firstIndex(of: "--dictation-eval"), i + 1 < CommandLine.arguments.count { DictationEval.run(manifest: CommandLine.arguments[i + 1]) }
         if let i = CommandLine.arguments.firstIndex(of: "--dictation-check"), i + 1 < CommandLine.arguments.count,
            let data = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[i + 1])), data.count > 44 {
             // Replays a 16 kHz mono WAV in real time through the streamed dictation path, like holding the key,
@@ -799,8 +824,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let all: [Int16] = data.dropFirst(44).withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) }
             _ = WhisperServer.shared.ensureRunning(wait: 20)
             if DictationEngine.preferred == .parakeet {
-                ParakeetEngine.shared.warmUp()
-                let w0 = Date(); while !ParakeetEngine.shared.ready, Date().timeIntervalSince(w0) < 240 { Thread.sleep(forTimeInterval: 0.25) }
+                ParakeetEngine.shared.warmUp(); DictationBoost.shared.warmUp()
+                let w0 = Date(); while !(ParakeetEngine.shared.ready && (!DictationBoost.enabled || DictationBoost.shared.ready)), Date().timeIntervalSince(w0) < 240 { Thread.sleep(forTimeInterval: 0.25) }
                 print(String(format: "engine: %@ (waited %.1f s)", DictationEngine.active.rawValue, Date().timeIntervalSince(w0)))
             }
             TypedBrain.prewarm(); if LocalBrain.shared.isAvailable { _ = LocalBrain.shared.ensureRunning(wait: 20) }
@@ -812,6 +837,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let stream = DictationStream(source: { from in lock.lock(); defer { lock.unlock() }; return from < fed ? Array(all[from..<fed]) : [] },
                                          vocab: Vocabulary.whisperPrompt())
             stream.onPhrase = { i, t in refiner.submit(index: i, raw: t) }
+            stream.onReplace = { i, t in refiner.submit(index: i, raw: t) }
             stream.log = { print("  · " + $0.replacingOccurrences(of: "dictation: ", with: "")) }
             let t0 = Date()
             while fed < all.count {
@@ -1691,7 +1717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         jarvisLog("dictation: fn down (state \(state), accessibility \(AXIsProcessTrusted()), target \(NSWorkspace.shared.frontmostApplication?.localizedName ?? "?"))")
         guard case .idle = state, whisperPath != nil else { fn.reset(); return }
         hud.releaseKeyboard()
-        DictationEngine.warmUp()                 // Parakeet (Neural Engine), with whisper as the fallback
+        DictationEngine.warmUp()                 // Parakeet (Neural Engine) and its vocabulary booster, with whisper as the fallback
         if polishDictation { TypedBrain.prewarm(); if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() } }
         dictTarget = NSWorkspace.shared.frontmostApplication
         JarvisMic.inUse = true
@@ -1707,6 +1733,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let refiner = PhraseRefiner(style: startStyle, app: dictTarget?.localizedName, before: nil, enabled: polishDictation)
         dictRefiner = refiner; dictBefore = nil
         dictStream?.onPhrase = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }   // refine while you talk
+        dictStream?.onReplace = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }
         if startStyle != .prompt {      // a terminal's text is scrollback and prompts, not the sentence you're writing
             DictationContext.readBefore(app: dictTarget) { [weak self, weak refiner] b in
                 DispatchQueue.main.async { self?.dictBefore = b }; refiner?.setBefore(b)

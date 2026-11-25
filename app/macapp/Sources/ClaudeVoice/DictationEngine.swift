@@ -27,14 +27,30 @@ enum DictationEngine {
 
     /// Begin loading what the next dictation needs. Cheap to call on every key-down.
     static func warmUp() {
-        if preferred == .parakeet { ParakeetEngine.shared.warmUp() }
+        if preferred == .parakeet { ParakeetEngine.shared.warmUp(); DictationBoost.shared.warmUp() }
         WhisperServer.shared.warmUp()      // the fallback, and the tail if Parakeet isn't ready
     }
 
-    /// Blocking. `prompt` only reaches Whisper (Parakeet has no text prompt; the dictionary pass covers names).
+    /// Blocking. `prompt` only reaches Whisper (Parakeet has no text prompt; the booster and dictionary pass cover names).
     static func transcribe(samples: [Int16], prompt: String) -> (text: String?, engine: Kind) {
-        if active == .parakeet, let t = ParakeetEngine.shared.transcribe(samples) { return (t, .parakeet) }
-        return (WhisperServer.shared.transcribe(samples: samples, prompt: prompt, english: true), .whisper)
+        let h = hear(samples: samples, prompt: prompt)
+        return (h?.text, h?.engine ?? .whisper)
+    }
+
+    /// Like `transcribe`, with what the hybrid fallback and the logs need (confidence, what the booster did, timings).
+    static func hear(samples: [Int16], prompt: String) -> Heard? {
+        if active == .parakeet, let h = ParakeetEngine.shared.transcribe(samples) { return h }
+        guard let t = WhisperServer.shared.transcribe(samples: samples, prompt: prompt, english: true) else { return nil }
+        return Heard(text: t, engine: .whisper)
+    }
+
+    struct Heard {
+        var text: String
+        var engine: Kind
+        var confidence: Float?           // Parakeet only: mean token confidence of the phrase
+        var shaky: [String] = []         // Parakeet only: words it was unsure of
+        var applied: [String] = []       // terms the booster put in
+        var asrMs = 0, boostMs = 0
     }
 }
 
@@ -73,7 +89,7 @@ final class ParakeetEngine: @unchecked Sendable {
     }
 
     /// Blocking (call it off the main thread). nil = not loaded or failed.
-    func transcribe(_ samples: [Int16]) -> String? {
+    func transcribe(_ samples: [Int16]) -> DictationEngine.Heard? {
         lock.lock(); let m = manager; lock.unlock()
         guard let m, !samples.isEmpty else { return nil }
         let floats = samples.map { Float($0) / 32768 }
@@ -81,15 +97,40 @@ final class ParakeetEngine: @unchecked Sendable {
         let sem = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
             do {
+                let t0 = Date()
                 var state = TdtDecoderState.make(decoderLayers: await m.decoderLayerCount)
-                box.text = try await m.transcribe(floats, decoderState: &state).text
+                let r = try await m.transcribe(floats, decoderState: &state)
+                var h = DictationEngine.Heard(text: r.text, engine: .parakeet, confidence: r.confidence)
+                h.asrMs = Int(Date().timeIntervalSince(t0) * 1000)
+                h.shaky = Self.shakyWords(r.tokenTimings ?? [])
+                if DictationBoost.enabled, let b = await DictationBoost.shared.rescore(text: r.text, timings: r.tokenTimings ?? [], samples: floats) {
+                    h.text = b.text; h.applied = b.applied
+                }
+                h.boostMs = Int(Date().timeIntervalSince(t0) * 1000) - h.asrMs
+                box.heard = h
             } catch { jarvisLog("dictation: Parakeet failed (\(error))") }
             sem.signal()
         }
         guard sem.wait(timeout: .now() + 8) == .success else { jarvisLog("dictation: Parakeet timed out"); return nil }
-        guard let t = box.text else { return nil }
-        return t.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        guard var h = box.heard else { return nil }
+        h.text = h.text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return h
     }
 
-    private final class Box: @unchecked Sendable { var text: String? }
+    /// Words whose token confidences (mean) fall under `dictation.shakyBelow` (default 0.55): where Parakeet was guessing.
+    static func shakyWords(_ timings: [TokenTiming]) -> [String] {
+        let bar = Float(UserDefaults.standard.object(forKey: "dictation.shakyBelow") != nil ? UserDefaults.standard.double(forKey: "dictation.shakyBelow") : 0.55)
+        var words: [(String, [Float])] = []
+        for t in timings {
+            let starts = t.token.hasPrefix("▁") || t.token.hasPrefix(" ") || words.isEmpty
+            let piece = t.token.replacingOccurrences(of: "▁", with: "").trimmingCharacters(in: .whitespaces)
+            if starts { words.append((piece, [t.confidence])) } else { words[words.count - 1].0 += piece; words[words.count - 1].1.append(t.confidence) }
+        }
+        return words.compactMap { w, c in
+            guard w.contains(where: \.isLetter), !c.isEmpty else { return nil }
+            return c.reduce(0, +) / Float(c.count) < bar ? w : nil
+        }
+    }
+
+    private final class Box: @unchecked Sendable { var heard: DictationEngine.Heard? }
 }

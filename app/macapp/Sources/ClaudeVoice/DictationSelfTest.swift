@@ -40,6 +40,16 @@ enum DictationSelfTest {
            "too long (86 vs 41)", "guard rejects an addition (length)")
         eq(DictationGuard.reject(input: "we should ship the leave module on friday soon", output: "We should launch the payroll rollout on Friday morning.", names: "") ?? "ok".prefix(9).description,
            "new words: launch,payroll,rollout,morning", "guard rejects new words")
+        // sounds-like pass (words and neighbouring pairs; never an ordinary word)
+        let K = DictationDictionary.key
+        let ph = [K("Jarvis"): ["Jarvis"], K("Vanderberg"): ["Vanderberg"], K("Mariah"): ["Mariah"]]
+        let wordRx = try! NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])[A-Za-z]{3,}(?![\\p{L}\\p{N}])")
+        func sl(_ t: String) -> String { DictationDictionary.soundsLike(t, word: wordRx, map: [:], ph: ph) }
+        eq(sl("Ask Charvis to open it"), "Ask Jarvis to open it", "sounds-like: Charvis → Jarvis")
+        eq(sl("The credit card charges were high"), "The credit card charges were high", "sounds-like: 'charges' is a word, left alone")
+        eq(sl("Ask Vander berg about it"), "Ask Vanderberg about it", "sounds-like: pair 'Vander berg' → Vanderberg")
+        eq(sl("Maria and Rohan met"), "Mariah and Rohan met", "sounds-like: Maria → Mariah")
+        eq(sl("it is a jar visit"), "it is a jar visit", "sounds-like: two ordinary words are never merged")
         print(fails == 0 ? "all dictation checks passed" : "\(fails) failed")
         exit(fails == 0 ? 0 : 1)
     }
