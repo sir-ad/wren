@@ -41,6 +41,8 @@ extension NotchModel {
 /// The page area under the hero line: the active page. (The page dots live in the header, `PageDots`.)
 struct IslandPages<Home: View>: View {
     @ObservedObject var model: NotchModel
+    /// How tight the sheet is (NotchHUD.content): the Agents and Shelf pages show fewer rows as it grows.
+    var level = 0
     @ViewBuilder var home: () -> Home
 
     var body: some View {
@@ -49,9 +51,9 @@ struct IslandPages<Home: View>: View {
             case .home:
                 home()
             case .agents:
-                AgentsPage(model: model)
+                AgentsPage(model: model, limit: IslandPages.agentRows(level))
             case .shelf:
-                ShelfPage(entries: model.galleryShelf)
+                ShelfPage(entries: model.galleryShelf, rows: IslandPages.shelfRows(level))
             }
         }
         .id(model.page)
@@ -59,6 +61,10 @@ struct IslandPages<Home: View>: View {
         .onAppear { PageScroll.shared.start(model) }
         .onDisappear { PageScroll.shared.stop() }
     }
+
+    /// Rows each page may show at a given fit level (0 = roomy … 5 = tightest), so the 320 pt sheet never clips a row.
+    static func agentRows(_ level: Int) -> Int { [4, 4, 4, 3, 3, 2][min(max(level, 0), 5)] }
+    static func shelfRows(_ level: Int) -> Int { [IslandMetrics.shelfRows, IslandMetrics.shelfRows, IslandMetrics.shelfRows, 4, 3, 2][min(max(level, 0), 5)] }
 
     /// Pages slide in from the side you are moving toward (Reduce Motion: a plain fade).
     private var slide: AnyTransition {
@@ -133,10 +139,11 @@ struct PageDots: View {
 /// stable order and moves a row only when its group changes.
 struct AgentsPage: View {
     @ObservedObject var model: NotchModel
+    var limit = CardMetrics.maxRows
 
     var body: some View {
         TimelineView(.everyMinute) { tl in
-            AgentCardList(sessions: model.agents.sessions, now: tl.date, sharing: model.sharing, visible: model.visible,
+            AgentCardList(sessions: model.agents.sessions, now: tl.date, sharing: model.sharing, visible: model.visible, limit: limit,
                           onOpen: { AgentWatch.jump(to: $0) },
                           onDismiss: { AgentWatch.dismiss($0, from: model) })
         }
@@ -156,6 +163,7 @@ struct ShelfEntry: Identifiable, Equatable {
 struct ShelfPage: View {
     /// The gallery passes fixtures; the app reads the folder when the page appears.
     var entries: [ShelfEntry]? = nil
+    var rows = IslandMetrics.shelfRows
     @State private var loaded: [ShelfEntry] = []
 
     private static var dir: URL {
@@ -178,7 +186,7 @@ struct ShelfPage: View {
                 .transition(.islandIn)
             } else {
                 VStack(alignment: .leading, spacing: IslandMetrics.gap) {
-                    ForEach(Array(shown.prefix(IslandMetrics.shelfRows).enumerated()), id: \.element.id) { i, e in
+                    ForEach(Array(shown.prefix(rows).enumerated()), id: \.element.id) { i, e in
                         Button { NSWorkspace.shared.open(e.url) } label: {
                             HStack(spacing: IslandMetrics.rowGap) {
                                 Image(systemName: "tray.full.fill")

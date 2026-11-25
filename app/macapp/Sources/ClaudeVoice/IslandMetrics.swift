@@ -38,6 +38,10 @@ enum IslandMetrics {
     static let expandedSize = CGSize(width: 600, height: 180)
     static let expandedMaxSize = CGSize(width: 600, height: 320)
 
+    /// The room the sheet's content has: the island never grows past `expandedMaxSize.height`, so what is left after the
+    /// header bar, the 6 pt above the content and the 14 pt below it.
+    static func contentBudget(bar: CGFloat) -> CGFloat { expandedMaxSize.height - bar - gap - pad }
+
     /// Concentric content: 14 pt inside every block, never drawn to the edge.
     static let pad: CGFloat = 14
     static let contentPadding: CGFloat = pad

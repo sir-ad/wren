@@ -11,8 +11,11 @@ import SwiftUI
 
 struct HomeZones: View {
     @ObservedObject var model: NotchModel
+    /// How many NOW rows fit (3 normally, 2 when the sheet is tight: the rest becomes a "+N" line).
+    var maxNow = IslandMetrics.homeNowRows
 
-    private var nowSessions: [AgentSession] { Array(AgentRows.ordered(model.agents.sessions).prefix(IslandMetrics.homeNowRows)) }
+    private var nowSessions: [AgentSession] { Array(AgentRows.ordered(model.agents.sessions).prefix(maxNow)) }
+    private var nowMore: Int { max(0, model.agents.sessions.count - nowSessions.count) }
 
     /// The meeting or person slot for NEXT. Other slots (agent asking, working, music) are NOW's job.
     private var nextSlot: MomentSlot? {
@@ -81,6 +84,9 @@ struct HomeZones: View {
                                       onOpen: { AgentWatch.jump(to: s) })
                             .transition(.islandIn)
                             .animation(Motion.rowIn(i), value: s.state)
+                    }
+                    if nowMore > 0 {
+                        Text("+\(nowMore) more").typoMeta().islandNumber().padding(.leading, IslandMetrics.gap)
                     }
                 }
             }

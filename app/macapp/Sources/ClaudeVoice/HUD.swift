@@ -141,8 +141,31 @@ struct HeroRow: View {
     var quiet = false          // answers: the question steps back, the answer leads
     /// Shared with `PageHeader` (Pages.swift): moving to Agents or Shelf shrinks this row into the compact header.
     var ns: Namespace.ID? = nil
+    /// One line at header size (the eyes mark, the title, the subtitle beside it): the sheet is out of room.
+    var compact = false
 
     var body: some View {
+        if compact { compactBody } else { fullBody }
+    }
+
+    private var compactBody: some View {
+        HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
+            Reactor(mode: mode, color: color, size: IslandMetrics.headerMark, running: false)
+                .matched(PageHeaderID.mark, in: ns)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + IslandMetrics.gap }
+            HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
+                Text(title).font(Typo.title).foregroundColor(.white.opacity(0.96)).lineLimit(1)
+                if let subtitle {
+                    Text(subtitle).font(Typo.meta.monospacedDigit()).foregroundColor(color.opacity(0.85)).lineLimit(1)
+                }
+            }
+            .matched(PageHeaderID.title, in: ns)
+            Spacer(minLength: 0)
+        }
+        .frame(height: IslandMetrics.headerMark)
+    }
+
+    private var fullBody: some View {
         HStack(alignment: .center, spacing: IslandMetrics.pad) {
             Reactor(mode: mode, color: color, size: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
                 .matched(PageHeaderID.mark, in: ns)

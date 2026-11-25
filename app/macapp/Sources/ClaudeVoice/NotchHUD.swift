@@ -1750,7 +1750,33 @@ struct Island: View {
         model.phase == .rest && !model.tourOn && model.moment == nil && model.page != .home
     }
 
+    /// The sheet's content. At rest it must fit the 320 pt maximum, so it is offered in six steps and the first that fits is
+    /// drawn: 0 everything; 1 without the suggestion chips (the lowest priority); 2 also without the key-hint / quote
+    /// footer; 3 NOW trimmed to two rows with "+N" (Agents / Shelf: one row fewer); 4 the hero becomes a one-line header;
+    /// 5 NOW is one row. Changes in height animate with `Motion.state`.
     @ViewBuilder private var content: some View {
+        if model.phase == .rest, model.moment == nil, !model.tourOn {
+            ViewThatFits(in: .vertical) {
+                contentBody(level: 0)
+                contentBody(level: 1)
+                contentBody(level: 2)
+                contentBody(level: 3)
+                contentBody(level: 4)
+                contentBody(level: 5)
+            }
+            .frame(maxHeight: IslandMetrics.contentBudget(bar: model.barHeight), alignment: .top)
+            .animation(Motion.state, value: fitKey)
+        } else {
+            contentBody(level: 0)
+        }
+    }
+
+    /// What changes the sheet's height at rest (so the growth is animated rather than snapped).
+    private var fitKey: String {
+        "\(model.page.rawValue)|\(model.agents.sessions.count)|\(model.reply.isEmpty)|\(model.cards.count)|\(model.askText.isEmpty)|\(model.meeting.active)|\(model.music != nil)"
+    }
+
+    @ViewBuilder private func contentBody(level: Int) -> some View {
         VStack(alignment: .leading, spacing: IslandMetrics.pad) {
             let h = hero
             if compactPage {
@@ -1760,7 +1786,8 @@ struct Island: View {
             } else {
                 HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
                         titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
-                        quiet: model.phase == .speaking || model.phase == .done, ns: headerNS)
+                        quiet: model.phase == .speaking || model.phase == .done, ns: headerNS,
+                        compact: level >= 4 && model.phase == .rest && model.moment == nil)
             }
             if !(model.phase == .rest && model.moment != nil && model.moment?.quote == nil) {
                 HUDRule()
@@ -1784,9 +1811,9 @@ struct Island: View {
                 if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
             case .rest:
                 // v6 pages (Pages.swift): Home = NOW · NEXT · LAST (Home.swift), the ask field and cards; Agents; Shelf.
-                IslandPages(model: model) {
-                    HomeZones(model: model)
-                    restPanel(agents: false)
+                IslandPages(model: model, level: level) {
+                    HomeZones(model: model, maxNow: level >= 5 ? 1 : (level >= 3 ? 2 : IslandMetrics.homeNowRows))
+                    restPanel(agents: false, home: true, chips: level < 1, footer: level < 2)
                 }
             case .listening, .transcribing:
                 restPanel()
@@ -1873,13 +1900,15 @@ struct Island: View {
         }
     }
 
-    @ViewBuilder private func restPanel(agents: Bool = true) -> some View {
+    /// `home`: Home's LAST row already shows the answer, so it isn't echoed here. `chips` and `footer` are the parts that
+    /// give way first when the sheet is out of room (see `content`).
+    @ViewBuilder private func restPanel(agents: Bool = true, home: Bool = false, chips: Bool = true, footer: Bool = true) -> some View {
         insightList
         if agents { AgentRows(model: model) }
         if let m = model.music { NowPlayingRow(song: m, accent: model.dayPhase.accent) }
         AskField(model: model, placeholder: model.meeting.active ? "Ask quietly…" : "Ask Jarvis anything…", onAsk: onAsk)
-        if model.askText.isEmpty { suggestions }
-        if model.cards.isEmpty {
+        if model.askText.isEmpty && chips { suggestions }
+        if model.cards.isEmpty && footer {
             if !model.meeting.active {
                 HStack(spacing: 14) {
                     HStack(spacing: 7) {
@@ -1893,16 +1922,16 @@ struct Island: View {
                 }
             }
             if !model.reply.isEmpty {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if !home { HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
                         .foregroundColor(.white.opacity(0.3))
                     Text(model.reply).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
                         .lineLimit(3)
-                }
+                } }
             } else if !model.meeting.active {
                 QuoteView(quote: Quotes.ofTheDay(), size: 12.5, dim: true)
             }
-        } else {
+        } else if !model.cards.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 8) {
                     ForEach(model.cards.prefix(8)) { c in
