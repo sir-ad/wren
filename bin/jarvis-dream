@@ -3,10 +3,10 @@
 the app queued (auto memory), asks Haiku for a strict JSON list of changes to MEMORY.md, checks every
 change in code, backs MEMORY.md up, applies it and writes a dream note.
 
-    jarvis-dream                    dream for the day that just ended: yesterday when run before 12:00 (the 03:30
-                                    LaunchAgent), today otherwise; skipped when that day was already dreamed and
-                                    nothing new was logged since
-    jarvis-dream --date 2026-11-23  dream for another day (always runs)
+    jarvis-dream                    dream for the last 3 finished days (oldest first), never today: the 03:30
+                                    LaunchAgent reads yesterday, and a night the Mac slept through is made up when it
+                                    wakes, even after noon. A day already dreamed with nothing new logged is skipped.
+    jarvis-dream --date 2026-11-23  dream for one day, today included (always runs)
     jarvis-dream --dry-run          print the summary and the diff; write nothing, back nothing up
     jarvis-dream --plan-json F      use a saved model answer instead of calling claude (tests, review)
     jarvis-dream undo 2026-11-24    restore MEMORY.md from the backup taken before that night
@@ -60,6 +60,7 @@ MAX_REMOVES = 10
 MAX_UPDATES = 10
 FACT_BUDGET = 2500          # chars of "- " lines; Memory.swift puts at most 3000 into a prompt
 CANDIDATE_KEEP_DAYS = 7
+CATCH_UP_DAYS = 3
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 # A "remember me" cue. Same list as Memory.swift's cue; matched on the user's question only.
@@ -70,12 +71,12 @@ STOP_STEMS = {"user", "the", "and", "for", "has", "are", "his", "her", "its", "w
               "with", "from", "uses", "want", "like", "base", "alwa", "usua", "abou", "whic", "wher", "bein"}
 
 
-def default_date(now=None):
-    """The day to dream about when --date isn't given. The 03:30 job runs when the day has barely started, so
-    before 12:00 it reads the day that just ended (audit F07: it used to read 3 entries from 00:00-03:42)."""
-    now = now or datetime.datetime.now()
-    day = now.date() - datetime.timedelta(days=1) if now.hour < 12 else now.date()
-    return day.isoformat()
+def auto_dates(now=None):
+    """The days the automatic run dreams, oldest first: the last CATCH_UP_DAYS finished days, never today. The 03:30 job
+    runs when the day has barely started (audit F07: it used to read 3 entries from 00:00-03:42), and launchd runs a
+    night the Mac slept through when it wakes, which may be after noon: yesterday must still be dreamed then."""
+    today = (now or datetime.datetime.now()).date()
+    return [(today - datetime.timedelta(days=n)).isoformat() for n in range(CATCH_UP_DAYS, 0, -1)]
 
 
 def already_dreamed(date, source_ids):
@@ -549,13 +550,18 @@ def main(argv):
         return undo(a.date)
     p = argparse.ArgumentParser(prog="jarvis-dream", description=__doc__.split("\n")[1])
     p.add_argument("--date", default=None,
-                   help="day to dream about (YYYY-MM-DD; default: yesterday before 12:00, else today)")
+                   help="day to dream about (YYYY-MM-DD; default: the last 3 finished days not yet dreamed)")
     p.add_argument("--dry-run", action="store_true", help="print the summary and diff; write nothing")
     p.add_argument("--plan-json", help="use a saved model answer instead of calling claude")
     a = p.parse_args(argv)
     if a.date is not None and not DATE_RE.fullmatch(a.date):
         p.error("--date must be YYYY-MM-DD")
-    return dream(a.date or default_date(), a.dry_run, a.plan_json, only_new=a.date is None)
+    if a.date:
+        return dream(a.date, a.dry_run, a.plan_json)
+    if privacy.is_private(HOME):                    # once, not once per day (dream() guards direct callers too)
+        print("Off the record: not dreaming now.")
+        return 0
+    return max(dream(d, a.dry_run, a.plan_json, only_new=True) for d in auto_dates())
 
 
 if __name__ == "__main__":

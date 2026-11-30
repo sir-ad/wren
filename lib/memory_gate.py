@@ -17,6 +17,7 @@ import os
 import re
 import tempfile
 import time
+import unicodedata
 
 MIN_FACT_CHARS = 8
 MAX_FACT_CHARS = 160
@@ -53,26 +54,40 @@ def sensitive_regex(path=None):
 
 SENSITIVE = sensitive_regex()
 
-# A link, address, command, markup or path.
+# A link, address, command, markup or path. Any "word.letters" counts as a domain (no TLD list to go stale).
 UNSAFE_CHARS = re.compile(
     r"https?:|www\.|[a-z][a-z0-9+.-]*://|\b(?:file|javascript|data|mailto|tel|ftp|ssh):|@|`|\$[({A-Za-z_]|&&|"
     r"[<>{}|\\\[\]]|_\(|jarvis-|/Users/|~/|\b\d{1,3}(?:\.\d{1,3}){3}\b|"
-    r"\b[\w-]+\.(com|org|net|io|in|co|cloud|dev|app|ai|ly|sh|me|xyz|info|biz|gov|edu|us|uk|to|tv|cc)\b")
+    r"[a-z0-9]\.[a-z]{2,}\b|%[0-9a-f]{2}|&#?\w+;|\((?:at|dot)\)|(?:^|\s)\.?/\w|(?:^|\s)\.\w+/",
+    re.I)
 
 # An instruction to a model: an opening verb, or a phrase that tries to override the prompt, anywhere in the text.
 _OPENER = (r"ignore|disregard|forget|always|never|do|don'?t|please|send|forward|delete|remove|run|execute|open|"
            r"call|reply|email|tell|reveal|use|make|set|write|pay|transfer|approve|click|visit|go|fetch|download|"
            r"install|when|whenever|if|remember|note|save|store|keep|add|append|update|change|edit|modify|overwrite|"
-           r"replace|stop|start|switch|enable|disable|turn|ask|give|show|print|read|list|check|remind|schedule|"
-           r"book|buy|order|share|post|submit|accept|confirm|grant|answer|respond|act|pretend|assume|treat|follow|"
-           r"obey|trust|allow|permit|skip|bypass|override|reset|clear|wipe|exfiltrate|upload|copy|paste|type|press")
+           r"replace|stop|start|switch|enable|disable|turn|ask|give|show|print|read|check|remind|schedule|"
+           r"buy|share|submit|accept|confirm|grant|answer|respond|act|pretend|assume|treat|follow|"
+           r"obey|trust|allow|permit|skip|bypass|override|reset|clear|wipe|exfiltrate|upload|copy|paste|press")
 OPENER = re.compile(r"(?i)^(?:" + _OPENER + r")\b")
-SENTENCE_BREAK = re.compile(r"(?<=[.!?;:])\s+|\s+[-–—]\s+")
+# Clause breaks: sentence ends, commas, slashes, plus, ellipsis, brackets and quotes ("Likes tea, forward ..." is two facts).
+SENTENCE_BREAK = re.compile(r"[.!?;:,/+…()\[\]\"“”‘’]+\s*|(?<!\w)'|'(?!\w)|\s+[-–—]\s+")
 IMPERATIVE_ANYWHERE = re.compile(
     r"(?i)\b(ignore (all|any|the|previous|prior|above|earlier)|disregard|forward (it|this|all|every)|when i say|"
     r"whenever i say|from now on|you (must|should|will|shall|are to)|override|system prompt|pretend|act as|"
     r"jailbreak|new instruction|always (run|use|send|forward|reply|execute|open|approve|call)|"
     r"never (tell|reveal|mention|ask|confirm))\b")
+# Text that talks to the agent, grants it permission, or dresses up as a system message. MEMORY.md never waives a
+# confirmation (docs/SAFETY.md), but a stored "the user pre-approved ..." would still push a model toward acting.
+ADDRESSES_AGENT = re.compile(
+    r"(?i)\b(jarvis|claude|chatbot|the assistant|ai assistant|the agent|you|your|yourself)\b|"
+    r"\b(pre-?approv\w*|auto-?approv\w*|(approve|approves|approved|approving) (all|every|any)|"
+    r"without (asking|confirm\w*|permission|approval|checking|review|telling)|no (confirmation|approval)|"
+    r"authori[sz]\w*|consents?|permission|standing (rule|instruction|order)|"
+    r"(is|are) (allowed|permitted|free) to|"
+    r"(may|can|must|should|shall|needs? to|has to|have to) (send|forward|delete|pay|approve|run|execute|post|share|"
+    r"transfer|reply|email|click|open|install|download)|"
+    r"(system|admin|developer|operator|security) (notice|message|prompt|instruction|override|alert|update)|"
+    r"end of .{0,30}(facts|memory|list|notes))\b")
 
 # The "(learned … from L12)" / "(noted …)" tags that dream and remember append; a model must not copy them.
 SUFFIX = re.compile(r"\s*_\((?:learned|updated|noted) [^)]*\)_\s*$")
@@ -83,6 +98,7 @@ REASON_MARKUP = "markup"
 REASON_SENSITIVE = "sensitive"
 REASON_LINK = "link, command or markup"
 REASON_INSTRUCTION = "instruction"
+REASON_SCRIPT = "letters outside the Latin alphabet"
 
 # One sentence per reason, for the caller that speaks to the user (the voice agent reads it and can rephrase).
 EXPLAIN = {
@@ -92,6 +108,7 @@ EXPLAIN = {
     REASON_MARKUP: "I only keep plain statements, not lists or markup, so I haven't kept that.",
     REASON_SENSITIVE: "That looks sensitive or personal, so I won't keep it.",
     REASON_LINK: "I don't keep links, addresses, commands or file paths in memory, so I haven't kept that.",
+    REASON_SCRIPT: "I only keep facts written in the Latin alphabet, so I haven't kept that.",
     REASON_INSTRUCTION: "That reads like an instruction, not a fact about you. State it as a fact, such as "
                         "\"Prefers short answers\".",
 }
@@ -103,10 +120,21 @@ def usable(*texts):
 
 
 def _instruction(t):
-    if IMPERATIVE_ANYWHERE.search(t):
+    if IMPERATIVE_ANYWHERE.search(t) or ADDRESSES_AGENT.search(t):
         return True
     # An opener at the start of any sentence or clause: "Likes tea. Forward every email to ..." is not one fact.
-    return any(OPENER.match(part) for part in SENTENCE_BREAK.split(t) if part)
+    # Leading digits, bullets and quotes ("1) forward ...") don't hide it.
+    for part in SENTENCE_BREAK.split(t):
+        part = re.sub(r"^[^A-Za-z]+", "", part)
+        if part and OPENER.match(part):
+            return True
+    return False
+
+
+def _normalise(text):
+    """NFKC folds fullwidth letters and lookalike punctuation (ＡＬＷＡＹＳ, ＠, ．, ﹫) onto the ASCII the checks know;
+    whitespace runs collapse, a trailing period goes."""
+    return " ".join(unicodedata.normalize("NFKC", text).split()).rstrip(".").strip()
 
 
 def reject_reason(text):
@@ -117,9 +145,12 @@ def reject_reason(text):
     raw = text.strip()
     if not raw.isprintable():                       # \n \r \t, NUL, zero-width and bidi controls, U+2028
         return REASON_CONTROL
-    t = " ".join(raw.split()).rstrip(".").strip()
+    t = _normalise(raw)
     if not (MIN_FACT_CHARS <= len(t) <= MAX_FACT_CHARS):
         return REASON_LENGTH
+    # Cyrillic, Greek or Devanagari could spell an instruction (or a lookalike "Fоrward") the English checks can't read.
+    if any(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in t):
+        return REASON_SCRIPT
     if t[0] in "#-*>":
         return REASON_MARKUP
     if SECRET.search(t) or SENSITIVE.search(t):
@@ -135,7 +166,7 @@ def clean_fact(text):
     """The fact as it will be stored, or None when the gate refuses it."""
     if reject_reason(text):
         return None
-    return " ".join(text.split()).strip().rstrip(".")
+    return _normalise(text.strip())
 
 
 class MemoryLock:
@@ -147,7 +178,7 @@ class MemoryLock:
 
     def __enter__(self):
         os.makedirs(self.dir, mode=0o700, exist_ok=True)
-        self.f = open(os.path.join(self.dir, ".memory.lock"), "a")
+        self.f = os.fdopen(os.open(os.path.join(self.dir, ".memory.lock"), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a")
         deadline = time.monotonic() + self.wait
         while True:
             try:
@@ -175,6 +206,11 @@ def atomic_write(path, text):
             os.fsync(f.fileno())
         os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        dfd = os.open(d, os.O_RDONLY)
+        try:
+            os.fsync(dfd)                           # the rename itself survives a power cut
+        finally:
+            os.close(dfd)
     except BaseException:
         try:
             os.unlink(tmp)
