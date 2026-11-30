@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """jarvis-kb: search the Acme knowledge base (help docs + product analyses), on the Mac.
 
-  jarvis-kb search "<words>" [-n 5] [--no-rerank] [--deep] [--bm25]
+  jarvis-kb search "<words>" [-n 5] [--no-rerank] [--deep] [--bm25] [--json]
                                        best sections, with file, heading and a snippet. EmbeddingGemma (on the Mac)
                                        finds the 20 nearest sections of the whole index by meaning (40 with --deep),
                                        then TypeSafe's Jev picks and orders them and says whether any of them
@@ -9,6 +9,11 @@
                                        by cosine alone and says "nothing clearly answers this" below 0.55.
                                        --bm25, or the embedding model missing / not yet built, gives the old
                                        BM25 candidates (60, 120 with --deep).
+                                       --json prints one JSON object for programs (no prose header), always:
+                                       {"results": [{"file","title","heading","snippet","cos","jev"}], "answerable":
+                                       bool|null, "best": best cosine|null, "source": "dense"|"bm25", "reranked":
+                                       bool}. cos and jev are null when not computed (BM25, or --no-rerank); the app's
+                                       meeting insights use `-n 1 --json --no-rerank` and keep cos >= 0.62.
   jarvis-kb show <file>[#heading]      print a doc (or one section of it)
   jarvis-kb reindex                    rebuild the BM25 index and embed new or changed sections (BM25 is automatic
                                        when docs change; embeddings catch up on the next search, in the background
@@ -328,6 +333,26 @@ def search_ranked(q, n=5, k=60, dense=True, rerank=True):
     return out, {"reranked": True, "answer": any_p, "source": src, "top_cos": top_cos}
 
 
+def format_json(results, meta):
+    """The --json shape (stable: the app parses it). `results`/`meta` are search_ranked()'s. cos is the section's
+    cosine (null on the BM25 fallback), jev the Jev pick probability (null unless reranked); answerable is Jev's
+    "some section answers it" (>= 0.3) when reranked, else best cosine >= ANSWER_AT, null on the BM25 fallback."""
+    dense_src = meta.get("source") == "dense"
+    best = meta.get("top_cos") if dense_src else None
+    if meta.get("reranked") and meta.get("answer") is not None:
+        answerable = meta["answer"] >= 0.3
+    else:
+        answerable = (best >= ANSWER_AT) if best is not None else None
+    return {
+        "results": [{"file": r["file"], "title": r["title"], "heading": r["heading"], "snippet": r["snippet"],
+                     "cos": r["score"] if dense_src else None, "jev": r.get("jev")} for r in results],
+        "answerable": answerable,
+        "best": None if best is None else round(best, 3),
+        "source": meta.get("source"),
+        "reranked": bool(meta.get("reranked")),
+    }
+
+
 def main():
     a = sys.argv[1:]
     if not a or a[0] not in ("search", "show", "reindex", "_warm", "_watch"):
@@ -368,10 +393,21 @@ def main():
             i = a.index("-n"); n = int(a[i + 1]); del a[i:i + 2]
         rerank = "--no-rerank" not in a
         deep = "--deep" in a
-        a = [x for x in a if x not in ("--no-rerank", "--deep", "--bm25")]
+        as_json = "--json" in a
+        a = [x for x in a if x not in ("--no-rerank", "--deep", "--bm25", "--json")]
         use_dense = "--bm25" not in sys.argv
         q = " ".join(a[1:])
-        results, meta = search_ranked(q, n, k=120 if deep else 60, dense=use_dense, rerank=rerank)
+        try:
+            results, meta = search_ranked(q, n, k=120 if deep else 60, dense=use_dense, rerank=rerank)
+        except Exception as e:  # noqa: BLE001
+            if not as_json:
+                raise
+            print(json.dumps({"results": [], "answerable": None, "best": None, "source": None, "reranked": False,
+                              "error": str(e)[:200]}))
+            sys.exit(1)
+        if as_json:
+            print(json.dumps(format_json(results, meta), ensure_ascii=False))
+            return
         dense_src = meta["source"] == "dense"
         best = f", best match {meta['top_cos']:.2f}" if dense_src else ""
         if meta["reranked"]:
