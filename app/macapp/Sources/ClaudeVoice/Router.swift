@@ -1,28 +1,30 @@
 // Model router (v5): one place that says which lane a request should take.
 //
 // Lanes, cheapest first (see jarvis/plans/v5-router.md):
-//   instant  → saved recipe, fast action, maths/time (no model)        [existing paths]
+//   instant  → saved recipe, fast action, maths/time (no model)        [decided in main.swift's runTurn, before the router]
 //   jev      → on-device Jev / Apple model                              [existing: Router.route → .local]
-//   haiku    → Claude Haiku, short plain questions                      [new decision; model override not wired yet]
 //   sonnet   → Claude Sonnet, default voice answer                      [existing default]
 //   opus     → Claude Opus, when the user turned on "smart" mode         [existing toggle]
 //
-// `decide` unifies the picks the turn already makes. It has no side effects besides appending one line to
-// ~/.jarvis/state/router.jsonl (lane, ms, ok): ok means the lane's precondition held (e.g. the local model was up).
+// There is no Haiku voice lane: a warm no-tool Sonnet turn costs $0.0045, so Haiku saves fractions of a cent, and
+// switching models respawns the warm session (audit F15).
+//
+// `decide` is logging only: the turn discards its result. It appends one line to ~/.jarvis/state/router.jsonl
+// (lane, ms, ok): ok means the lane's precondition held (e.g. the local model was up).
 
 import Foundation
 
 enum Lane: String, Equatable {
-    case instant, jev, haiku, sonnet, opus
+    case jev, sonnet, opus
 }
 
 enum RouterSettings {
-    /// "auto" (default) or "sonnet" (always Sonnet for Claude-bound turns, no local or Haiku lanes).
+    /// "auto" (default) or "sonnet" (always Sonnet for Claude-bound turns, no local lane).
     static var mode: String { UserDefaults.standard.string(forKey: "modelRouter") ?? "auto" }
 }
 
 extension Router {
-    /// Picks the cheapest lane for `request`. Logs the decision; never calls a model.
+    /// Picks the lane the router would take for `request`. Logs the decision; never calls a model.
     @discardableResult
     static func decide(_ request: String, context: WorkContext = WorkContext(), inMeeting: Bool = false) -> Lane {
         let start = Date()
@@ -32,22 +34,15 @@ extension Router {
     }
 
     private static func pick(_ request: String, context: WorkContext, inMeeting: Bool) -> (Lane, Bool) {
-        // 1. Instant: saved recipes and fast actions are exact and cost nothing.
-        if Recipes.match(request) != nil || FastActions.parse(request) != nil { return (.instant, true) }
-
         let claudeModel: Lane = Settings.smartMode ? .opus : .sonnet
         if RouterSettings.mode == "sonnet" { return (claudeModel, true) }
 
-        // 2. Jev: the existing Router.route rules decide what the on-device model may answer.
+        // 1. Jev: the existing Router.route rules decide what the on-device model may answer.
         if case .local = route(request, context: context, inMeeting: inMeeting) {
             return LocalBrain.shared.isAvailable ? (.jev, true) : (claudeModel, false)   // escalate when Jev is down
         }
 
-        // 3. Haiku: short, plain, no selection, not in a meeting. Escalates to Sonnet on failure (caller's job).
-        let words = request.split(whereSeparator: { $0.isWhitespace }).count
-        if !Settings.smartMode, words <= 8, !context.hasSelection, !inMeeting { return (.haiku, true) }
-
-        // 4. Sonnet by default, Opus when smart mode is on.
+        // 2. Sonnet by default, Opus when smart mode is on.
         return (claudeModel, true)
     }
 
