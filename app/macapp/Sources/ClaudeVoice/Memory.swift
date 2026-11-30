@@ -27,16 +27,10 @@ enum Memory {
 
     // MARK: Off the record
 
-    /// A file, so the CLIs (jarvis-do remember, radar, debrief) can honour it too.
-    static var privatePath: String { NSString(string: "~/.jarvis/state/private-until").expandingTildeInPath }
-
-    static var privateUntil: Date? {
-        guard let s = try? String(contentsOfFile: privatePath, encoding: .utf8),
-              let t = Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-        let d = Date(timeIntervalSince1970: t)
-        return d > Date() ? d : nil
-    }
-    static var offRecord: Bool { privateUntil != nil }
+    /// The file and its reader live in Privacy.swift; these keep the names the app already uses.
+    static var privatePath: String { Privacy.path }
+    static var privateUntil: Date? { Privacy.until }
+    static var offRecord: Bool { Privacy.isOff }
 
     /// "Off the record": nothing is saved until you say "back on the record", or after `hours`.
     static func goPrivate(hours: Double = 4) {
@@ -83,7 +77,7 @@ enum Memory {
     /// Log one exchange: a readable line (question → first ~240 chars) and the full text in the .jsonl.
     static func log(question: String, answer: String, how: String) {
         let a = answer.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
-        guard !question.isEmpty, !a.isEmpty, !offRecord, !isLocked(), worthKeeping(question: question, answer: a) else { return }
+        guard !question.isEmpty, !a.isEmpty, !Privacy.isOff, !isLocked(), worthKeeping(question: question, answer: a) else { return }
         let key = Briefing.clean(question)
         lastLoggedLock.lock()
         let repeated = lastLogged.map { $0.q == key && Date().timeIntervalSince($0.at) < 600 } ?? false

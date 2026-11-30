@@ -24,7 +24,7 @@ enum Recall {
 
     /// A prompt block with the best hits, or nil (no cue, nothing on record, too slow, or off the record).
     static func prefetch(_ question: String) -> String? {
-        guard wanted(question), !Memory.offRecord, let tool else { return nil }
+        guard wanted(question), !Privacy.isOff, let tool else { return nil }
         let t0 = Date()
         let r = runProcess(tool, [question, "--json", "--k", "3", "--no-wait"], timeout: 0.8)
         let ms = Int(Date().timeIntervalSince(t0) * 1000)

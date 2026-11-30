@@ -10,6 +10,7 @@
 // Nothing here leaves the Mac. `eval/calibrate/calibrate.py` reads it: a summary, a labelling prompt, and a
 // tune-on-one-half, check-on-the-other threshold report. Off switch:
 //   defaults write dev.bernardo.claudevoice jev.log -bool false
+// Nothing is recorded while the user is off the record (Privacy.isOff).
 
 import Foundation
 
@@ -51,7 +52,7 @@ enum JevLog {
     }
 
     static func record(_ fields: [String: Any]) {
-        guard enabled else { return }
+        guard enabled, !Privacy.isOff else { return }          // off the record: not even what was heard
         var o = fields
         o["t"] = stamp.string(from: Date())
         queue.async {
