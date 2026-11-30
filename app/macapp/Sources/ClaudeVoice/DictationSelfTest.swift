@@ -40,6 +40,33 @@ enum DictationSelfTest {
            "too long (86 vs 41)", "guard rejects an addition (length)")
         eq(DictationGuard.reject(input: "we should ship the leave module on friday soon", output: "We should launch the payroll rollout on Friday morning.", names: "") ?? "ok".prefix(9).description,
            "new words: launch,payroll,rollout,morning", "guard rejects new words")
+        // meaning invariant (audit F05): numbers, negators and dictionary names must survive a refine; every flip below
+        // passed the old guard
+        let dict: Set<String> = ["tara", "freya", "vanderberg"]
+        func inv(_ rules: String, _ refined: String) -> String { DictationGuard.reject(input: rules, output: refined, names: "Tara, Freya", nameTokens: dict) ?? "ok" }
+        eq(inv("i do not want the leave module on friday", "I do want the leave module on Friday."), "negation changed", "flip: do not want → do want")
+        eq(inv("please transfer 15000 rupees to the vendor today", "Please transfer 50000 rupees to the vendor today."), "number changed", "flip: 15000 → 50000")
+        eq(inv("we should not ship the leave module on friday", "We should ship the leave module on Friday."), "negation changed", "flip: should not ship → should ship")
+        eq(inv("the meeting is on fifteen march at noon", "The meeting is on fifty March at noon."), "number changed", "flip: fifteen march → fifty march")
+        eq(inv("don't approve Tara's leave request today", "Approve Tara's leave request today."), "negation changed", "flip: don't approve → approve")
+        eq(inv("tell Tara and Freya about the leave request", "Tell Freya about the leave request."), "name changed", "flip: a dropped name")
+        eq(inv("send it to Freya sorry Tara", "Send it to Freya."), "name changed", "flip: dropped corrected name")
+        eq(inv("so we should ship the leave module on friday", "So we should ship the leave module on Friday."), "ok", "invariant passes: case and punctuation")
+        eq(inv("um so we should ship the leave module on friday", "So we should ship the leave module on Friday."), "ok", "invariant passes: a filler removed")
+        eq(inv("move it to fifteen march and pay twenty five percent", "Move it to 15 March and pay 25%."), "ok", "invariant passes: spoken numbers as digits")
+        eq(inv("we do not want to ship on friday", "We don't want to ship on Friday."), "ok", "invariant passes: do not → don't")
+        eq(inv("ask Tara to pay one hundred and twenty rupees", "Ask Tara to pay 120 rupees."), "ok", "invariant passes: one hundred and twenty → 120")
+        eq(inv("call me at three thirty pm", "Call me at 3:30 pm."), "ok", "invariant passes: three thirty pm → 3:30 pm")
+        eq("\(DictationInvariant.onlyCosmetic("um so we ship on friday right", "So we ship on Friday, right?"))", "true", "cosmetic: case, punctuation, filler")
+        eq("\(DictationInvariant.onlyCosmetic("we ship friday", "We ship on Friday."))", "false", "cosmetic: an added word is not cosmetic")
+        do {   // latency: no regex, no model; budget is microseconds a phrase
+            let a = "so we should not ship the fifteen leave modules on friday for Tara and Freya because it is not ready", b = "So we should not ship the 15 leave modules on Friday for Tara and Freya, because it isn't ready."
+            let n = 2000, t0 = Date()
+            for _ in 0..<n { _ = DictationGuard.reject(input: a, output: b, names: "", nameTokens: dict) }
+            let us = Date().timeIntervalSince(t0) * 1e6 / Double(n)
+            print(String(format: "     guard + invariant: %.1f µs a phrase", us))
+            eq(us < 200 ? "fast" : "slow \(us)", "fast", "invariant stays under 200 µs a phrase")
+        }
         // sounds-like pass (words and neighbouring pairs; never an ordinary word)
         let K = DictationDictionary.key
         let ph = [K("Jarvis"): ["Jarvis"], K("Vanderberg"): ["Vanderberg"], K("Mariah"): ["Mariah"]]
