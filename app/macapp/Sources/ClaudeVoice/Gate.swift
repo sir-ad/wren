@@ -35,13 +35,43 @@ enum Gate {
         // Answers to "Shall I…?" go to Claude, which knows what was offered.
         if t.range(of: #"^(yes|yeah|yep|sure|ok(ay)?,? (go|do it)|go ahead|do it|please do|yes please|sounds good)\b"#,
                    options: .regularExpression) != nil { return .pass }
+        // The key and the keyboard are deliberate turns: a short command ("start caffeine", typed) is never declined by
+        // its length (audit F10). Only an empty one is, and a plain "thanks" gets its short acknowledgement.
+        if source == "typed" || source == "key" {
+            if words.isEmpty { return .reply("Didn't catch that. Again?") }
+            return Self.isClosing(t) ? .reply("Okay.") : .pass
+        }
         // Right after an answer you may well be talking to Jarvis: say so on screen, silently.
         if source == "follow" { return words.isEmpty ? .drop("empty follow-up") : .hint(unheard) }
         if handsFree { return .drop("fragment (\(words.count) word(s))") }
         if source == "wake" { return .listenAgain }
-        let closing = t.range(of: #"^(no|nope|nothing|never ?mind|cancel|stop|thanks|thank you|ok|okay|cool|fine)$"#,
-                              options: .regularExpression) != nil
-        return .reply(closing ? "Okay." : "Didn't catch that. Again?")
+        return .reply(Self.isClosing(t) ? "Okay." : "Didn't catch that. Again?")
+    }
+
+    private static func isClosing(_ t: String) -> Bool {
+        t.range(of: #"^(no|nope|nothing|never ?mind|cancel|stop|thanks|thank you|ok|okay|cool|fine)$"#, options: .regularExpression) != nil
+    }
+
+    // MARK: Self-check (--gate-check)
+
+    /// Fixed cases that need no log: (text, source, expected). `replay` runs them first.
+    private static let checkCases: [(String, String, Decision)] = [
+        ("start caffeine", "typed", .pass), ("caffeine", "typed", .pass), ("start caffeine", "key", .pass),
+        ("Zero", "key", .pass), ("thanks", "typed", .reply("Okay.")), ("", "typed", .reply("Didn't catch that. Again?")),
+        ("Zero", "attend", .drop("fragment (1 word(s))")), ("Hmm", "follow", .hint("Didn't catch that.")), ("Arm", "wake", .listenAgain),
+        ("pause", "attend", .pass),
+    ]
+
+    /// Prints PASS or FAIL for each fixed case; returns the number that failed.
+    @discardableResult
+    static func selfCheck() -> Int {
+        var failed = 0
+        for (text, source, want) in checkCases {
+            let got = decide(text, source: source, hasSelection: false)
+            if got != want { failed += 1 }
+            print("\(got == want ? "PASS" : "FAIL") gate  \(source.padding(toLength: 6, withPad: " ", startingAt: 0)) \"\(text)\" → \(got)")
+        }
+        return failed
     }
 
     /// Replies that say Jarvis didn't get it. They must not reopen the floor for a follow-up (from any lane,
@@ -69,6 +99,7 @@ enum Gate {
     /// attention (the worst case). Turns an earlier lane answered (fast actions, small talk, briefings) never reach
     /// the gate, so they're counted apart: only fragment replies and model turns are re-decided.
     static func replay(_ paths: [String]) {
+        selfCheck()
         var earlier = 0, routed = 0, silenced: [String] = [], lost: [String] = []
         let fragmentReplies: Set<String> = ["Didn't catch that. Again?", "Okay."]
         for p in paths {
