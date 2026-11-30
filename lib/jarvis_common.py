@@ -152,11 +152,15 @@ class ClaudeError(RuntimeError):
 
 def classify_error(text):
     t = str(text or "").lower()
-    if re.search(r"authenticat|oauth|/login|log ?in again|not logged in|invalid api key|unauthorized|\b401\b", t):
+    # Claude's own wording only: a connector warning in stderr ("401", "ECONNREFUSED" from one MCP server) must not
+    # block every job.
+    if re.search(r"failed to authenticate|oauth (session|token)|/login|log ?in again|not logged in|invalid api key"
+                 r"|api error: 401|authentication_error", t):
         return "auth"
-    if re.search(r"usage limit|limit reached|weekly limit|5-hour limit|rate.?limit|quota|\b429\b", t):
+    if re.search(r"usage limit|limit reached|weekly limit|5-hour limit|rate.?limit|api error: 429", t):
         return "limit"
-    if re.search(r"econn|enotfound|etimedout|getaddrinfo|fetch failed|network|offline|socket|overloaded|\b50[234]\b", t):
+    if re.search(r"enotfound|getaddrinfo|fetch failed|connection error|unable to connect|overloaded"
+                 r"|api error: 5\d\d", t):
         return "network"
     return "other"
 
@@ -180,28 +184,53 @@ def run_deadline(args, timeout, input=None, **kw):
     deadline = time.time() + timeout
     p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                          start_new_session=True, **kw)
-    while True:
+
+    def kill_group():
         try:
-            out, err = p.communicate(input, timeout=max(1, min(10, deadline - time.time())))
-            return subprocess.CompletedProcess(args, p.returncode, out, err)
-        except subprocess.TimeoutExpired:
-            input = None   # already written to the pipe by the first communicate()
-            if time.time() < deadline:
-                continue
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+    # claude runs in its own session, so it would outlive a job that launchd stops (and keep spending, or finish a
+    # Jira write after the job gave up). Turn SIGTERM into an exception so the group is killed on every way out.
+    old_term = None
+    try:
+        old_term = signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    except ValueError:
+        pass   # not the main thread
+    try:
+        while True:
             try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
+                out, err = p.communicate(input, timeout=max(1, min(10, deadline - time.time())))
+                return subprocess.CompletedProcess(args, p.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                input = None   # already written to the pipe by the first communicate()
+                if time.time() < deadline:
+                    continue
+                kill_group()
+                p.communicate()
+                raise subprocess.TimeoutExpired(args, timeout)
+    except BaseException:
+        if p.poll() is None:
+            kill_group()
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
                 pass
-            p.communicate()
-            raise subprocess.TimeoutExpired(args, timeout)
+        raise
+    finally:
+        if old_term is not None:
+            signal.signal(signal.SIGTERM, old_term)
 
 
 def claude_blocked(job=None):
     """{"error_class", "blocked_until"} while Claude is marked unavailable for `job` (or for everything), else None.
     Jobs call this first and skip silently: a spawn that is certain to fail only wastes a Node start and fills logs."""
     h = read_json(CLAUDE_HEALTH, {})
+    h = h if isinstance(h, dict) else {}
+    jobs = h.get("jobs") if isinstance(h.get("jobs"), dict) else {}
     n = datetime.now().astimezone()
-    for entry in (h, (h.get("jobs") or {}).get(job) or {}):
+    for entry in (h, jobs.get(job) if isinstance(jobs.get(job), dict) else {}):
         until = parse_dt(entry.get("blocked_until"))
         if until and until > n:
             return {"error_class": entry.get("error_class"), "blocked_until": entry["blocked_until"]}
@@ -215,12 +244,17 @@ def _note_health(job, error_class=None):
     try:
         with file_lock("claude-health"):
             h = read_json(CLAUDE_HEALTH, {})
-            entry = (h.setdefault("jobs", {})).setdefault(job, {})
+            h = h if isinstance(h, dict) else {}
+            if not isinstance(h.get("jobs"), dict):
+                h["jobs"] = {}
+            if not isinstance(h["jobs"].get(job), dict):
+                h["jobs"][job] = {}
+            entry = h["jobs"][job]
             if error_class is None:
                 entry.update({"last_ok": n.isoformat(timespec="seconds"), "error_class": None, "blocked_until": None})
                 h["error_class"], h["blocked_until"] = None, None
                 for other in h["jobs"].values():   # it works again for everyone; a job's own timeout block stays
-                    if other.get("error_class") in GLOBAL_BLOCKS:
+                    if isinstance(other, dict) and other.get("error_class") in GLOBAL_BLOCKS:
                         other["blocked_until"] = None
             else:
                 until = (n + timedelta(minutes=BLOCK_MINUTES.get(error_class, 0))).isoformat(timespec="seconds") \
@@ -271,11 +305,13 @@ def run_claude(prompt, model, tools, job, max_turns=12, timeout=420, budget=None
     # --tools picks the built-ins (ToolSearch is how deferred connector tools get loaded); --allowedTools names
     # what may run without a prompt, connector tools included. The prompt goes on stdin: both flags take lists, and
     # it keeps mail text out of `ps`.
-    builtin = [t for t in tools if not t.startswith("mcp__")]
+    builtin = sorted({t.split("(")[0] for t in tools if not t.startswith("mcp__")})   # a rule like WebFetch(domain:x) is not a tool name
     args = [CLAUDE, "-p", "--output-format", "json", "--model", model, "--max-turns", str(max_turns),
             "--max-budget-usd", f"{budget if budget is not None else JOB_BUDGET_USD.get(job, DEFAULT_BUDGET_USD):.2f}",
             "--no-session-persistence", "--setting-sources", "",
             "--tools", ",".join((builtin + ["ToolSearch"]) if tools else []), "--allowedTools", ",".join(tools)]
+    if not tools:   # tools off means no connectors either (--tools "" only removes the built-ins)
+        args.append("--strict-mcp-config")
     settings = voice_settings_path()
     if settings:
         args += ["--settings", settings]
@@ -290,8 +326,8 @@ def run_claude(prompt, model, tools, job, max_turns=12, timeout=420, budget=None
     try:
         out = json.loads(p.stdout)
     except json.JSONDecodeError:
-        text = (p.stdout or p.stderr)[:300]
-        cls = classify_error(text)
+        text = (p.stdout or p.stderr or "").strip()[-300:]
+        cls = classify_error((p.stderr or "")[-1500:] + "\n" + (p.stdout or "")[-1500:])
         _note_health(job, cls)
         raise ClaudeError(f"claude exited {p.returncode}: {text}", cls)
     if isinstance(out, dict) and out.get("usage") is not None:
@@ -303,7 +339,7 @@ def run_claude(prompt, model, tools, job, max_turns=12, timeout=420, budget=None
         raise ClaudeError(f"claude error: {text}", cls)
     _note_health(job)
     (log_fn or log)(f"claude[{model}] {job} ok in {time.time() - t0:.0f}s, {out.get('num_turns')} turns, "
-                    f"cost ${out.get('total_cost_usd', 0):.3f}")
+                    f"cost ${float(out.get('total_cost_usd') or 0):.3f}")
     if meta is not None:
         meta["num_turns"] = out.get("num_turns") or 0
     return out.get("result", "")

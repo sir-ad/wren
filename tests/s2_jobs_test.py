@@ -4,7 +4,7 @@ No network and no real claude call (a fake `claude` script stands in).
 
     python3 tests/s2_jobs_test.py
 """
-import datetime, importlib.machinery, importlib.util, io, json, os, sys, tempfile, time, unittest
+import datetime, importlib.machinery, importlib.util, io, json, os, subprocess, sys, tempfile, time, unittest
 from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
@@ -49,6 +49,8 @@ case "$(cat "$HOME/fake-mode")" in
   network) echo "getaddrinfo ENOTFOUND api.anthropic.com" >&2; exit 1 ;;
   budget)  echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":4,"total_cost_usd":0.41,"usage":{"input_tokens":5,"cache_creation_input_tokens":9000,"cache_read_input_tokens":0,"output_tokens":40}}' ;;
   hang)    sleep 30 ;;
+  warn)    echo "MCP server atlassian: connect ECONNREFUSED 127.0.0.1:1 (401 from connector)" >&2; exit 1 ;;
+  nulljson) echo '{"type":"result","is_error":false,"result":"fine","num_turns":1,"total_cost_usd":null,"usage":{"output_tokens":1}}' ;;
 esac
 """
 
@@ -259,6 +261,47 @@ class RunClaudeCase(unittest.TestCase):
         self.assertIsNone(h.get("blocked_until"))
         self.assertIsNone(self.c.claude_blocked("scan"))
         self.assertEqual(json.loads(read_file(self.home, ".jarvis/state/claude-cost.jsonl"))["usd"], 0.41)
+
+    def test_a_connector_warning_does_not_block_every_job(self):
+        h = self.expect_failure("warn", "other")
+        self.assertIsNone(h.get("blocked_until"))
+        self.assertIsNone(self.c.claude_blocked("prep"))
+
+    def test_tools_off_adds_strict_mcp_config_and_rules_are_stripped_from_tools(self):
+        self.c.run_claude("p", "haiku", [], "approve", log_fn=lambda m: None)
+        self.assertIn("--strict-mcp-config", self.argv())
+        self.c.run_claude("p", "haiku", ["WebFetch(domain:x.com)", "WebSearch"], "pulse", log_fn=lambda m: None)
+        self.assertEqual(self.flag("--tools"), "WebFetch,WebSearch,ToolSearch")
+        self.assertNotIn("--strict-mcp-config", self.argv())
+
+    def test_a_null_cost_or_a_malformed_health_file_does_not_lose_the_reply(self):
+        set_mode(self.home, "nulljson")
+        os.makedirs(os.path.dirname(self.health), exist_ok=True)
+        with open(self.health, "w") as f:
+            f.write("[1, 2]")
+        self.assertEqual(self.run_job(log_fn=lambda m: None), "fine")
+        self.assertIsNone(self.c.claude_blocked("prep"))
+
+    def test_run_deadline_kills_the_process_group_when_the_caller_is_interrupted(self):
+        marker = os.path.join(self.home, "child.pid")
+        script = "import os, time; open(%r, 'w').write(str(os.getpid())); time.sleep(60)" % marker
+        real = self.c.subprocess.Popen.communicate
+
+        def interrupted(popen, *a, **kw):
+            for _ in range(60):                      # let the child start and write its pid first
+                if os.path.exists(marker) and read_file(self.home, "child.pid"):
+                    break
+                time.sleep(0.05)
+            raise KeyboardInterrupt
+        self.c.subprocess.Popen.communicate = interrupted
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                self.c.run_deadline([sys.executable, "-c", script], 30, input="")
+        finally:
+            self.c.subprocess.Popen.communicate = real
+        pid = int(read_file(self.home, "child.pid"))
+        stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+        self.assertEqual(stat, "", "the child must be dead and reaped")
 
     def test_a_success_lifts_the_block(self):
         self.expect_failure("auth", "auth")
