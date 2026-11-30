@@ -168,7 +168,8 @@ final class MeetingMonitor {
         return ["mic device: \(device)", "running somewhere: \(busy)",
                 "input holders (excluding Jarvis): \(holders.map { $0.isEmpty ? "none" : $0.joined(separator: ", ") } ?? "unknown on this macOS")",
                 "classified as meeting: \(busy ? (classify(holders) ?? "no") : "no")",
-                "agenda meeting now: \(AgendaNow.current() ?? "none")"].joined(separator: "\n")
+                "agenda meeting now: \(AgendaNow.current() ?? "none")",
+                MeetingIntel.kbParseSelfTest()].joined(separator: "\n")
     }
 
     // Decision ---------------------------------------------------------------------
