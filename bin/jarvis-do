@@ -35,10 +35,11 @@ import subprocess
 import sys
 import urllib.request
 
-# The memory gate lives in lib/ (next to bin/ in the repo, in the app's workspace and in the
+# The memory gate and the private-mode reader live in lib/ (next to bin/ in the repo, in the app's workspace and in the
 # installed copy); -I scripts don't have their own folder on sys.path.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import memory_gate  # noqa: E402
+import privacy  # noqa: E402
 
 HOME = os.path.expanduser("~")
 AWAKE_PID = os.path.join(HOME, ".jarvis", "state", "awake.pid")
@@ -386,15 +387,6 @@ MEM_DIR = os.path.join(HOME, ".jarvis", "memory")
 MEM_PATH = os.path.join(MEM_DIR, "MEMORY.md")
 
 
-def _off_record():
-    """True while the user has said "off the record" (the app writes ~/.jarvis/state/private-until)."""
-    try:
-        with open(os.path.join(HOME, ".jarvis", "state", "private-until")) as f:
-            return float(f.read().strip()) > datetime.datetime.now().timestamp()
-    except Exception:
-        return False
-
-
 def _snapshot_memory():
     """Copy MEMORY.md into memory/.history/ before any change, so a fact can never silently vanish."""
     if not os.path.exists(MEM_PATH) or os.path.getsize(MEM_PATH) == 0:
@@ -426,7 +418,7 @@ def do_remember(text):
     text = text.strip().rstrip(".")
     if not text:
         raise RuntimeError("What should I remember?")
-    if _off_record():
+    if privacy.is_private(HOME):
         raise RuntimeError("We're off the record, so I haven't kept that.")
     why = memory_gate.reject_reason(text)       # offline: newlines, length, links, backticks, instructions, secrets
     if why:

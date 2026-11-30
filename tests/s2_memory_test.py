@@ -4,15 +4,17 @@ Temporary HOME, no network, no claude call.
 
     python3 tests/s2_memory_test.py
 """
-import datetime, importlib.machinery, importlib.util, io, json, os, sys, tempfile, threading, unittest
+import datetime, importlib.machinery, importlib.util, io, json, os, subprocess, sys, tempfile, threading, unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
 ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
 DREAM = os.path.join(ROOT, "bin", "jarvis-dream")
 DO = os.path.join(ROOT, "bin", "jarvis-do")
+RECALL = os.path.join(ROOT, "bin", "jarvis-recall")
 sys.path.insert(0, os.path.join(ROOT, "lib"))
 import memory_gate  # noqa: E402
+import privacy  # noqa: E402
 YESTERDAY, TODAY = "2026-11-24", "2026-11-25"
 
 
@@ -353,6 +355,88 @@ class RememberForget(TempHome):
                 self.do.do_remember("Likes short answers")
         self.assertEqual(self.memory(), before)                                 # never truncated
         self.assertEqual([f for f in os.listdir(self.mem) if f.startswith(".tmp-")], [])
+
+
+class OffTheRecord(TempHome):
+    """B3 (audit F06): lib/privacy.py and the writers that use it. Swift's Privacy.isOff reads the file the same way."""
+
+    def set_private(self, seconds):
+        state = os.path.join(self.home, ".jarvis", "state")
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, "private-until"), "w") as f:
+            f.write(str(datetime.datetime.now().timestamp() + seconds))
+
+    def tree(self):
+        """Every file under ~/.jarvis/memory with its bytes: what an off-the-record session must not change."""
+        out = {}
+        for root, _, files in os.walk(self.mem):
+            for name in files:
+                path = os.path.join(root, name)
+                out[os.path.relpath(path, self.mem)] = read_file(path)
+        return out
+
+    def test_reader(self):
+        self.assertIsNone(privacy.private_until(self.home))                      # no file
+        self.assertFalse(privacy.is_private(self.home))
+        self.set_private(3600)
+        self.assertTrue(privacy.is_private(self.home))
+        self.assertAlmostEqual(privacy.private_until(self.home), datetime.datetime.now().timestamp() + 3600, delta=5)
+        self.assertFalse(privacy.is_private(self.home, now=datetime.datetime.now().timestamp() + 7200))   # expired
+        self.set_private(-5)
+        self.assertFalse(privacy.is_private(self.home))
+        path = privacy.private_path(self.home)
+        for junk in ("", "soon", "\n"):
+            with open(path, "w") as f:
+                f.write(junk)
+            self.assertFalse(privacy.is_private(self.home), repr(junk))          # unreadable means on the record, as in Swift
+        with open(path, "w") as f:
+            f.write(" %s\n" % (datetime.datetime.now().timestamp() + 60))         # whitespace is trimmed, as in Swift
+        self.assertTrue(privacy.is_private(self.home))
+
+    def test_replay_writes_nothing(self):
+        """An off-the-record session: remember, the dream and recall run, and the memory folder is byte-identical."""
+        self.write("MEMORY.md", "# What Jarvis remembers\n\n- Works at Acme\n")
+        self.write(YESTERDAY + ".md", "# Conversations\n\n- 09:00 [voice] Q: I prefer dark mode everywhere → A: ok\n")
+        self.write("candidates.jsonl", json.dumps({"t": YESTERDAY + "T09:00:00", "q": "call me Al", "a": "Sure"}) + "\n")
+        self.set_private(3600)
+        before = self.tree()
+
+        do = load_module(DO, "jarvis_do_priv", self.home)
+        with mock.patch.object(do, "_tell_app"):
+            with self.assertRaises(RuntimeError) as cm:
+                do.do_remember("Prefers dark mode everywhere")
+            self.assertIn("off the record", str(cm.exception))
+
+        d = load_module(DREAM, "jarvis_dream_priv", self.home)
+        plan = os.path.join(self.home, "plan.json")
+        with open(plan, "w") as f:
+            json.dump({"add": [{"fact": "Prefers dark mode everywhere", "source": "L3"}]}, f)
+        d.ask_model = lambda prompt: self.fail("the dream must not call a model while off the record")
+        for dry in (False, True):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(d.dream(YESTERDAY, dry, plan), 0)
+                self.assertEqual(d.dream(YESTERDAY, dry), 0)                    # no plan file: would call the model
+            self.assertIn("Off the record", out.getvalue())
+
+        env = {"HOME": self.home, "PATH": "/usr/bin:/bin"}
+        for args in (["what did we decide yesterday", "--json", "--no-wait"], ["show", "abc123"], ["what did we decide"]):
+            p = subprocess.run(["/usr/bin/python3", "-I", RECALL, *args], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            if "--json" in args:
+                r = json.loads(p.stdout)
+                self.assertEqual((r["status"], r["hits"], r["v"]), ("none", [], 1))
+            else:
+                self.assertIn("off the record", p.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".jarvis", "embed", "recall-docs.json")))   # nothing was read or indexed
+        self.assertEqual(self.tree(), before)
+
+    def test_back_on_the_record_writes_again(self):
+        self.set_private(-1)
+        do = load_module(DO, "jarvis_do_back", self.home)
+        with mock.patch.object(do, "_tell_app"), mock.patch.object(do, "_jev_noul", return_value=None):
+            self.assertEqual(do.do_remember("Prefers dark mode everywhere"), "I'll remember that.")
+        self.assertIn("Prefers dark mode everywhere", read_file(os.path.join(self.mem, "MEMORY.md")))
 
 
 if __name__ == "__main__":

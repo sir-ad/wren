@@ -42,6 +42,7 @@ import sys
 
 # The gate, the lock and the atomic write are shared with `jarvis-do remember` (lib/memory_gate.py).
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import privacy  # noqa: E402
 from memory_gate import (MAX_FACT_CHARS, SUFFIX, MemoryLock, atomic_write, clean_fact,  # noqa: E402
                          reject_reason, usable)
 
@@ -376,6 +377,10 @@ def rotate_candidates(now):
 
 def dream(date, dry_run, plan_json=None, only_new=False):
     """only_new: the automatic run (no --date): skip a day whose log has nothing the last dream hadn't seen."""
+    if privacy.is_private(HOME):
+        # Off the record means nothing is read, sent to a model or written to memory until "back on".
+        print("Off the record: not dreaming now.")
+        return 0
     entries = day_entries(date)
     cands = candidate_entries(date)
     lines = read_lines(MEM_PATH)

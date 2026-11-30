@@ -70,6 +70,7 @@ HOME = os.path.expanduser("~")
 sys.path.insert(0, os.path.join(HOME, ".local", "share", "jarvis"))
 sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 import jarvis_common as J  # noqa: E402
+import privacy  # noqa: E402
 
 JARVIS = os.path.join(HOME, ".jarvis")
 MEMORY = os.path.join(JARVIS, "memory")
@@ -704,6 +705,17 @@ def stats(docs, changed=None, took=None):
         print(f"took {took:.1f} s" + (f" ({changed} source groups re-read)" if changed is not None else ""))
 
 
+def refuse_private(as_json):
+    """Off the record: nothing from the past is searched or shown (what is found would land in this turn's context)."""
+    if as_json:
+        print(json.dumps({"v": 1, "query": "", "status": "none", "best": None, "mode": "bm25", "note": "off the record",
+                          "missing_terms": [], "filters": {"since": None, "until": None, "who": None, "sources": None,
+                                                           "dates_from_question": None},
+                          "ms": {"total": 0, "embed": 0, "cold_start": 0}, "hits": []}))
+    else:
+        print("We're off the record, so I haven't searched my records.")
+
+
 def main():
     a = sys.argv[1:]
     if a[:1] == ["_warm"]:
@@ -721,6 +733,10 @@ def main():
             J.ensure_embed_server()
         except Exception:  # noqa: BLE001
             pass
+        return
+    maintenance = {"--reindex", "--stats", "-h", "--help"} & set(a)
+    if a and not maintenance and privacy.is_private(HOME):      # a search or `show`
+        refuse_private("--json" in a)
         return
     if a[:1] == ["show"] and len(a) == 2:
         d = find_doc(a[1])
