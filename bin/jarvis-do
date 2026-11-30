@@ -35,6 +35,11 @@ import subprocess
 import sys
 import urllib.request
 
+# The memory gate lives in lib/ (next to bin/ in the repo, in the app's workspace and in the
+# installed copy); -I scripts don't have their own folder on sys.path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import memory_gate  # noqa: E402
+
 HOME = os.path.expanduser("~")
 AWAKE_PID = os.path.join(HOME, ".jarvis", "state", "awake.pid")
 APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
@@ -354,14 +359,11 @@ def do_shortcut(name):
     return f"Ran {name}."
 
 
-# Facts Jarvis must never keep (CLAUDE.md: no passwords, salaries or personal employee data). Two layers:
-# an offline pattern check for the obvious, then one Jev yes/no question for the rest. Jev's failure never
-# blocks (it's an extra check, not the only one), and only the fact's words are sent, with nothing else.
-_SECRET = re.compile(
-    r"(?i)\b(password|passcode|passphrase|pin|otp|cvv|api[ -]?key|secret|token)\b\s*(is|was|:|=)|"
-    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b|\b(?:\d[ -]?){13,16}\b")
-
-
+# Facts Jarvis must never keep (CLAUDE.md: no passwords, salaries or personal employee data). Three layers:
+# the deterministic gate in lib/memory_gate.py (shared with jarvis-dream; offline, so it never fails open), then
+# one Jev yes/no question for the semantic rest. Jev failing (off, no key, offline) skips only that last layer:
+# it is an extra check for personal data, not what keeps links, commands and instructions out of MEMORY.md.
+# Only the fact's words are sent to Jev, with nothing else.
 def _jev_noul(state, instructions, timeout=3.0):
     """P(yes) from one TypeSafe Jev request, or None (off, no key, offline, any error)."""
     try:
@@ -417,56 +419,69 @@ def _tell_app(what):
         pass
 
 
+LOCK_WAIT = 10      # seconds a spoken command waits for the memory lock (the dream holds it for milliseconds)
+
+
 def do_remember(text):
     text = text.strip().rstrip(".")
     if not text:
         raise RuntimeError("What should I remember?")
     if _off_record():
         raise RuntimeError("We're off the record, so I haven't kept that.")
-    if _SECRET.search(text):
-        raise RuntimeError("I won't keep passwords, codes or card and ID numbers.")
+    why = memory_gate.reject_reason(text)       # offline: newlines, length, links, backticks, instructions, secrets
+    if why:
+        raise RuntimeError(memory_gate.EXPLAIN.get(why, "I haven't kept that."))
     p = _jev_noul({"fact": text},
                   "Does `fact` contain a password, secret or access code, a card or government ID number, "
                   "a salary or pay figure, or private personal details (health, performance, pay, disciplinary "
                   "or contact details) about a named employee or other individual?")
     if p is not None and p >= 0.5:
         raise RuntimeError("That looks like sensitive or personal data, so I won't keep it.")
-    os.makedirs(MEM_DIR, mode=0o700, exist_ok=True)
-    _snapshot_memory()
-    new = not os.path.exists(MEM_PATH) or os.path.getsize(MEM_PATH) == 0
-    with open(MEM_PATH, "a", encoding="utf-8") as f:
-        if new:
-            f.write("# What Jarvis remembers\n\nDurable facts and preferences. Edit freely.\n\n")
-        f.write(f"- {text} _(noted {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})_\n")
-    os.chmod(MEM_PATH, 0o600)
-    _tell_app("remembered:" + text)
+    fact = memory_gate.clean_fact(text)
+    with memory_gate.MemoryLock(MEM_DIR, wait=LOCK_WAIT):       # the lock jarvis-dream and the app's appends use
+        _snapshot_memory()
+        try:
+            with open(MEM_PATH, encoding="utf-8") as f:
+                cur = f.read()
+        except FileNotFoundError:
+            cur = ""
+        if not cur.strip():
+            cur = "# What Jarvis remembers\n\nDurable facts and preferences. Edit freely.\n\n"
+        elif not cur.endswith("\n"):
+            cur += "\n"
+        memory_gate.atomic_write(MEM_PATH, cur + f"- {fact} _(noted {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})_\n")
+    _tell_app("remembered:" + fact)
     return "I'll remember that."
 
 
 def do_forget(what):
     """`forget last` drops the newest fact; `forget <words>` drops the best match. Undo lives in .history/."""
     what = what.strip().rstrip(".")
-    if not os.path.exists(MEM_PATH):
-        raise RuntimeError("I'm not remembering anything yet.")
-    with open(MEM_PATH, encoding="utf-8") as f:
-        lines = f.read().split("\n")
-    facts = [i for i, l in enumerate(lines) if l.startswith("- ")]
-    if not facts:
-        raise RuntimeError("I'm not remembering anything yet.")
-    if what.lower() in ("", "last", "that", "it"):
-        idx = facts[-1]
-    else:
+    with memory_gate.MemoryLock(MEM_DIR, wait=LOCK_WAIT):       # read, pick and replace under one lock
+        if not os.path.exists(MEM_PATH):
+            raise RuntimeError("I'm not remembering anything yet.")
+        with open(MEM_PATH, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        facts = [i for i, l in enumerate(lines) if l.startswith("- ")]
+        if not facts:
+            raise RuntimeError("I'm not remembering anything yet.")
+
         def fact_text(i):
-            return re.sub(r"\s*_\(noted [^)]*\)_\s*$", "", lines[i][2:])
-        scored = sorted(facts, key=lambda i: difflib.SequenceMatcher(None, what.lower(), fact_text(i).lower()).ratio())
-        idx = scored[-1]
-        if difflib.SequenceMatcher(None, what.lower(), fact_text(idx).lower()).ratio() < 0.35 and what.lower() not in fact_text(idx).lower():
-            raise RuntimeError("I couldn't find that in what I remember.")
-    gone = re.sub(r"\s*_\(noted [^)]*\)_\s*$", "", lines[idx][2:])
-    _snapshot_memory()
-    del lines[idx]
-    with open(MEM_PATH, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines))
+            return memory_gate.SUFFIX.sub("", lines[i][2:])
+
+        if what.lower() in ("", "last", "that", "it"):
+            idx = facts[-1]
+        else:
+            # A fact that contains the words beats a merely similar one ("forget Acme" must find the Acme fact).
+            scored = sorted(facts, key=lambda i: (what.lower() in fact_text(i).lower(),
+                                                  difflib.SequenceMatcher(None, what.lower(), fact_text(i).lower()).ratio()))
+            idx = scored[-1]
+            if difflib.SequenceMatcher(None, what.lower(), fact_text(idx).lower()).ratio() < 0.35 and what.lower() not in fact_text(idx).lower():
+                raise RuntimeError("I couldn't find that in what I remember.")
+        gone = fact_text(idx)
+        _snapshot_memory()
+        del lines[idx]
+        memory_gate.atomic_write(MEM_PATH, "\n".join(lines))
     _tell_app("forgot:" + gone)
     return f"Forgotten: {gone}."
 

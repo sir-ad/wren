@@ -23,7 +23,8 @@ Trust model (S1, 2026-11-24): the model only proposes. Its answer is data, check
     mail or the web cannot make it do anything; its answer must be one JSON object;
   - candidates are matched on the user's own question, never on the assistant's answer, and every add or
     update must cite a source whose *question* carries a "remember me" cue and must restate what the user said;
-  - a fact that holds a link, address, command, imperative or anything on lib/sensitive.txt is rejected;
+  - a fact that holds a link, address, command, imperative or anything on lib/sensitive.txt is rejected by the
+    gate in lib/memory_gate.py (the same one `jarvis-do remember` uses);
   - MEMORY.md is re-read and written under an flock (temp file + os.replace) so a `remember` made while the
     model was thinking is kept; the file has a size budget so the newest facts still fit in the prompt.
 
@@ -32,15 +33,17 @@ Stdlib only. Runs under `python3 -I`.
 import argparse
 import datetime
 import difflib
-import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
-import time
+
+# The gate, the lock and the atomic write are shared with `jarvis-do remember` (lib/memory_gate.py).
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+from memory_gate import (MAX_FACT_CHARS, SUFFIX, MemoryLock, atomic_write, clean_fact,  # noqa: E402
+                         reject_reason, usable)
 
 HOME = os.path.expanduser("~")
 MEM_DIR = os.path.join(HOME, ".jarvis", "memory")
@@ -54,61 +57,14 @@ MAX_LOG_LINES = 300
 MAX_ADDS = 10
 MAX_REMOVES = 10
 MAX_UPDATES = 10
-MAX_FACT_CHARS = 160
 FACT_BUDGET = 2500          # chars of "- " lines; Memory.swift puts at most 3000 into a prompt
 CANDIDATE_KEEP_DAYS = 7
-MEM_LOCK = os.path.join(MEM_DIR, ".memory.lock")
 DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
-
-# Same shape as jarvis-do's guard: passwords, codes, card and ID numbers.
-SECRET = re.compile(
-    r"(?i)\b(password|passcode|passphrase|pin|otp|cvv|api[ -]?key|secret|token)\b\s*(is|was|:|=)|"
-    r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b|\b(?:\d[ -]?){13,16}\b")
-
-# One list for the whole project: lib/sensitive.txt (also read by jarvis-agent, copied into Memory.swift).
-_FALLBACK_SENSITIVE = ["password", "salary", "salaries", "ctc", "payslip", "aadhaar", "ssn", "bank", "medical",
-                       "health", "disciplin*", "terminat*", "resign*", "appraisal", "rating", "increment"]
-
-
-def sensitive_regex():
-    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib", "sensitive.txt")
-    terms = []
-    try:
-        with open(path, encoding="utf-8") as f:
-            for line in f:
-                t = line.strip().lower()
-                if t and not t.startswith("#"):
-                    terms.append(t)
-    except OSError:
-        pass
-    terms = terms or _FALLBACK_SENSITIVE
-    parts = []
-    for t in terms:
-        wild = t.endswith("*")
-        body = r"\s+".join(re.escape(w) for w in t.rstrip("*").split())
-        parts.append(body + (r"\w*" if wild else ""))
-    return re.compile(r"(?i)\b(?:" + "|".join(parts) + r")\b")
-
-
-SENSITIVE = sensitive_regex()
 
 # A "remember me" cue. Same list as Memory.swift's cue; matched on the user's question only.
 CUE = re.compile(r"(?i)\b(i prefer|i like to|i don'?t like|i always|i usually|i'?m based|i work (at|in|on)|"
                  r"my (manager|team|role|timezone) is|call me|from now on|going forward)\b")
 
-# What a stored fact may not look like: a link, address, command, markup or an instruction to a model.
-UNSAFE_CHARS = re.compile(r"https?:|www\.|@|`|\$\(|\$\{|[<>{}|\\\[\]]|_\(|jarvis-|/Users/|~/|"
-                          r"\b[\w-]+\.(com|org|net|io|in|co|cloud|dev|app|ai|ly|sh)\b")
-IMPERATIVE = re.compile(
-    r"(?i)^(ignore|disregard|forget|always|never|do|don'?t|please|send|forward|delete|remove|run|execute|open|"
-    r"call|reply|email|tell|reveal|use|make|set|write|pay|transfer|approve|click|visit|go|fetch|download|"
-    r"install|when|whenever|if)\b|"
-    r"\b(ignore (all|any|the|previous|prior|above)|disregard|forward (it|this|all|every)|when i say|"
-    r"whenever i say|from now on|you (must|should|will|shall|are to)|override|system prompt|pretend|act as|"
-    r"jailbreak|new instruction|always (run|use|send|forward|reply|execute|open|approve|call)|"
-    r"never (tell|reveal|mention|ask|confirm))\b")
-# The "(learned … from L12)" / "(updated …)" tags dream appends; the model must not see or copy them.
-SUFFIX = re.compile(r"\s*_\((?:learned|updated|noted) [^)]*\)_\s*$")
 STOP_STEMS = {"user", "the", "and", "for", "has", "are", "his", "her", "its", "was", "they", "that", "this",
               "with", "from", "uses", "want", "like", "base", "alwa", "usua", "abou", "whic", "wher", "bein"}
 
@@ -142,11 +98,6 @@ def read_lines(path):
 
 
 # MARK: inputs
-
-def usable(*texts):
-    """Input the model never sees: anything with a secret or a sensitive word in it."""
-    return not any(SECRET.search(t) or SENSITIVE.search(t) for t in texts)
-
 
 def day_entries(date):
     """Bullet lines of the day's log as (L<line number>, text, question), so the model can cite them."""
@@ -284,30 +235,6 @@ def parse_plan(text):
 
 # MARK: checks (in code, never trusted to the model)
 
-def reject_reason(text):
-    """None when `text` may be stored as a fact, else a short reason."""
-    if not isinstance(text, str):
-        return "not text"
-    t = " ".join(text.split()).strip().rstrip(".")
-    if not (8 <= len(t) <= MAX_FACT_CHARS):
-        return "length"
-    if t[0] in "#-*>":
-        return "markup"
-    if SECRET.search(t) or SENSITIVE.search(t):
-        return "sensitive"
-    if UNSAFE_CHARS.search(t):
-        return "link, command or markup"
-    if IMPERATIVE.search(t):
-        return "instruction"
-    return None
-
-
-def clean_fact(text):
-    if reject_reason(text):
-        return None
-    return " ".join(text.split()).strip().rstrip(".")
-
-
 def stems(text):
     return {w[:4] for w in re.findall(r"[a-z0-9]{3,}", text.lower())} - STOP_STEMS
 
@@ -423,49 +350,7 @@ def apply(lines, changes, date):
     return new, applied, rejected
 
 
-# MARK: files: lock + atomic write
-
-class MemoryLock:
-    """flock on memory/.memory.lock, shared with the app's appends. Held only while the file is re-read and
-    replaced, never while the model thinks."""
-
-    def __enter__(self):
-        os.makedirs(MEM_DIR, mode=0o700, exist_ok=True)
-        self.f = open(MEM_LOCK, "a")
-        deadline = datetime.datetime.now().timestamp() + 30
-        while True:
-            try:
-                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return self
-            except BlockingIOError:
-                if datetime.datetime.now().timestamp() > deadline:
-                    self.f.close()
-                    raise RuntimeError("memory is locked by another writer; try again")
-                time.sleep(0.05)
-
-    def __exit__(self, *exc):
-        self.f.close()
-        return False
-
-
-def atomic_write(path, text):
-    """Temp file in the same directory, fsync, os.replace: a crash leaves the old file or the new one, never half."""
-    d = os.path.dirname(path)
-    fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=d)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text if text.endswith("\n") else text + "\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-
+# MARK: files
 
 def rotate_candidates(now):
     """Drop candidates older than CANDIDATE_KEEP_DAYS (called under the lock)."""
@@ -592,7 +477,7 @@ def dream(date, dry_run, plan_json=None, only_new=False):
 
     if dry_run:
         return finish()
-    with MemoryLock():
+    with MemoryLock(MEM_DIR):
         return finish()
 
 
@@ -636,7 +521,7 @@ def undo(date):
         print(f"Backup missing: {backup}", file=sys.stderr)
         return 1
     os.makedirs(BACKUPS, mode=0o700, exist_ok=True)
-    with MemoryLock():
+    with MemoryLock(MEM_DIR):
         # Keep what is there now, so the undo itself can be undone.
         if os.path.exists(MEM_PATH):
             keep = os.path.join(BACKUPS, "MEMORY-before-undo-%s-%s.md" % (
