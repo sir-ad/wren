@@ -4,7 +4,7 @@ No network and no real claude call (a fake `claude` script stands in).
 
     python3 tests/s2_jobs_test.py
 """
-import datetime, importlib.machinery, importlib.util, os, sys, tempfile, unittest
+import datetime, importlib.machinery, importlib.util, json, os, stat, sys, tempfile, time, unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
 RADAR = os.path.join(ROOT, "bin", "jarvis-radar")
@@ -29,6 +29,43 @@ def load_module(path, name, home):
             os.environ.pop("HOME", None)
         else:
             os.environ["HOME"] = old
+
+
+FAKE_CLAUDE = """#!/bin/sh
+# Stands in for ~/.local/bin/claude: records how it was called, answers as $HOME/fake-mode says.
+printf '%s\\n' "$@" > "$HOME/argv.txt"
+cat > "$HOME/stdin.txt"
+env > "$HOME/env.txt"
+pwd > "$HOME/cwd.txt"
+case "$(cat "$HOME/fake-mode")" in
+  ok)      echo '{"type":"result","is_error":false,"result":"{\\"ok\\": true}","num_turns":3,"total_cost_usd":0.0421,"usage":{"input_tokens":12,"cache_creation_input_tokens":3400,"cache_read_input_tokens":560,"output_tokens":88}}' ;;
+  auth)    echo '{"type":"result","is_error":true,"result":"Failed to authenticate: OAuth session expired. Please run /login","num_turns":0,"total_cost_usd":0}' ;;
+  limit)   echo '{"type":"result","is_error":true,"result":"5-hour limit reached - resets 3pm","num_turns":0,"total_cost_usd":0}' ;;
+  network) echo "getaddrinfo ENOTFOUND api.anthropic.com" >&2; exit 1 ;;
+  budget)  echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"num_turns":4,"total_cost_usd":0.41,"usage":{"input_tokens":5,"cache_creation_input_tokens":9000,"cache_read_input_tokens":0,"output_tokens":40}}' ;;
+  hang)    sleep 30 ;;
+esac
+"""
+
+
+def install_fake_claude(home, mode):
+    """A fake claude at the path run_claude uses under this HOME (~/.local/bin/claude)."""
+    path = os.path.join(home, ".local", "bin", "claude")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(FAKE_CLAUDE)
+    os.chmod(path, 0o700)
+    set_mode(home, mode)
+
+
+def set_mode(home, mode):
+    with open(os.path.join(home, "fake-mode"), "w") as f:
+        f.write(mode)
+
+
+def read_file(home, name):
+    with open(os.path.join(home, name)) as f:
+        return f.read()
 
 
 WEDNESDAY_10AM = datetime.datetime(2026, 12, 2, 10, 0).astimezone()
@@ -107,6 +144,127 @@ class RadarBackoffCase(unittest.TestCase):
         self.r.with_lock(self.r.scan)
         self.assertFalse(self.r.blocked(self.r.load(), "scan"))
         self.assertEqual(self.r.load()["backoff"].get("scan"), None)
+
+
+class RunClaudeCase(unittest.TestCase):
+    """jarvis_common.run_claude against a fake claude: flags, error classes, health and cost files."""
+
+    TOOLS = ["mcp__claude_ai_Microsoft_365__outlook_calendar_search", "WebSearch"]
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
+        self.c = load_module(COMMON, "jarvis_common_t", self.home)
+        install_fake_claude(self.home, "ok")
+        self.health = os.path.join(self.home, ".jarvis", "state", "claude-health.json")
+        self.cost = os.path.join(self.home, ".jarvis", "state", "claude-cost.jsonl")
+        os.makedirs(os.path.join(self.home, ".jarvis", "workspace"))
+        self.settings = os.path.join(self.home, ".jarvis", "workspace", "voice-settings.json")
+        with open(self.settings, "w") as f:
+            f.write("{}")
+
+    def run_job(self, job="prep", **kw):
+        return self.c.run_claude("the prompt", "haiku", self.TOOLS, job, **kw)
+
+    def argv(self):
+        return read_file(self.home, "argv.txt").split("\n")[:-1]
+
+    def flag(self, name):
+        a = self.argv()
+        return a[a.index(name) + 1]
+
+    def test_ok_runs_locked_down_and_writes_health_and_cost(self):
+        meta = {}
+        self.assertEqual(self.run_job(meta=meta, log_fn=lambda m: None), '{"ok": true}')
+        self.assertEqual(meta["num_turns"], 3)
+        self.assertEqual(read_file(self.home, "stdin.txt"), "the prompt")        # prompt on stdin, not in argv
+        self.assertNotIn("the prompt", self.argv())
+        self.assertEqual(self.flag("--setting-sources"), "")
+        self.assertEqual(self.flag("--settings"), self.settings)
+        self.assertEqual(self.flag("--tools"), "WebSearch,ToolSearch")           # built-ins only, plus ToolSearch
+        self.assertEqual(self.flag("--allowedTools"), ",".join(self.TOOLS))
+        self.assertIn("--no-session-persistence", self.argv())
+        self.assertEqual(self.flag("--model"), "haiku")
+        self.assertEqual(os.path.realpath(read_file(self.home, "cwd.txt").strip()),
+                         os.path.realpath(os.path.join(self.home, ".jarvis", "work")))
+        self.assertIn("JARVIS_INTERNAL=1", read_file(self.home, "env.txt"))
+        self.assertNotIn("CLAUDE_CODE_PROMPT_CACHE_TTL", read_file(self.home, "env.txt"))
+        h = json.load(open(self.health))
+        self.assertTrue(h["jobs"]["prep"]["last_ok"])
+        self.assertIsNone(h["jobs"]["prep"]["error_class"])
+        row = json.loads(read_file(self.home, ".jarvis/state/claude-cost.jsonl"))
+        self.assertEqual({k: row[k] for k in ("job", "model", "in", "cw", "cr", "out", "usd", "turns")},
+                         {"job": "prep", "model": "haiku", "in": 12, "cw": 3400, "cr": 560, "out": 88,
+                          "usd": 0.0421, "turns": 3})
+
+    def test_tools_off_means_no_builtins_and_no_toolsearch(self):
+        self.c.run_claude("p", "haiku", [], "approve", log_fn=lambda m: None)
+        self.assertEqual(self.flag("--tools"), "")
+        self.assertEqual(self.flag("--allowedTools"), "")
+
+    def test_budget_flag_per_job_and_override(self):
+        for job, usd in (("agenda", "0.05"), ("prep", "0.40"), ("scan", "0.40"), ("pulse", "0.80"),
+                         ("debrief", "0.50"), ("approve", "0.15"), ("learn", "2.00")):
+            self.run_job(job, log_fn=lambda m: None)
+            self.assertEqual(self.flag("--max-budget-usd"), usd, job)
+        self.run_job("prep", budget=1.234, log_fn=lambda m: None)
+        self.assertEqual(self.flag("--max-budget-usd"), "1.23")
+
+    def test_no_voice_settings_file_means_no_settings_flag(self):
+        os.remove(self.settings)
+        self.c.voice_settings_path = lambda: None
+        self.run_job(log_fn=lambda m: None)
+        self.assertNotIn("--settings", self.argv())
+
+    def expect_failure(self, mode, error_class):
+        set_mode(self.home, mode)
+        with self.assertRaises(self.c.ClaudeError) as cm:
+            self.run_job("scan")
+        self.assertEqual(cm.exception.error_class, error_class)
+        return json.load(open(self.health))
+
+    def test_auth_blocks_every_job(self):
+        h = self.expect_failure("auth", "auth")
+        self.assertEqual(h["error_class"], "auth")
+        self.assertEqual(h["jobs"]["scan"]["error_class"], "auth")
+        self.assertTrue(self.c.claude_blocked("prep"))                           # another job is blocked too
+        self.assertEqual(self.c.claude_blocked("prep")["error_class"], "auth")
+
+    def test_limit_blocks_every_job_for_longer_than_auth(self):
+        h = self.expect_failure("limit", "limit")
+        self.assertEqual(h["error_class"], "limit")
+        left = self.c.parse_dt(h["blocked_until"]) - datetime.datetime.now().astimezone()
+        self.assertGreater(left, datetime.timedelta(minutes=90))
+
+    def test_network_blocks_every_job(self):
+        h = self.expect_failure("network", "network")
+        self.assertEqual(h["error_class"], "network")
+
+    def test_timeout_blocks_only_that_job(self):
+        set_mode(self.home, "hang")
+        t0 = time.time()
+        with self.assertRaises(self.c.ClaudeError) as cm:
+            self.run_job("scan", timeout=1)
+        self.assertLess(time.time() - t0, 8, "the wall-clock deadline must kill the hung run")
+        self.assertEqual(cm.exception.error_class, "timeout")
+        self.assertTrue(self.c.claude_blocked("scan"))
+        self.assertIsNone(self.c.claude_blocked("prep"))
+
+    def test_budget_exceeded_is_other_but_still_costed(self):
+        h = self.expect_failure("budget", "other")
+        self.assertIsNone(h.get("blocked_until"))
+        self.assertIsNone(self.c.claude_blocked("scan"))
+        self.assertEqual(json.loads(read_file(self.home, ".jarvis/state/claude-cost.jsonl"))["usd"], 0.41)
+
+    def test_a_success_lifts_the_block(self):
+        self.expect_failure("auth", "auth")
+        set_mode(self.home, "ok")
+        self.run_job("prep", log_fn=lambda m: None)
+        self.assertIsNone(self.c.claude_blocked("scan"))
+        self.assertIsNone(self.c.claude_blocked("prep"))
+
+    def test_an_expired_block_does_not_block(self):
+        self.c.write_json(self.health, {"error_class": "auth", "blocked_until": "2020-01-01T00:00:00+00:00", "jobs": {}})
+        self.assertIsNone(self.c.claude_blocked("prep"))
 
 
 if __name__ == "__main__":

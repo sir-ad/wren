@@ -15,7 +15,7 @@ Rules: work facts only, each with its source link and a short verbatim quote. No
 judgements about people. Items expire after 14 days. Claude runs read-only with an explicit tool list.
 State: ~/.jarvis/state/radar.json   Competitors: ~/.jarvis/competitors.txt   Battle cards: ~/.jarvis/knowledge/competitors.md
 """
-import fcntl, hashlib, json, os, re, signal, subprocess, sys, time
+import fcntl, hashlib, json, os, re, subprocess, sys
 from datetime import datetime, timedelta
 
 os.umask(0o077)
@@ -27,16 +27,9 @@ LOCK = os.path.join(STATE, ".radar.lock")
 COMPETITORS = os.path.join(HOME, ".jarvis", "competitors.txt")
 BATTLE = os.path.join(HOME, ".jarvis", "knowledge", "competitors.md")
 BRIEF = os.path.join(HOME, ".jarvis", "knowledge", "brief.md")
-CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
-# no hooks, only needed connectors. The voice workspace (projectDir) holds it; a checkout keeps it in runtime/.
-_BIN = os.path.dirname(os.path.realpath(__file__))
-VOICE_SETTINGS = next((p for p in (os.path.join(HOME, ".jarvis", "workspace", "voice-settings.json"),
-                                   os.path.join(_BIN, "..", "runtime", "voice-settings.json"),
-                                   os.path.join(_BIN, "..", "voice-settings.json")) if os.path.exists(p)),
-                      os.path.join(HOME, ".jarvis", "workspace", "voice-settings.json"))
 MEETING_STATE = os.path.join(STATE, "meeting.json")
 sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
-from jarvis_common import setting  # noqa: E402
+from jarvis_common import run_claude, setting  # noqa: E402
 MODEL = setting("agents.radarModel", "sonnet", env="JARVIS_RADAR_MODEL")
 
 SCAN_EVERY_H = 2
@@ -155,50 +148,6 @@ def user_active():
         return any(v != "0" for v in vals.values())
     except Exception:  # noqa: BLE001
         return True
-
-
-def run_deadline(args, timeout, **kw):
-    """subprocess.run(timeout=) counts only awake time (monotonic clock), so a run can stretch across a Mac
-    sleep (a 600 s scan took 952 s). Enforce a wall-clock deadline and kill the whole process group."""
-    deadline = time.time() + timeout
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         start_new_session=True, **kw)
-    while True:
-        try:
-            out, err = p.communicate(timeout=max(1, min(10, deadline - time.time())))
-            return subprocess.CompletedProcess(args, p.returncode, out, err)
-        except subprocess.TimeoutExpired:
-            if time.time() < deadline:
-                continue
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            p.communicate()
-            raise subprocess.TimeoutExpired(args, timeout)
-
-
-def run_claude(prompt, tools, max_turns, timeout):
-    env = {
-        "HOME": HOME, "USER": os.environ.get("USER", ""), "LOGNAME": os.environ.get("USER", ""),
-        "PATH": f"/opt/homebrew/bin:/usr/local/bin:{HOME}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        "NODE_EXTRA_CA_CERTS": os.path.join(HOME, ".config", "certs", "cloudflare-gateway.pem"),
-        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
-    }
-    args = [CLAUDE, "-p", prompt, "--output-format", "json", "--model", MODEL,
-            "--max-turns", str(max_turns), "--allowedTools", ",".join(tools)]
-    if os.path.exists(VOICE_SETTINGS):
-        args += ["--settings", VOICE_SETTINGS]
-    t0 = time.time()
-    p = run_deadline(args, timeout, cwd=STATE, env=env, stdin=subprocess.DEVNULL)
-    try:
-        out = json.loads(p.stdout)
-    except json.JSONDecodeError:
-        raise RuntimeError(f"claude exited {p.returncode}: {(p.stdout or p.stderr)[:300]}")
-    if out.get("is_error"):
-        raise RuntimeError(f"claude error: {str(out.get('result'))[:300]}")
-    log(f"claude[{MODEL}] ok in {time.time() - t0:.0f}s, {out.get('num_turns')} turns, cost ${out.get('total_cost_usd', 0):.3f}")
-    return out.get("result", "")
 
 
 # ---------------------------------------------------------------- the radar file
@@ -395,7 +344,7 @@ Reply with ONLY a JSON object:
   "priority": "high|normal"}}],
  "resolved": ["<ids from the list above that are now done>"]}}
 At most 8 items, best first. If nothing qualifies, return {{"items": [], "resolved": []}}."""
-    text = run_claude(prompt, SCAN_TOOLS, max_turns=22, timeout=600)
+    text = run_claude(prompt, MODEL, SCAN_TOOLS, "scan", max_turns=22, timeout=600, log_fn=log)
     res = extract_json(text)
     items = [c for c in (clean_item(x, "Teams") for x in res.get("items") or []) if c]
     # A signal must point at a real message (link) or carry a real quote.
@@ -434,7 +383,7 @@ Reply with ONLY a JSON object:
   "priority": "high|normal"}}],
  "battlecard": {{"<competitor>": [{{"date": "<YYYY-MM-DD>", "fact": "<max 160 chars>", "url": "<https URL>"}}]}}}}
 At most 12 items, best first. "priority" high only for something that directly threatens deals (e.g. a launch in a module Acme leads)."""
-    text = run_claude(prompt, PULSE_TOOLS, max_turns=30, timeout=900)
+    text = run_claude(prompt, MODEL, PULSE_TOOLS, "pulse", max_turns=30, timeout=900, log_fn=log)
     res = extract_json(text)
     items = [c for c in (clean_item(x, "Web") for x in res.get("items") or []) if c and c["url"]]
     # Battle-card facts also belong on the Market lane (the model often files them only there).

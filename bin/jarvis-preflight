@@ -10,7 +10,7 @@ State: ~/.jarvis/preflight/  (agenda.json, prepped.json, preflight.log)
 Claude runs read-only: only calendar/people/mail/Teams search, Jira/Confluence
 search+read, and read-only sqlite on Meetily's database are allowed.
 """
-import fcntl, json, os, re, signal, subprocess, sys, time
+import fcntl, json, os, re, subprocess, sys
 from datetime import datetime, timedelta, timezone
 
 os.umask(0o077)
@@ -20,7 +20,6 @@ AGENDA = os.path.join(DIR, "agenda.json")
 PREPPED = os.path.join(DIR, "prepped.json")
 LOG = os.path.join(DIR, "preflight.log")
 LOCK = os.path.join(DIR, ".lock")
-CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
 CARD = os.path.join(HOME, ".local", "bin", "jarvis-card")
 MEETILY_DB = os.path.join(HOME, "Library", "Application Support", "com.meetily.ai", "meeting_minutes.sqlite")
 
@@ -29,7 +28,7 @@ COUNTDOWN_MIN = 15     # show the countdown card from this many minutes before
 AGENDA_MAX_AGE = 120   # minutes before the agenda is refreshed
 WORK_HOURS = (8, 20)   # local hours; outside these, tick does nothing
 sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
-from jarvis_common import setting  # noqa: E402
+from jarvis_common import run_claude, setting  # noqa: E402
 AGENDA_MODEL = setting("agents.agendaModel", "haiku", env="JARVIS_AGENDA_MODEL")
 PREP_MODEL = setting("agents.prepModel", "sonnet", env="JARVIS_PREP_MODEL")
 
@@ -154,51 +153,6 @@ def user_active():
         return True
 
 
-def run_deadline(args, timeout, **kw):
-    """subprocess.run(timeout=) counts only awake time, so a call could stretch across a Mac sleep (a 240 s
-    agenda fetch took 1891 s and held the lock 31 min). Enforce a wall-clock deadline, kill the process group."""
-    deadline = time.time() + timeout
-    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                         start_new_session=True, **kw)
-    while True:
-        try:
-            out, err = p.communicate(timeout=max(1, min(10, deadline - time.time())))
-            return subprocess.CompletedProcess(args, p.returncode, out, err)
-        except subprocess.TimeoutExpired:
-            if time.time() < deadline:
-                continue
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except OSError:
-                pass
-            p.communicate()
-            raise subprocess.TimeoutExpired(args, timeout)
-
-
-def run_claude(prompt, model, max_turns, timeout, meta=None):
-    env = {
-        "HOME": HOME, "USER": os.environ.get("USER", ""), "LOGNAME": os.environ.get("USER", ""),
-        "PATH": f"/opt/homebrew/bin:/usr/local/bin:{HOME}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-        "NODE_EXTRA_CA_CERTS": os.path.join(HOME, ".config", "certs", "cloudflare-gateway.pem"),
-        "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
-    }
-    args = [CLAUDE, "-p", prompt, "--output-format", "json", "--model", model,
-            "--max-turns", str(max_turns), "--allowedTools", ",".join(READ_ONLY_TOOLS)]
-    os.makedirs(DIR, exist_ok=True)
-    t0 = time.time()
-    p = run_deadline(args, timeout, cwd=DIR, env=env, stdin=subprocess.DEVNULL)
-    try:
-        out = json.loads(p.stdout)
-    except json.JSONDecodeError:
-        raise RuntimeError(f"claude exited {p.returncode}: {(p.stdout or p.stderr)[:300]}")
-    if out.get("is_error"):
-        raise RuntimeError(f"claude error: {str(out.get('result'))[:300]}")
-    log(f"claude[{model}] ok in {time.time() - t0:.0f}s, cost ${out.get('total_cost_usd', 0):.3f}")
-    if meta is not None:
-        meta["num_turns"] = out.get("num_turns") or 0
-    return out.get("result", "")
-
-
 def card(*args):
     subprocess.run([CARD, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
 
@@ -224,7 +178,7 @@ Reply with ONLY a JSON object (no prose, no code fence):
  "isCancelled": <true|false>}}, ...]}}
 Use only values from the tool results. If there are no meetings, reply {{"calendar_tool_ok": true, "meetings": []}}."""
     meta = {}
-    text = run_claude(prompt, AGENDA_MODEL, max_turns=6, timeout=240, meta=meta)
+    text = run_claude(prompt, AGENDA_MODEL, READ_ONLY_TOOLS, "agenda", max_turns=6, timeout=240, meta=meta, log_fn=log)
     body = text.strip()
     reply = extract_json(text, "[" if body.find("[") >= 0 and (body.find("{") < 0 or body.find("[") < body.find("{")) else "{")
     meetings = reply.get("meetings") if isinstance(reply, dict) else reply
@@ -403,7 +357,7 @@ Reply with ONLY a JSON object (no prose, no code fence):
             "url": "<https link from tool results, or null>", "body": "<optional, max 400 chars>",
             "status": "<Jira status, for jira cards>", "updated": "<Jira last-updated ISO date, for jira cards>"}}]}}
 At most 4 cards, most useful first. Use kind "artifact" for Confluence pages and documents."""
-    text = run_claude(prompt, PREP_MODEL, max_turns=16, timeout=420)
+    text = run_claude(prompt, PREP_MODEL, READ_ONLY_TOOLS, "prep", max_turns=16, timeout=420, log_fn=log)
     res = extract_json(text, "{")
     e = parse_dt(m["end"])
     ttl = max(5, int((e - now_local()).total_seconds() // 60) + 30)

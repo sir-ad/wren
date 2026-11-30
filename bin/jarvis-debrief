@@ -167,7 +167,7 @@ Reply with ONLY a JSON object (no prose, no code fence):
    {{"type": "email", "title": "<max 45 chars>", "to": ["<email from tool results>"], "subject": "...", "body": "<plain text, short>"}},
    {{"type": "note", "title": "<max 45 chars>", "body": "<plain text>"}} ]}}
 Never invent issue keys, project keys, email addresses or decisions. If unsure of a project key, use a "note" instead of "jira_new"."""
-    text = J.run_claude(prompt, MODEL, J.READ_TOOLS, max_turns=16, timeout=480)
+    text = J.run_claude(prompt, MODEL, J.READ_TOOLS, "debrief", max_turns=16, timeout=480)
     return J.extract_json(text, "{")
 
 
@@ -247,7 +247,7 @@ Get the cloudId with getAccessibleAtlassianResources first. Do not change the wo
 {json.dumps(spec, ensure_ascii=False)}
 Reply with ONLY JSON: {{"key": "<issue key>", "url": "<browse url>"}}"""
     tools = [J.ATL + "getAccessibleAtlassianResources", J.ATL + "createJiraIssue"]
-    return J.extract_json(J.run_claude(prompt, "sonnet", tools, max_turns=4, timeout=240), "{")
+    return J.extract_json(J.run_claude(prompt, "sonnet", tools, "approve", max_turns=4, timeout=240), "{")
 
 
 def jira_comment(dr):
@@ -259,7 +259,7 @@ COMMENT:
 {dr.get('comment', '')}
 Reply with ONLY JSON: {{"key": "{dr['issueKey']}", "url": "<browse url of the issue>"}}"""
     tools = [J.ATL + "getAccessibleAtlassianResources", J.ATL + "addOrEditJiraIssueComment"]
-    return J.extract_json(J.run_claude(prompt, "sonnet", tools, max_turns=4, timeout=240), "{")
+    return J.extract_json(J.run_claude(prompt, "sonnet", tools, "approve", max_turns=4, timeout=240), "{")
 
 
 def open_email(dr):

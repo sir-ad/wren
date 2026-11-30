@@ -128,7 +128,7 @@ def run(force=False):
         with open(ATTEMPT, "w") as f:
             f.write(time.strftime("%Y-%m-%dT%H:%M:%S"))
         t0 = time.time()
-        out = run_claude(PROMPT.format(sources=local_sources()), "sonnet", LEARN_TOOLS,
+        out = run_claude(PROMPT.format(sources=local_sources()), "sonnet", LEARN_TOOLS, "learn",
                          max_turns=40, timeout=1500)
         data = extract_json(out, "{")
         if not isinstance(data, dict):

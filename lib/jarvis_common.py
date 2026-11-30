@@ -1,12 +1,15 @@
-"""Shared helpers for jarvis-preflight and jarvis-debrief."""
-import fcntl, json, os, re, subprocess, sys, tempfile, time
+"""Shared helpers for the jarvis-* background jobs (preflight, radar, learn, debrief) and the CLIs."""
+import fcntl, json, os, re, signal, subprocess, sys, tempfile, time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 os.umask(0o077)  # everything Jarvis writes is private to you
 
 HOME = os.path.expanduser("~")
 JARVIS = os.path.join(HOME, ".jarvis")
+STATE = os.path.join(JARVIS, "state")
+CLAUDE_HEALTH = os.path.join(STATE, "claude-health.json")
+CLAUDE_COST = os.path.join(STATE, "claude-cost.jsonl")
 LOG = os.path.join(JARVIS, "jarvis.log")
 ACTIONS = os.path.join(JARVIS, "actions.log")
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
@@ -113,27 +116,181 @@ def short_id(mid):
     return re.sub(r"[^A-Za-z0-9]", "", str(mid))[-10:] or "m"
 
 
-def run_claude(prompt, model, tools, max_turns=12, timeout=420, cwd=None):
+# --- Headless Claude: the one way every background job calls `claude -p` -------------------------------------
+# Spend cap per job in USD, passed as --max-budget-usd (audit F12). An unknown job gets DEFAULT_BUDGET_USD.
+JOB_BUDGET_USD = {"agenda": 0.05, "prep": 0.40, "scan": 0.40, "pulse": 0.80, "debrief": 0.50, "approve": 0.15,
+                  "learn": 2.00}
+DEFAULT_BUDGET_USD = 0.50
+# How long a failure keeps Claude marked blocked (minutes). auth, limit and network hit every job (one login, one
+# plan, one connection); a timeout only blocks the job that hit it.
+BLOCK_MINUTES = {"auth": 30, "limit": 120, "network": 10, "timeout": 15}
+GLOBAL_BLOCKS = ("auth", "limit", "network")
+
+
+class ClaudeError(RuntimeError):
+    """A failed `claude -p`. error_class is auth|limit|timeout|network, or "other" (a bad reply, max turns, budget)."""
+
+    def __init__(self, message, error_class="other"):
+        super().__init__(message)
+        self.error_class = error_class
+
+
+def classify_error(text):
+    t = str(text or "").lower()
+    if re.search(r"authenticat|oauth|/login|log ?in again|not logged in|invalid api key|unauthorized|\b401\b", t):
+        return "auth"
+    if re.search(r"usage limit|limit reached|weekly limit|5-hour limit|rate.?limit|quota|\b429\b", t):
+        return "limit"
+    if re.search(r"econn|enotfound|etimedout|getaddrinfo|fetch failed|network|offline|socket|overloaded|\b50[234]\b", t):
+        return "network"
+    return "other"
+
+
+def voice_settings_path():
+    """The settings file that switches hooks off and keeps only the needed connectors. The voice workspace holds it
+    (projectDir); a checkout keeps it in runtime/. None when neither exists."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for p in (os.path.join(JARVIS, "workspace", "voice-settings.json"),
+              os.path.join(here, "..", "runtime", "voice-settings.json"),
+              os.path.join(here, "..", "voice-settings.json")):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def run_deadline(args, timeout, input=None, **kw):
+    """subprocess.run(timeout=) counts only awake time (monotonic clock), so a run can stretch across a Mac sleep
+    (a 240 s agenda fetch took 1891 s, a 1500 s learn run 89 min). Enforce a wall-clock deadline instead and kill
+    the whole process group."""
+    deadline = time.time() + timeout
+    p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         start_new_session=True, **kw)
+    while True:
+        try:
+            out, err = p.communicate(input, timeout=max(1, min(10, deadline - time.time())))
+            return subprocess.CompletedProcess(args, p.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            input = None   # already written to the pipe by the first communicate()
+            if time.time() < deadline:
+                continue
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.communicate()
+            raise subprocess.TimeoutExpired(args, timeout)
+
+
+def claude_blocked(job=None):
+    """{"error_class", "blocked_until"} while Claude is marked unavailable for `job` (or for everything), else None.
+    Jobs call this first and skip silently: a spawn that is certain to fail only wastes a Node start and fills logs."""
+    h = read_json(CLAUDE_HEALTH, {})
+    n = datetime.now().astimezone()
+    for entry in (h, (h.get("jobs") or {}).get(job) or {}):
+        until = parse_dt(entry.get("blocked_until"))
+        if until and until > n:
+            return {"error_class": entry.get("error_class"), "blocked_until": entry["blocked_until"]}
+    return None
+
+
+def _note_health(job, error_class=None):
+    """claude-health.json: per job `last_ok`, `error_class`, `blocked_until`, plus the same two fields at the top
+    level while the whole of Claude is blocked (auth, limit, network). Any success lifts the whole-Claude block."""
+    n = datetime.now().astimezone()
+    try:
+        with file_lock("claude-health"):
+            h = read_json(CLAUDE_HEALTH, {})
+            entry = (h.setdefault("jobs", {})).setdefault(job, {})
+            if error_class is None:
+                entry.update({"last_ok": n.isoformat(timespec="seconds"), "error_class": None, "blocked_until": None})
+                h["error_class"], h["blocked_until"] = None, None
+                for other in h["jobs"].values():   # it works again for everyone; a job's own timeout block stays
+                    if other.get("error_class") in GLOBAL_BLOCKS:
+                        other["blocked_until"] = None
+            else:
+                until = (n + timedelta(minutes=BLOCK_MINUTES.get(error_class, 0))).isoformat(timespec="seconds") \
+                    if error_class in BLOCK_MINUTES else None
+                entry.update({"error_class": error_class, "blocked_until": until,
+                              "last_error": n.isoformat(timespec="seconds")})
+                if error_class in GLOBAL_BLOCKS:
+                    h["error_class"], h["blocked_until"] = error_class, until
+            write_json(CLAUDE_HEALTH, h)
+    except OSError:
+        pass   # health bookkeeping must never fail the job itself
+
+
+def _note_cost(job, model, out):
+    u = out.get("usage") or {}
+    rec = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "job": job, "model": model,
+           "in": u.get("input_tokens") or 0, "cw": u.get("cache_creation_input_tokens") or 0,
+           "cr": u.get("cache_read_input_tokens") or 0, "out": u.get("output_tokens") or 0,
+           "usd": round(float(out.get("total_cost_usd") or 0), 4), "turns": out.get("num_turns") or 0}
+    try:
+        os.makedirs(STATE, exist_ok=True)
+        with open(CLAUDE_COST, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+    except OSError:
+        pass
+
+
+def run_claude(prompt, model, tools, job, max_turns=12, timeout=420, budget=None, meta=None, log_fn=None):
+    """One headless `claude -p` for a background job; returns the reply text or raises ClaudeError.
+
+    Locked down because prompts hold mail, chat, invite and transcript text (docs/SAFETY.md): `tools` is the whole
+    allow-list (`[]` = tools off, for untrusted text); the voice settings switch hooks off; no user, project or local
+    settings; no session file; JARVIS_INTERNAL so jarvis-agent ignores the run. `job` names the spend cap
+    (JOB_BUDGET_USD) and the rows in claude-health.json and claude-cost.jsonl. `meta`, if given, gets num_turns."""
     env = {
         "HOME": HOME, "USER": os.environ.get("USER", ""), "LOGNAME": os.environ.get("USER", ""),
         "PATH": f"/opt/homebrew/bin:/usr/local/bin:{HOME}/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         "NODE_EXTRA_CA_CERTS": os.path.join(HOME, ".config", "certs", "cloudflare-gateway.pem"),
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
+        "JARVIS_INTERNAL": "1",
+        # One-shot jobs pay the 1 h prompt-cache write (2x input price) and never reuse it (audit F12). Try
+        # "5m" once `claude` works again and keep it only if `cw` cost in claude-cost.jsonl drops. Not measurable
+        # while the login is expired, so it stays off:
+        # "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m",
     }
-    cwd = cwd or os.path.join(JARVIS, "work")
+    cwd = os.path.join(JARVIS, "work")
     os.makedirs(cwd, exist_ok=True)
-    args = [CLAUDE, "-p", prompt, "--output-format", "json", "--model", model,
-            "--max-turns", str(max_turns), "--allowedTools", ",".join(tools)]
+    # --tools picks the built-ins (ToolSearch is how deferred connector tools get loaded); --allowedTools names
+    # what may run without a prompt, connector tools included. The prompt goes on stdin: both flags take lists, and
+    # it keeps mail text out of `ps`.
+    builtin = [t for t in tools if not t.startswith("mcp__")]
+    args = [CLAUDE, "-p", "--output-format", "json", "--model", model, "--max-turns", str(max_turns),
+            "--max-budget-usd", f"{budget if budget is not None else JOB_BUDGET_USD.get(job, DEFAULT_BUDGET_USD):.2f}",
+            "--no-session-persistence", "--setting-sources", "",
+            "--tools", ",".join((builtin + ["ToolSearch"]) if tools else []), "--allowedTools", ",".join(tools)]
+    settings = voice_settings_path()
+    if settings:
+        args += ["--settings", settings]
     t0 = time.time()
-    p = subprocess.run(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                       capture_output=True, text=True, timeout=timeout)
+    try:
+        p = run_deadline(args, timeout, input=prompt, cwd=cwd, env=env)
+    except subprocess.TimeoutExpired:
+        _note_health(job, "timeout")
+        raise ClaudeError(f"claude timed out after {timeout}s", "timeout")
+    except OSError as ex:
+        raise ClaudeError(f"claude could not start: {ex}")
     try:
         out = json.loads(p.stdout)
     except json.JSONDecodeError:
-        raise RuntimeError(f"claude exited {p.returncode}: {(p.stdout or p.stderr)[:300]}")
-    if out.get("is_error"):
-        raise RuntimeError(f"claude error: {str(out.get('result'))[:300]}")
-    log(f"claude[{model}] ok in {time.time() - t0:.0f}s, cost ${out.get('total_cost_usd', 0):.3f}")
+        text = (p.stdout or p.stderr)[:300]
+        cls = classify_error(text)
+        _note_health(job, cls)
+        raise ClaudeError(f"claude exited {p.returncode}: {text}", cls)
+    if isinstance(out, dict) and out.get("usage") is not None:
+        _note_cost(job, model, out)
+    if not isinstance(out, dict) or out.get("is_error"):
+        text = str((out.get("result") or out.get("subtype")) if isinstance(out, dict) else out)[:300]
+        cls = classify_error(text)
+        _note_health(job, cls)
+        raise ClaudeError(f"claude error: {text}", cls)
+    _note_health(job)
+    (log_fn or log)(f"claude[{model}] {job} ok in {time.time() - t0:.0f}s, {out.get('num_turns')} turns, "
+                    f"cost ${out.get('total_cost_usd', 0):.3f}")
+    if meta is not None:
+        meta["num_turns"] = out.get("num_turns") or 0
     return out.get("result", "")
 
 
