@@ -3,8 +3,10 @@
 the app queued (auto memory), asks Haiku for a strict JSON list of changes to MEMORY.md, checks every
 change in code, backs MEMORY.md up, applies it and writes a dream note.
 
-    jarvis-dream                    dream for today (what the 03:30 LaunchAgent runs)
-    jarvis-dream --date 2026-11-23  dream for another day
+    jarvis-dream                    dream for the day that just ended: yesterday when run before 12:00 (the 03:30
+                                    LaunchAgent), today otherwise; skipped when that day was already dreamed and
+                                    nothing new was logged since
+    jarvis-dream --date 2026-11-23  dream for another day (always runs)
     jarvis-dream --dry-run          print the summary and the diff; write nothing, back nothing up
     jarvis-dream --plan-json F      use a saved model answer instead of calling claude (tests, review)
     jarvis-dream undo 2026-11-24    restore MEMORY.md from the backup taken before that night
@@ -111,8 +113,24 @@ STOP_STEMS = {"user", "the", "and", "for", "has", "are", "his", "her", "its", "w
               "with", "from", "uses", "want", "like", "base", "alwa", "usua", "abou", "whic", "wher", "bein"}
 
 
-def today():
-    return datetime.date.today().isoformat()
+def default_date(now=None):
+    """The day to dream about when --date isn't given. The 03:30 job runs when the day has barely started, so
+    before 12:00 it reads the day that just ended (audit F07: it used to read 3 entries from 00:00-03:42)."""
+    now = now or datetime.datetime.now()
+    day = now.date() - datetime.timedelta(days=1) if now.hour < 12 else now.date()
+    return day.isoformat()
+
+
+def already_dreamed(date, source_ids):
+    """True when a dream record for `date` exists and every source id available now was in it (the logs are
+    append-only, so ids are stable). A late run that dreamed a partial day still lets the next run pick up the
+    evening; an undone dream is not redone behind the user's back."""
+    try:
+        with open(os.path.join(DREAMS, date + ".json"), encoding="utf-8") as f:
+            seen = set(json.load(f).get("sources") or [])
+    except (OSError, ValueError, AttributeError):
+        return False
+    return set(source_ids) <= seen
 
 
 def read_lines(path):
@@ -471,13 +489,17 @@ def rotate_candidates(now):
 
 # MARK: the dream
 
-def dream(date, dry_run, plan_json=None):
+def dream(date, dry_run, plan_json=None, only_new=False):
+    """only_new: the automatic run (no --date): skip a day whose log has nothing the last dream hadn't seen."""
     entries = day_entries(date)
     cands = candidate_entries(date)
     lines = read_lines(MEM_PATH)
     current = facts(lines)
     if not entries and not cands:
         print(f"Nothing to dream about on {date}: no exchanges or candidates.")
+        return 0
+    if only_new and not dry_run and already_dreamed(date, [sid for sid, _, _ in entries + cands]):
+        print(f"Already dreamed {date}: nothing new since.")
         return 0
 
     if plan_json:
@@ -636,13 +658,14 @@ def main(argv):
         a = p.parse_args(argv[1:])
         return undo(a.date)
     p = argparse.ArgumentParser(prog="jarvis-dream", description=__doc__.split("\n")[1])
-    p.add_argument("--date", default=today(), help="day to dream about (YYYY-MM-DD, default today)")
+    p.add_argument("--date", default=None,
+                   help="day to dream about (YYYY-MM-DD; default: yesterday before 12:00, else today)")
     p.add_argument("--dry-run", action="store_true", help="print the summary and diff; write nothing")
     p.add_argument("--plan-json", help="use a saved model answer instead of calling claude")
     a = p.parse_args(argv)
-    if not DATE_RE.fullmatch(a.date):
+    if a.date is not None and not DATE_RE.fullmatch(a.date):
         p.error("--date must be YYYY-MM-DD")
-    return dream(a.date, a.dry_run, a.plan_json)
+    return dream(a.date or default_date(), a.dry_run, a.plan_json, only_new=a.date is None)
 
 
 if __name__ == "__main__":
