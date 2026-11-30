@@ -1,5 +1,13 @@
 #!/bin/zsh
 # screenpipe with Jarvis privacy limits (see ~/Projects/jarvis/README.md)
+# launchd sends stdout and stderr to the agent log. Keep it under 1 MB: no ANSI colour, and at launch
+# an oversized log moves to .1 and this process reopens a fresh one (audit F33: 3.1 MB, never rotated).
+LOG="$HOME/.screenpipe/jarvis-agent.log"
+export NO_COLOR=1 RUST_LOG_STYLE=never
+if [[ -f "$LOG" && "$(stat -f %z "$LOG")" -gt 1048576 ]]; then
+  mv -f "$LOG" "$LOG.1"
+  exec >>"$LOG" 2>&1
+fi
 exec "$HOME/.local/bin/screenpipe" record \
   --disable-telemetry \
   --use-pii-removal true --pii-backend local \

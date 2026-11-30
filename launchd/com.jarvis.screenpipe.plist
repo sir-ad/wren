@@ -25,6 +25,8 @@
   <dict>
     <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     <key>HOME</key><string>__JARVIS_HOME__</string>
+    <key>NO_COLOR</key><string>1</string>
+    <key>RUST_LOG_STYLE</key><string>never</string>
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
