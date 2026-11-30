@@ -37,6 +37,23 @@ enum FastActions {
         return FileManager.default.isExecutableFile(atPath: p) ? p : nil
     }
 
+    /// `jarvis-do awake` arguments for "caffeine on/off [for N minutes|hours]". The duration is parsed here, never by a
+    /// model: "30 minutes" → 30m, "2 hours" → 2h, "an hour" → 1h, "half an hour" → 30m, "1.5 hours" → 90m. Nil (so Claude
+    /// decides) when a duration was said but isn't one of those, is under a minute or over a day, or goes with "off".
+    static func awakeArgs(on: Bool, duration: String) -> [String]? {
+        let d = duration.lowercased().trimmingCharacters(in: .whitespaces)
+        if d.isEmpty { return ["awake", on ? "on" : "off"] }
+        guard on, let re = try? NSRegularExpression(pattern: #"^(\d+(?:\.\d+)?|an?|half an?) ?(minutes?|mins?|m|hours?|hrs?|h)$"#),
+              let r = re.firstMatch(in: d, range: NSRange(d.startIndex..., in: d)),
+              let nr = Range(r.range(at: 1), in: d), let ur = Range(r.range(at: 2), in: d) else { return nil }
+        let word = String(d[nr])
+        let n = word == "half a" || word == "half an" ? 0.5 : (Double(word) ?? 1)
+        let minutes = (d[ur].hasPrefix("h") ? n * 60 : n).rounded()
+        guard minutes >= 1, minutes <= 1440 else { return nil }
+        let m = Int(minutes)
+        return ["awake", m % 60 == 0 ? "\(m / 60)h" : "\(m)m"]
+    }
+
     /// Strict patterns only: a false positive would do the wrong thing on the user's Mac.
     static func parse(_ raw: String) -> FastAction? {
         var t = raw.trimmingCharacters(in: .whitespacesAndNewlines) // case kept for notes and reminders
@@ -62,6 +79,14 @@ enum FastActions {
         if let g = m(#"(google|search (the web|google|online) for) (.{3,})"#) {
             let q = g[3].addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? g[3]
             return a(["open", "https://www.google.com/search?q=\(q)"])
+        }
+        // "turn on caffeine", "keep awake for 2 hours", "stop caffeine": the Mac stays awake, no model (audit F10).
+        // Before the app-launch pattern below, which would open a Caffeine app if one is installed.
+        if let g = m(#"(turn on|turn off|start|stop|enable|disable|keep) (the )?(caffeine|keep awake|stay awake)(?: for (.+))?"#)
+            ?? m(#"(turn) (the )?(caffeine|keep awake|stay awake) (on|off)"#) {
+            let verb = g[1].lowercased()
+            let on = verb == "turn" ? g[4].lowercased() == "on" : ["turn on", "start", "enable", "keep"].contains(verb)
+            return awakeArgs(on: on, duration: verb == "turn" ? "" : g[4]).map(a)
         }
         // "open Bluetooth settings", "switch to the Downloads window", "open report.pdf in Preview": deep links and
         // window/tab switches, before the app-launch pattern below claims them.

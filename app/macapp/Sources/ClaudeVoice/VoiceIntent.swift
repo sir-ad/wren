@@ -23,6 +23,8 @@ enum VoiceIntent {
         "dark_on": "Turn dark mode on", "dark_off": "Turn dark mode off (light mode)",
         "lock": "Lock the Mac's screen", "screenshot": "Take a screenshot",
         "wifi_on": "Turn Wi-Fi on", "wifi_off": "Turn Wi-Fi off",
+        "awake_on": "Keep the Mac awake (caffeine, stay awake, stop it sleeping), now or for a while",
+        "awake_off": "Stop keeping the Mac awake (turn caffeine off, let it sleep again)",
         "fullscreen": "Make the current window full screen", "minimize": "Minimise or hide the current window",
         "close_window": "Close the current window", "timer": "Start a countdown timer",
         "reminder": "Create a reminder", "note": "Write a note", "shortcut": "Run one of the user's Shortcuts",
@@ -53,7 +55,7 @@ enum VoiceIntent {
     static func decide(_ text: String) -> FastAction? {
         let qs: [String: [String: Any]] = [
             "kind": Jev.choice("The user said `utterance` to a voice assistant on their Mac. What is it?", [
-                "mac_control": "A command to control the Mac itself right now: apps, sound, music playback, dark mode, lock, screenshot, Wi-Fi, windows, a timer, a reminder or a note",
+                "mac_control": "A command to control the Mac itself right now: apps, sound, music playback, dark mode, lock, screenshot, Wi-Fi, windows, keeping it awake, a timer, a reminder or a note",
                 "assistant": "A request for information, analysis, writing, or work about people, meetings, projects, Jira, mail, documents or the web",
                 "chat": "Small talk, thanks, or a reaction with no request"]),
             "action": Jev.choice("Which single Mac action does `utterance` ask for? Answer none unless it literally asks the Mac to do one of these.", actions),
@@ -113,6 +115,15 @@ enum VoiceIntent {
         case "wifi_on" where pa >= 0.9: return mk(["wifi", "on"])
         case "wifi_off" where pa >= 0.95 && work < 0.3: return mk(["wifi", "off"])
         case "close_window" where pa >= 0.95 && work < 0.3: return mk(["window", "close"])
+        case "awake_on" where pa >= 0.85, "awake_off" where pa >= 0.85:
+            // "for 2 hours" is read in code. "until 5", "for the call" or any other wording of a time goes to Claude.
+            var duration = ""
+            if action == "awake_on", let r = lower.range(of: #"\b(for|until|till|up to)\b.*$"#, options: .regularExpression) {
+                guard lower[r].hasPrefix("for ") else { break }
+                duration = String(lower[r].dropFirst(4))
+            }
+            guard let args = FastActions.awakeArgs(on: action == "awake_on", duration: duration) else { break }
+            return mk(args)
         case "timer" where pa >= 0.85:
             // Minutes from the words, in code ("10 minute", "1.5 hours"); none → Claude.
             guard let r = lower.range(of: #"(\d+(\.\d+)?)\s*(minutes?|mins?|hours?|hrs?|h)\b"#, options: .regularExpression) else { break }
@@ -125,5 +136,40 @@ enum VoiceIntent {
         }
         jarvisLog("voice intent: to Claude, below the bar (\(summary))")
         return nil
+    }
+
+    // MARK: Self-check (--intent-check)
+
+    /// The phrasings `--intent-check` runs: the calibration set, plus the caffeine verbs (audit F10).
+    static let checkPhrases = ["fire up teams", "turn it down a notch", "go back a track", "set a 10 minute timer for tea", "volume to 40",
+                               "start 4b gestures", "pause the deploy for ABC-4155", "quit everything except teams", "open teams and message Ken",
+                               "lock the scope for the NFR", "what's on my calendar",
+                               "keep my mac awake", "keep my mac awake for 2 hours", "stop it from sleeping", "let the mac sleep again",
+                               "keep the mac awake until five"]
+
+    /// Phrases the strict FastActions pattern must turn into `jarvis-do awake …`, and ones it must leave to the models.
+    /// Pure code, so it runs without Jev: (phrase, expected args joined, or nil for "to the models").
+    static let awakeCases: [(String, String?)] = [
+        ("start caffeine", "awake on"), ("turn on the caffeine", "awake on"), ("Jarvis, turn off caffeine please", "awake off"),
+        ("stop keep awake", "awake off"), ("enable stay awake", "awake on"), ("disable the caffeine", "awake off"),
+        ("turn caffeine on", "awake on"), ("start caffeine for 30 minutes", "awake 30m"), ("keep caffeine for 2 hours", "awake 2h"),
+        ("start caffeine for an hour", "awake 1h"), ("start caffeine for half an hour", "awake 30m"),
+        ("start caffeine for 1.5 hours", "awake 90m"), ("turn on caffeine for 90 min", "awake 90m"),
+        ("start caffeine for the call", nil), ("stop caffeine for 5 minutes", nil), ("start caffeine for 3 days", nil),
+        ("start caffeine for 0 minutes", nil), ("start 4b gestures", nil),
+    ]
+
+    /// Prints each phrase's verdict. The caffeine parsing cases need no model and print PASS or FAIL.
+    static func runCheck() {
+        for (phrase, want) in awakeCases {
+            let got = FastActions.parse(phrase)?.args.joined(separator: " ")
+            print("\(got == want ? "PASS" : "FAIL") fast  \(phrase.padding(toLength: 36, withPad: " ", startingAt: 0)) → \(got ?? "nil (to the models)")")
+        }
+        for u in checkPhrases {
+            let ask = worthAsking(u, hasSelection: false)
+            let t = Date()
+            let r = ask ? decide(u) : nil
+            print(String(format: "intent %.2fs  %-34@ → %@", Date().timeIntervalSince(t), u, ask ? (r?.args.joined(separator: " ") ?? "Claude") : "Claude (not asked)"))
+        }
     }
 }
