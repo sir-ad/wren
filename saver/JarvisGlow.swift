@@ -48,15 +48,26 @@ final class JarvisGlowView: ScreenSaverView {
     private var accent = NSColor.white
     private var lastShift = Date()
     private var shiftStep = 0
+    private var isBuilt = false
 
     override init?(frame: NSRect, isPreview: Bool) {
         super.init(frame: frame, isPreview: isPreview)
         animationTimeInterval = 1.0
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        loadSnapshot()
-        build()
+    }
+
+    // The layers, photo and text are built when the saver starts and freed when it stops: legacyScreenSaver
+    // held 2.1 GB after ten days with no teardown (audit F20). A stopped view keeps only its black background.
+    override func startAnimation() {
+        super.startAnimation()
+        if !isBuilt { loadSnapshot(); build(); isBuilt = true }
         update()
+    }
+
+    override func stopAnimation() {
+        super.stopAnimation()
+        if isBuilt { teardown(); isBuilt = false }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -288,6 +299,25 @@ final class JarvisGlowView: ScreenSaverView {
         cornerRight.frame = CGRect(x: b.width / 2, y: m * 0.8, width: b.width / 2 - m, height: 18 * s)
     }
 
+    /// Frees everything build() made: the decoded photo, every layer with its animations, and the text.
+    private func teardown() {
+        photo.contents = nil
+        for l in [photo, shade, light, reactor] { detach(l) }
+        reactorStrokes.removeAll()
+        content.removeFromSuperview()
+        quoteText.stringValue = ""
+        quoteAuthor.stringValue = ""
+        phase = ""
+        photos = []
+    }
+
+    /// Removes a layer and its sublayers from the tree, stopping their animations first.
+    private func detach(_ l: CALayer) {
+        l.sublayers?.forEach { detach($0) }
+        l.removeAllAnimations()
+        l.removeFromSuperlayer()
+    }
+
     // MARK: Ticking
 
     override func animateOneFrame() {
@@ -307,11 +337,12 @@ final class JarvisGlowView: ScreenSaverView {
         }
     }
 
-    /// Downsampled decode (screen size) so a 6K HEIC doesn't cost hundreds of MB.
+    /// Downsampled decode to the screen's pixel size, so a 6K HEIC doesn't cost hundreds of MB.
     private func load(_ url: URL) -> CGImage? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let pixelsPerPoint = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true,
-                                     kCGImageSourceThumbnailMaxPixelSize: Int(max(bounds.width, bounds.height) * 2.2),
+                                     kCGImageSourceThumbnailMaxPixelSize: Int(max(bounds.width, bounds.height) * pixelsPerPoint),
                                      kCGImageSourceCreateThumbnailWithTransform: true]
         return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
     }
