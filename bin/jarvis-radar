@@ -28,7 +28,12 @@ COMPETITORS = os.path.join(HOME, ".jarvis", "competitors.txt")
 BATTLE = os.path.join(HOME, ".jarvis", "knowledge", "competitors.md")
 BRIEF = os.path.join(HOME, ".jarvis", "knowledge", "brief.md")
 CLAUDE = os.path.join(HOME, ".local", "bin", "claude")
-VOICE_SETTINGS = os.path.join(HOME, "Projects", "jarvis", "voice-settings.json")   # no hooks, only needed connectors
+# no hooks, only needed connectors. The voice workspace (projectDir) holds it; a checkout keeps it in runtime/.
+_BIN = os.path.dirname(os.path.realpath(__file__))
+VOICE_SETTINGS = next((p for p in (os.path.join(HOME, ".jarvis", "workspace", "voice-settings.json"),
+                                   os.path.join(_BIN, "..", "runtime", "voice-settings.json"),
+                                   os.path.join(_BIN, "..", "voice-settings.json")) if os.path.exists(p)),
+                      os.path.join(HOME, ".jarvis", "workspace", "voice-settings.json"))
 MEETING_STATE = os.path.join(STATE, "meeting.json")
 sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
 from jarvis_common import setting  # noqa: E402
@@ -37,6 +42,9 @@ MODEL = setting("agents.radarModel", "sonnet", env="JARVIS_RADAR_MODEL")
 SCAN_EVERY_H = 2
 WORK_HOURS = (9, 19)
 KEEP_DAYS = 14
+BACKOFF_OTHER_H = 1      # after an ordinary failure
+BACKOFF_CLAUDE_H = 6     # after an auth or limit failure
+MAX_FAILS_PER_DAY = 3    # consecutive failures that switch a job off until tomorrow
 MARKET_FRESH_DAYS = 35   # the radar is for what's new; older market facts live in the battle cards
 LANES = ("market", "customers", "waiting", "decisions")
 DEFAULT_COMPETITORS = ["Darwinbox", "Keka", "greytHR", "Zoho People", "PeopleStrong", "Zimyo", "factoHR", "sumHR"]
@@ -395,6 +403,7 @@ At most 8 items, best first. If nothing qualifies, return {{"items": [], "resolv
     added = merge(items, res.get("resolved") or [])
     r = load()
     r["last_scan"] = now().isoformat()
+    (r.get("backoff") or {}).pop("scan", None)
     write_json(RADAR, r)
     log(f"scan: {len(items)} signal(s), {added} new")
     return added
@@ -445,6 +454,7 @@ At most 12 items, best first. "priority" high only for something that directly t
     update_battlecards(res.get("battlecard") or {})
     r = load()
     r["last_pulse"] = now().isoformat()
+    (r.get("backoff") or {}).pop("pulse", None)
     write_json(RADAR, r)
     log(f"pulse: {len(items)} market item(s), {added} new")
     return added
@@ -488,6 +498,12 @@ def update_battlecards(facts):
 
 # ---------------------------------------------------------------- commands
 
+def blocked(r, job):
+    """True while `job` is backing off after a failure (see note_failure)."""
+    until = parse_dt((r.get("backoff") or {}).get(job, {}).get("until"))
+    return bool(until) and until > now()
+
+
 def due():
     n = now()
     if n.weekday() >= 5 or not (WORK_HOURS[0] <= n.hour < WORK_HOURS[1]) or in_meeting() or not user_active():
@@ -495,12 +511,41 @@ def due():
     r = load()
     last_pulse = parse_dt(r.get("last_pulse"))
     age = (n - last_pulse) if last_pulse else timedelta(days=99)
-    if age > timedelta(days=9) or (n.weekday() == 0 and age > timedelta(days=6)):   # Mondays, or overdue
+    if (age > timedelta(days=9) or (n.weekday() == 0 and age > timedelta(days=6))) and not blocked(r, "pulse"):   # Mondays, or overdue
         return "pulse"
     last = parse_dt(r.get("last_scan"))
-    if not last or n - last > timedelta(hours=SCAN_EVERY_H):
+    if (not last or n - last > timedelta(hours=SCAN_EVERY_H)) and not blocked(r, "scan"):
         return "scan"
     return ""
+
+
+def failure_class(err):
+    """auth and limit mean Claude itself is unavailable: retrying any job is pointless until the login or the cap is back."""
+    t = str(err).lower()
+    if re.search(r"authenticat|oauth|log ?in|\b401\b|unauthorized", t):
+        return "auth"
+    if re.search(r"limit|quota|usage cap|\b429\b", t):
+        return "limit"
+    return "other"
+
+
+def note_failure(job, err):
+    """Stop the minute tick re-spawning a failing job (audit F01). Backoff: 1 h per job after an ordinary failure,
+    6 h after auth/limit (and for both jobs, since they share one Claude), the rest of the day after 3 in a row."""
+    r = load()
+    n = now()
+    cls = failure_class(err)
+    hours = BACKOFF_CLAUDE_H if cls in ("auth", "limit") else BACKOFF_OTHER_H
+    jobs = ("scan", "pulse") if cls in ("auth", "limit") else (job,)
+    bo = r.setdefault("backoff", {})
+    for j in jobs:
+        fails = int((bo.get(j) or {}).get("fails", 0)) + (1 if j == job else 0)
+        until = n + timedelta(hours=hours)
+        if fails >= MAX_FAILS_PER_DAY:
+            until = (n + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        bo[j] = {"until": until.isoformat(), "fails": fails, "class": cls, "last_try": n.isoformat()}
+    write_json(RADAR, r)
+    return bo[job]["until"]
 
 
 def with_lock(fn, *a):
@@ -517,11 +562,8 @@ def with_lock(fn, *a):
         try:
             return fn(*a)
         except Exception as e:
-            log(f"failed: {e}")
-            r = load()
-            # back off for an hour after a failure so a broken connector doesn't loop
-            r["last_scan"] = (now() - timedelta(hours=SCAN_EVERY_H - 1)).isoformat()
-            write_json(RADAR, r)
+            until = note_failure(fn.__name__, e)
+            log(f"{fn.__name__} failed: {e}; not retrying before {until[:16]}")
             return 0
 
 
