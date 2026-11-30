@@ -28,7 +28,7 @@ COUNTDOWN_MIN = 15     # show the countdown card from this many minutes before
 AGENDA_MAX_AGE = 120   # minutes before the agenda is refreshed
 WORK_HOURS = (8, 20)   # local hours; outside these, tick does nothing
 sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
-from jarvis_common import run_claude, setting  # noqa: E402
+from jarvis_common import CLAUDE_HEALTH, ago, claude_blocked, file_lock, run_claude, setting  # noqa: E402
 AGENDA_MODEL = setting("agents.agendaModel", "haiku", env="JARVIS_AGENDA_MODEL")
 PREP_MODEL = setting("agents.prepModel", "sonnet", env="JARVIS_PREP_MODEL")
 
@@ -208,6 +208,15 @@ Use only values from the tool results. If there are no meetings, reply {{"calend
     return clean
 
 
+def refresh_note(a):
+    """'' when the stored agenda is today's and its last refresh worked; otherwise one line saying how old it is."""
+    failed = parse_dt(a.get("last_failure"))
+    fetched = parse_dt(a.get("fetched_at"))
+    if a.get("date") == now_local().date().isoformat() and not (failed and (not fetched or failed > fetched)):
+        return ""
+    return f"Couldn't refresh the calendar. Last fetched {ago(a.get('fetched_at'), now_local())}."
+
+
 def agenda(force=False):
     a = read_json(AGENDA, {})
     n = now_local()
@@ -218,14 +227,15 @@ def agenda(force=False):
     )
     if stale:
         last_fail = parse_dt(a.get("last_failure"))
-        if not force and last_fail and (n - last_fail) < timedelta(minutes=15):
-            return a.get("meetings", []) if a.get("date") == n.date().isoformat() else []
+        if not force and ((last_fail and (n - last_fail) < timedelta(minutes=15)) or claude_blocked("agenda")):
+            return a.get("meetings", []) if a.get("date") == n.date().isoformat() else []   # backing off: say nothing
         try:
             return fetch_agenda()
         except Exception as ex:  # noqa: BLE001 — back off, keep using what we had
             a["last_failure"] = n.isoformat()
             write_json(AGENDA, a)
-            log(f"agenda fetch failed (retry in 15 min): {ex}")
+            b = claude_blocked("agenda")
+            log(f"agenda fetch failed ({'paused until ' + parse_dt(b['blocked_until']).strftime('%H:%M') if b else 'retry in 15 min'}): {ex}")
             return a.get("meetings", []) if a.get("date") == n.date().isoformat() else []
     return a.get("meetings", [])
 
@@ -428,14 +438,16 @@ def debrief_after_meetings(meetings, n):
                 st["done"] = True
             else:
                 st["gave_up"] = True
-                log(f"debrief: no Meetily notes for '{m['title']}' after {st['tries']} tries; giving up")
+                down = (read_json(CLAUDE_HEALTH, {}).get("jobs") or {}).get("debrief", {})
+                why = f"Claude failed ({down['error_class']})" if down.get("error_class") else "no Meetily notes"
+                log(f"debrief: gave up on '{m['title']}' after {st['tries']} tries: {why}")
             state[m["id"]] = st
             changed = True
             continue
         if not (3 <= since <= 90):
             continue
-        if in_meeting():
-            continue  # the call is still going (overrun, or the next one): debrief when it really ends
+        if in_meeting() or claude_blocked("debrief"):
+            continue  # the call is still going (overrun, or the next one), or Claude is down: don't burn a try
         last = parse_dt(st.get("last_try"))
         if last and (n - last) < timedelta(minutes=5):
             continue
@@ -462,7 +474,7 @@ LEARN = os.path.join(HOME, ".local", "bin", "jarvis-learn")
 
 def learn_if_due(n):
     """Weekly refresh of the team/product knowledge, mid-morning on a weekday, never during a call."""
-    if not (10 <= n.hour < 17) or not os.path.exists(LEARN) or in_meeting():
+    if not (10 <= n.hour < 17) or not os.path.exists(LEARN) or in_meeting() or claude_blocked("learn"):
         return
     if subprocess.run([LEARN, "due"], capture_output=True).returncode == 0:
         spawn([LEARN, "auto"])   # non-blocking lock + 6 h backoff inside, so no pile-ups or retry storms
@@ -480,6 +492,36 @@ def radar_if_due():
         spawn([RADAR, what])   # niced, non-blocking; radar holds its own lock
 
 
+PREP_TRIES = os.path.join(DIR, "prep-tries.json")
+PREP_MAX_TRIES = 2
+PREP_RETRY_MIN = 8   # a prep run can take 7 min (its deadline); don't start a second one beside it
+
+
+def mark_prepped(mid):
+    """Record a finished prep. Done only after success, so a prep lost to an outage is retried inside its window."""
+    with file_lock("preflight-prepped"):
+        prepped = read_json(PREPPED, {})
+        prepped[mid] = now_local().isoformat()
+        write_json(PREPPED, prepped)
+
+
+def prep_may_start(group, prepped, n):
+    """False when the group is already prepped, Claude is blocked, or it was tried recently or twice already."""
+    if any(x["id"] in prepped for x in group) or claude_blocked("prep"):
+        return False
+    tries = read_json(PREP_TRIES, {}).get(group[0]["id"], {})
+    last = parse_dt(tries.get("last"))
+    return tries.get("n", 0) < PREP_MAX_TRIES and not (last and (n - last) < timedelta(minutes=PREP_RETRY_MIN))
+
+
+def note_prep_try(mid, n):
+    with file_lock("preflight-prepped"):
+        tries = {k: v for k, v in read_json(PREP_TRIES, {}).items()
+                 if parse_dt(v.get("last")) and parse_dt(v["last"]).date() == n.date()}
+        tries[mid] = {"n": tries.get(mid, {}).get("n", 0) + 1, "last": n.isoformat()}
+        write_json(PREP_TRIES, tries)
+
+
 def tick():
     n = now_local()
     if n.weekday() >= 5 or not (WORK_HOURS[0] <= n.hour < WORK_HOURS[1]):
@@ -494,17 +536,17 @@ def tick():
         mins = (s - n).total_seconds() / 60
         if -5 <= mins <= COUNTDOWN_MIN:
             countdown(m, also)   # one "Now · A (also: B)" card, never two "Now" cards
-        if -5 <= mins <= LEAD_MIN and m["id"] not in prepped:
-            for x in group:
-                prepped[x["id"]] = n.isoformat()  # mark first so a failure doesn't retry every minute
-            write_json(PREPPED, prepped)
+        if -5 <= mins <= LEAD_MIN and prep_may_start(group, prepped, n):
+            note_prep_try(m["id"], n)
             spawn(["/usr/bin/python3", "-I", os.path.abspath(__file__), "_prep", json.dumps(m)])
     debrief_after_meetings(meetings, n)
     learn_if_due(n)
     radar_if_due()
     # forget yesterday's prep marks
-    if any(parse_dt(v).date() != n.date() for v in prepped.values()):
-        write_json(PREPPED, {k: v for k, v in prepped.items() if parse_dt(v).date() == n.date()})
+    with file_lock("preflight-prepped"):
+        prepped = read_json(PREPPED, {})
+        if any(parse_dt(v).date() != n.date() for v in prepped.values()):
+            write_json(PREPPED, {k: v for k, v in prepped.items() if parse_dt(v).date() == n.date()})
 
 
 def main():
@@ -514,6 +556,7 @@ def main():
         m = json.loads(sys.argv[2])
         try:
             prep(m)
+            mark_prepped(m["id"])
         except Exception as ex:  # noqa: BLE001
             log(f"prep failed for '{m.get('title')}': {ex}")
         return
@@ -532,6 +575,9 @@ def main():
             for m in agenda(force="--force" in sys.argv):
                 print(f"{parse_dt(m['start']).strftime('%H:%M')}–{parse_dt(m['end']).strftime('%H:%M')}  {m['title']}"
                       f"  ({', '.join((m.get('attendees') or [])[:4])})")
+            note = refresh_note(read_json(AGENDA, {}))
+            if note:
+                print(note)
         elif cmd == "prep":
             target = sys.argv[2] if len(sys.argv) > 2 else "next"
             ms = agenda()
@@ -548,7 +594,10 @@ def main():
             print(f"prepped: {ms[0]['title']}  (see the notch)")
         elif cmd == "status":
             a = read_json(AGENDA, {})
-            print(f"agenda fetched {a.get('fetched_at', 'never')}")
+            print(f"agenda last fetched {ago(a.get('fetched_at'), now_local())}")
+            b = claude_blocked("agenda")
+            if b:
+                print(f"Claude is unavailable ({b['error_class']}) until {parse_dt(b['blocked_until']).strftime('%H:%M')}")
             for m in a.get("meetings", []):
                 print(f"  {parse_dt(m['start']).strftime('%H:%M')}  {m['title']}")
             print(f"prepped today: {len(read_json(PREPPED, {}))}")

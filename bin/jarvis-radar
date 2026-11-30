@@ -29,7 +29,7 @@ BATTLE = os.path.join(HOME, ".jarvis", "knowledge", "competitors.md")
 BRIEF = os.path.join(HOME, ".jarvis", "knowledge", "brief.md")
 MEETING_STATE = os.path.join(STATE, "meeting.json")
 sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
-from jarvis_common import run_claude, setting  # noqa: E402
+from jarvis_common import ago, claude_blocked, run_claude, setting  # noqa: E402
 MODEL = setting("agents.radarModel", "sonnet", env="JARVIS_RADAR_MODEL")
 
 SCAN_EVERY_H = 2
@@ -460,16 +460,19 @@ def due():
     r = load()
     last_pulse = parse_dt(r.get("last_pulse"))
     age = (n - last_pulse) if last_pulse else timedelta(days=99)
-    if (age > timedelta(days=9) or (n.weekday() == 0 and age > timedelta(days=6))) and not blocked(r, "pulse"):   # Mondays, or overdue
+    if (age > timedelta(days=9) or (n.weekday() == 0 and age > timedelta(days=6))) \
+            and not blocked(r, "pulse") and not claude_blocked("pulse"):   # Mondays, or overdue
         return "pulse"
     last = parse_dt(r.get("last_scan"))
-    if (not last or n - last > timedelta(hours=SCAN_EVERY_H)) and not blocked(r, "scan"):
+    if (not last or n - last > timedelta(hours=SCAN_EVERY_H)) and not blocked(r, "scan") and not claude_blocked("scan"):
         return "scan"
     return ""
 
 
 def failure_class(err):
     """auth and limit mean Claude itself is unavailable: retrying any job is pointless until the login or the cap is back."""
+    if getattr(err, "error_class", None) in ("auth", "limit"):
+        return err.error_class
     t = str(err).lower()
     if re.search(r"authenticat|oauth|log ?in|\b401\b|unauthorized", t):
         return "auth"
@@ -535,7 +538,9 @@ def show(as_json):
     if as_json:
         print(json.dumps(items, ensure_ascii=False, indent=1)); return
     if not items:
-        print("Radar is clear."); return
+        last = parse_dt(r.get("last_scan"))
+        stale = not last or now() - last > timedelta(hours=SCAN_EVERY_H * 3)
+        print(f"Radar is clear, but the last scan was {ago(last, now())}." if stale else "Radar is clear."); return
     for lane in LANES:
         rows = [i for i in items if i["lane"] == lane]
         if not rows:

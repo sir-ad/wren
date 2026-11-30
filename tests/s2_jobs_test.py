@@ -4,11 +4,15 @@ No network and no real claude call (a fake `claude` script stands in).
 
     python3 tests/s2_jobs_test.py
 """
-import datetime, importlib.machinery, importlib.util, json, os, stat, sys, tempfile, time, unittest
+import datetime, importlib.machinery, importlib.util, io, json, os, sys, tempfile, time, unittest
+from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
 RADAR = os.path.join(ROOT, "bin", "jarvis-radar")
 COMMON = os.path.join(ROOT, "lib", "jarvis_common.py")
+PREFLIGHT = os.path.join(ROOT, "bin", "jarvis-preflight")
+DEBRIEF = os.path.join(ROOT, "bin", "jarvis-debrief")
+LEARN = os.path.join(ROOT, "bin", "jarvis-learn")
 
 
 def load_module(path, name, home):
@@ -33,6 +37,7 @@ def load_module(path, name, home):
 
 FAKE_CLAUDE = """#!/bin/sh
 # Stands in for ~/.local/bin/claude: records how it was called, answers as $HOME/fake-mode says.
+echo run >> "$HOME/calls.txt"
 printf '%s\\n' "$@" > "$HOME/argv.txt"
 cat > "$HOME/stdin.txt"
 env > "$HOME/env.txt"
@@ -265,6 +270,188 @@ class RunClaudeCase(unittest.TestCase):
     def test_an_expired_block_does_not_block(self):
         self.c.write_json(self.health, {"error_class": "auth", "blocked_until": "2020-01-01T00:00:00+00:00", "jobs": {}})
         self.assertIsNone(self.c.claude_blocked("prep"))
+
+
+def block_claude(home, job="agenda", error_class="auth", minutes=30):
+    until = (datetime.datetime.now().astimezone() + datetime.timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    path = os.path.join(home, ".jarvis", "state", "claude-health.json")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump({"error_class": error_class, "blocked_until": until,
+                   "jobs": {job: {"error_class": error_class, "blocked_until": until}}}, f)
+
+
+def calls(home):
+    try:
+        return len(read_file(home, "calls.txt").split())
+    except OSError:
+        return 0
+
+
+class PreflightOutageCase(unittest.TestCase):
+    """Audit F02: with the login expired, a day of minute ticks costs one spawn and one log line per backoff window."""
+
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
+        self.p = load_module(PREFLIGHT, "jarvis_preflight_t", self.home)
+        install_fake_claude(self.home, "auth")
+        self.clock = datetime.datetime(2026, 12, 2, 10, 0).astimezone()
+        self.p.now_local = lambda: self.clock
+        self.p.user_active = lambda: True
+        self.spawned = []
+        self.p.spawn = self.spawned.append
+        self.p.radar_if_due = lambda: None
+        self.p.card = lambda *a: None
+        os.makedirs(self.p.DIR, exist_ok=True)
+
+    def log_lines(self):
+        try:
+            return read_file(self.home, ".jarvis/preflight/preflight.log").strip().split("\n")
+        except OSError:
+            return []
+
+    def put_agenda(self, minutes_from_now):
+        s = self.clock + datetime.timedelta(minutes=minutes_from_now)
+        self.p.write_json(self.p.AGENDA, {
+            "date": self.clock.date().isoformat(), "fetched_at": (self.clock - datetime.timedelta(minutes=5)).isoformat(),
+            "meetings": [{"id": "evt-1", "title": "Roadmap sync", "start": s.isoformat(),
+                          "end": (s + datetime.timedelta(minutes=30)).isoformat(), "attendees": []}]})
+
+    def test_an_hour_of_ticks_spawns_claude_once_and_logs_one_line(self):
+        for minute in range(60):
+            self.p.tick()
+            self.clock += datetime.timedelta(minutes=1)
+        self.assertEqual(calls(self.home), 1, "the auth block keeps the other 59 ticks away from claude")
+        lines = self.log_lines()
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("paused until", lines[0])
+        self.assertNotIn("Traceback", lines[0])
+
+    def test_one_more_try_and_one_more_line_when_the_window_ends(self):
+        self.p.tick()
+        block_claude(self.home, minutes=-1)            # the 30 min window has passed
+        self.clock += datetime.timedelta(minutes=31)
+        for minute in range(10):
+            self.p.tick()
+            self.clock += datetime.timedelta(minutes=1)
+        self.assertEqual(calls(self.home), 2)
+        self.assertEqual(len(self.log_lines()), 2)
+
+    def test_agenda_serves_todays_cached_meetings_while_blocked(self):
+        self.put_agenda(120)
+        a = read_json_file(self.p.AGENDA)
+        a["fetched_at"] = (self.clock - datetime.timedelta(hours=3)).isoformat()   # stale: would normally refetch
+        self.p.write_json(self.p.AGENDA, a)
+        block_claude(self.home)
+        self.assertEqual([m["title"] for m in self.p.agenda()], ["Roadmap sync"])
+        self.assertEqual(calls(self.home), 0)
+        self.assertEqual(self.log_lines(), [])
+
+    def test_prep_is_marked_done_only_after_it_succeeds(self):
+        self.put_agenda(5)
+        self.p.tick()
+        self.assertEqual(len(self.spawned), 1)         # tick starts the prep child...
+        self.assertEqual(self.p.read_json(self.p.PREPPED, {}), {})   # ...but does not mark it done
+        self.clock += datetime.timedelta(minutes=1)
+        self.p.tick()
+        self.assertEqual(len(self.spawned), 1, "no second prep beside a run that may still be going")
+        self.p.mark_prepped("evt-1")                   # what the _prep child does after success
+        self.clock += datetime.timedelta(minutes=10)
+        self.p.tick()
+        self.assertEqual(len(self.spawned), 1, "prepped meetings aren't prepped again")
+
+    def test_a_failed_prep_is_retried_once_then_left_alone(self):
+        self.put_agenda(14)
+        for minute in range(16):
+            self.p.tick()
+            self.clock += datetime.timedelta(minutes=1)
+        self.assertEqual(len(self.spawned), 2, "two tries (8 min apart) inside the window, no more")
+
+    def test_no_prep_while_claude_is_blocked(self):
+        self.put_agenda(5)
+        block_claude(self.home, job="prep", minutes=60)
+        self.p.tick()
+        self.assertEqual(self.spawned, [])
+
+    def test_giving_up_names_the_outage_not_missing_notes(self):
+        end = self.clock - datetime.timedelta(minutes=100)
+        meeting = {"id": "evt-2", "title": "Design review", "start": (end - datetime.timedelta(minutes=30)).isoformat(),
+                   "end": end.isoformat()}
+        self.p.write_json(self.p.DEBRIEFED, {"evt-2": {"tries": 3, "last_try": self.clock.isoformat()}})
+        os.makedirs(os.path.join(self.home, ".jarvis", "state"))
+        with open(os.path.join(self.home, ".jarvis", "state", "claude-health.json"), "w") as f:
+            json.dump({"jobs": {"debrief": {"error_class": "limit"}}}, f)
+        self.p.debrief_after_meetings([meeting], self.clock)
+        self.assertIn("Claude failed (limit)", self.log_lines()[-1])
+        self.assertNotIn("no Meetily notes", self.log_lines()[-1])
+
+    def test_status_wording_and_refresh_note(self):
+        self.put_agenda(60)
+        self.assertEqual(self.p.refresh_note(read_json_file(self.p.AGENDA)), "")
+        a = read_json_file(self.p.AGENDA)
+        a["date"] = "2026-11-28"
+        a["fetched_at"] = (self.clock - datetime.timedelta(days=4)).isoformat()
+        self.assertEqual(self.p.refresh_note(a), "Couldn't refresh the calendar. Last fetched 4 days ago.")
+        a = read_json_file(self.p.AGENDA)
+        a["last_failure"] = self.clock.isoformat()
+        self.assertIn("Couldn't refresh the calendar. Last fetched 5 min ago.", self.p.refresh_note(a))
+
+
+def read_json_file(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+class OtherJobsOutageCase(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
+        install_fake_claude(self.home, "auth")
+
+    def test_radar_due_is_quiet_while_claude_is_blocked(self):
+        r = load_module(RADAR, "jarvis_radar_t2", self.home)
+        r.now = lambda: WEDNESDAY_10AM
+        r.user_active = lambda: True
+        self.assertEqual(r.due(), "pulse")
+        block_claude(self.home, job="scan")
+        self.assertEqual(r.due(), "")
+
+    def test_radar_show_admits_a_stale_scan(self):
+        r = load_module(RADAR, "jarvis_radar_t3", self.home)
+        r.write_json(r.RADAR, {"items": [], "last_scan": (datetime.datetime.now().astimezone()
+                                                           - datetime.timedelta(days=3)).isoformat()})
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            r.show(False)
+        self.assertEqual(buf.getvalue().strip(), "Radar is clear, but the last scan was 3 days ago.")
+
+    def test_debrief_main_logs_one_line_and_returns_1_instead_of_a_traceback(self):
+        d = load_module(DEBRIEF, "jarvis_debrief_t", self.home)
+        def boom(argv):
+            raise d.J.ClaudeError("claude error: Failed to authenticate", "auth")
+        d.run_cli = boom
+        sys.argv = ["jarvis-debrief", "approve", "x"]
+        with redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(d.main(), 1)
+        self.assertEqual(err.getvalue().strip(), "jarvis-debrief: claude error: Failed to authenticate")
+        log = read_file(self.home, ".jarvis/jarvis.log").strip().split("\n")
+        self.assertEqual(len(log), 1)
+        self.assertIn("debrief approve failed: claude error: Failed to authenticate", log[0])
+
+    def test_debrief_run_skips_without_spawning_while_blocked(self):
+        d = load_module(DEBRIEF, "jarvis_debrief_t2", self.home)
+        d.notes_for = lambda m: "NOTES"
+        block_claude(self.home, job="debrief")
+        meeting = {"id": "evt-9", "title": "X", "start": "2026-12-02T09:00:00+00:00", "end": "2026-12-02T09:30:00+00:00"}
+        self.assertEqual(d.run_cli(["run", json.dumps(meeting)]), 3)
+        self.assertEqual(calls(self.home), 0)
+
+    def test_learn_run_skips_quietly_while_blocked(self):
+        l = load_module(LEARN, "jarvis_learn_t", self.home)
+        l.due = lambda: True
+        block_claude(self.home, job="learn")
+        l.run()
+        self.assertEqual(calls(self.home), 0)
+        self.assertFalse(os.path.exists(l.ATTEMPT), "a skipped run must not burn the 6 h attempt stamp")
 
 
 if __name__ == "__main__":

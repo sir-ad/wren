@@ -112,6 +112,21 @@ def extract_json(text, opener):
     return json.loads(text[a:b + 1])
 
 
+def ago(when, now=None):
+    """'5 min ago', '3 h ago', '2 days ago' for an ISO time (or datetime); 'never' when there is none."""
+    d = when if isinstance(when, datetime) else parse_dt(when)
+    if not d:
+        return "never"
+    secs = max(0, ((now or datetime.now().astimezone()) - d).total_seconds())
+    if secs < 90:
+        return "just now"
+    if secs < 5400:
+        return f"{int(secs // 60)} min ago"
+    if secs < 129600:
+        return f"{int(round(secs / 3600))} h ago"
+    return f"{int(secs // 86400)} days ago"
+
+
 def short_id(mid):
     return re.sub(r"[^A-Za-z0-9]", "", str(mid))[-10:] or "m"
 

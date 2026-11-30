@@ -324,7 +324,18 @@ def skip(draft_id):
 # ---------------------------------------------------------------- CLI
 
 def main():
-    a = sys.argv[1:]
+    """One log line and a non-zero exit on any failure, never a traceback (a failed retry used to write ~9 lines)."""
+    try:
+        return run_cli(sys.argv[1:])
+    except Exception as ex:  # noqa: BLE001
+        line = f"debrief {(sys.argv[1:2] or ['list'])[0]} failed: {ex}"
+        J.log(line)
+        if not sys.stdout.isatty():   # J.log already printed it on a terminal
+            print(f"jarvis-debrief: {ex}", file=sys.stderr)
+        return 1
+
+
+def run_cli(a):
     cmd = a[0] if a else "list"
     if cmd == "run":
         if "--notes-file" in a:
@@ -344,6 +355,12 @@ def main():
         sid = J.short_id(meeting["id"])
         if os.path.exists(path_for(sid)) and "--force" not in a:
             return 0
+        down = J.claude_blocked("debrief")
+        if down and "--force" not in a:   # a spawn that must fail only fills the log; preflight retries after the pause
+            if sys.stdout.isatty():
+                print(f"Claude is unavailable ({down['error_class']}) until {J.parse_dt(down['blocked_until']):%H:%M}; "
+                      "use --force to try anyway")
+            return 3
         publish(sid, meeting, draft(meeting, notes))
         if sys.stdout.isatty():
             print("debrief ready in the notch")

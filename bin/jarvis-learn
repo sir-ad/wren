@@ -21,7 +21,7 @@ import sys
 import time
 
 sys.path.insert(0, os.path.expanduser("~/.local/share/jarvis"))
-from jarvis_common import (ATL, HOME, JARVIS, M365, READ_TOOLS, audit, extract_json,  # noqa: E402
+from jarvis_common import (ATL, HOME, JARVIS, M365, READ_TOOLS, audit, claude_blocked, extract_json,  # noqa: E402
                            log, meetily_rows, run_claude)
 
 KDIR = os.path.join(JARVIS, "knowledge")
@@ -123,8 +123,8 @@ def run(force=False):
         except OSError:
             print("jarvis-learn: already running", file=sys.stderr)
             return
-        if not force and not due():
-            return
+        if not force and (not due() or claude_blocked("learn")):
+            return   # nothing to do, or Claude is down: skip quietly and keep the 6 h attempt stamp untouched
         with open(ATTEMPT, "w") as f:
             f.write(time.strftime("%Y-%m-%dT%H:%M:%S"))
         t0 = time.time()
