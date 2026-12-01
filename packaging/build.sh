@@ -45,6 +45,7 @@ cp "$BIN" "$APP/Contents/MacOS/Wren"
 # Same bundle id as Wren.app, so Microphone / Accessibility / Camera grants carry over.
 PL="$APP/Contents/Info.plist"
 cp "$ROOT/app/macapp/Info.plist" "$PL"
+mkdir -p "$RES" && cp "$ROOT/app/macapp/AppIcon.icns" "$RES/AppIcon.icns"   # drawn by scripts/brand/render.swift
 pb() { /usr/libexec/PlistBuddy -c "$1" "$PL" >/dev/null; }
 pb "Set :CFBundleName Wren"
 pb "Set :CFBundleDisplayName Wren"

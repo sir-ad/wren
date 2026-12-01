@@ -711,6 +711,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let projectItem = NSMenuItem(title: "", action: #selector(chooseProject), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // ~/.wren holds memory, transcripts and logs: private to this account (700) before anything writes there.
+        let home = NSString(string: "~/.wren").expandingTildeInPath
+        try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home)
         if IslandGallery.requested { IslandGallery.show(); return }
         if let dir = Welcome.galleryDir { Task { @MainActor in Welcome.renderGallery(to: dir) }; return }   // Welcome.swift   // v7 S2: `Wren --island-gallery` opens a capturable gallery window, nothing else starts
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
@@ -2000,7 +2004,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         at { self.hud.setContextApp("Google Chrome"); self.hud.show(.recording); wiggle(true) }
         at { wiggle(false); self.hud.show(.transcribing) }
         at {
-            self.hud.setHeard("What did we decide in the payroll sync this morning?")
+            self.hud.setHeard("What did we decide in the planning sync this morning?")
             self.hud.show(.thinking)
             self.hud.setActivity(describeTool("mcp__screenpipe__list-meetings"))
         }
@@ -2011,10 +2015,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.addWidgets(WrenWidget.parse(#"""
                 [{"type":"timeline","title":"Rest of today","items":[
                   {"time":"14:00","title":"Monthly roadmap","subtitle":"Max, Ken, Leo"},
-                  {"time":"15:00","title":"HubSpot | Jira idea (TO & ATS)","subtitle":"Theo, Mariah","now":true},
-                  {"time":"16:30","title":"Kiosk iOS QA sync","subtitle":"Felix, Ivy"}]},
-                 {"type":"stats","title":"Encashment","items":[
-                  {"label":"Clients using it","value":42,"delta":"12%"},
+                  {"time":"15:00","title":"Design review","subtitle":"Theo, Maria","now":true},
+                  {"time":"16:30","title":"iOS release check","subtitle":"Felix, Ivy"}]},
+                 {"type":"stats","title":"Onboarding flow","items":[
+                  {"label":"Teams using it","value":42,"delta":"12%"},
                   {"label":"Open stories","value":4,"delta":"+1 today","tone":"warn"},
                   {"label":"QA target","value":"2 Dec","tone":"good"}]}]
                 """#))

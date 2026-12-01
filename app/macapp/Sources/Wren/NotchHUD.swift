@@ -1344,7 +1344,7 @@ final class CardFeed {
 
 enum Motion {
     static var reduce: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    // v6/v7 tokens (plans/v6-island.md §3). Every spring falls back to a 0.15 s ease-out under Reduce Motion.
+    // v6/v7 tokens. Every spring falls back to a 0.15 s ease-out under Reduce Motion.
     static var open: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.42, dampingFraction: 0.80) }
     static var close: Animation { reduce ? .easeOut(duration: 0.15) : .spring(response: 0.45, dampingFraction: 1.0) }
     /// Small state changes (a chip appears, a count changes, a lane switches).
@@ -1717,7 +1717,8 @@ struct Island: View {
 
     // Body ---------------------------------------------------------------------
 
-    private var firstName: String { NSFullUserName().split(separator: " ").first.map(String.init) ?? "" }
+    /// Galleries use a sample name, so screenshots never show the real account name.
+    private var firstName: String { IslandGallery.requested ? "Alex" : (NSFullUserName().split(separator: " ").first.map(String.init) ?? "") }
 
     /// What the hero row says for each state.
     private var hero: (ReactorMode, String, String?) {

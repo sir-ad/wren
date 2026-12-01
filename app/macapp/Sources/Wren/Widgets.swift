@@ -2,7 +2,7 @@
 // fenced blocks:
 //
 //   ```widget
-//   {"type":"timeline","title":"Today","items":[{"time":"11:30","title":"Kiosk iOS","now":true}]}
+//   {"type":"timeline","title":"Today","items":[{"time":"11:30","title":"Design review","now":true}]}
 //   ```
 //
 // The block is never spoken; it is parsed here and drawn natively in the notch.

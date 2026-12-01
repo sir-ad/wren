@@ -10,6 +10,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp .build/release/Wren "$APP/Contents/MacOS/Wren"
 cp Info.plist "$APP/Contents/Info.plist"
+mkdir -p "$APP/Contents/Resources" && cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # Ad-hoc signatures default to a cdhash requirement, so every rebuild looked like a new app
 # to macOS and silently lost its Accessibility grant (dictation stopped typing). Pin the
 # designated requirement to the bundle id instead so permissions survive rebuilds.

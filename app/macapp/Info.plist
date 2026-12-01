@@ -6,6 +6,8 @@
 	<string>Wren</string>
 	<key>CFBundleExecutable</key>
 	<string>Wren</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.sir-ad.wren</string>
 	<key>CFBundleName</key>
