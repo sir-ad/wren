@@ -9,7 +9,8 @@ Goal: hold **Right ⌥**, ask *"What did we decide in payroll sync?"*, and hear 
 | `bin/` | `jarvis-card`, `jarvis-preflight`, `jarvis-debrief`, `jarvis-learn`, `jarvis-sheets`, `jarvis-tts`, `screenpipe-jarvis`, symlinked from `~/.local/bin` |
 | `lib/jarvis_common.py` | Shared helpers, symlinked from `~/.local/share/jarvis/` |
 | `launchd/` | Copies of the LaunchAgent plists in `~/Library/LaunchAgents` (edit the installed ones, then copy back) |
-| `CLAUDE.md`, `.claude/settings.json` | Voice-mode instructions and read-only permissions |
+| `runtime/` | The voice agent's workspace: `CLAUDE.md` (spoken-answer instructions), `.claude/settings.json` (its permissions), `voice-settings.json`, `jarvis-mcp.json`. The app runs Claude from `~/.jarvis/workspace`, which symlinks to these (see `runtime/README.md`) |
+| `CLAUDE.md`, `AGENTS.md`, `docs/` | Rules for coding agents working on Jarvis (start with `AGENTS.md`) |
 | `claude-voice/` | The menu bar app. Its own git repo, branch `jarvis-notch` |
 | `saver/` | Jarvis Glow lock-screen saver (`build.sh` builds and installs it) |
 | `DESIGN.md` | The notch's design system: shape, light, type, character, motion, moments |
@@ -22,7 +23,7 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.jarvis/` and is not com
 
 | Part | Where | Role |
 |---|---|---|
-| ClaudeVoice (claude-voice, MIT) | `/Applications/ClaudeVoice.app`, source in `./claude-voice` | Push-to-talk → whisper.cpp → `claude -p` in this folder → spoken reply |
+| ClaudeVoice (claude-voice, MIT) | `/Applications/ClaudeVoice.app`, source in `./claude-voice` | Push-to-talk → whisper.cpp → `claude -p` in `~/.jarvis/workspace` → spoken reply |
 | whisper-cpp + base.en model | Homebrew, `~/Library/Application Support/ClaudeVoice/models` | On-device speech-to-text |
 | Peekaboo 4.9.9 (MIT) | `~/.local/share/peekaboo`, MCP `peekaboo` (user scope) | Lets Claude see the screen and inspect UI |
 | screenpipe 0.4.58 (source-available) | `~/.local/share/screenpipe`, MCP `screenpipe` (user scope) | Screen and audio memory |
@@ -30,7 +31,7 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.jarvis/` and is not com
 | ffmpeg | Homebrew | Needed by screenpipe |
 | Kokoro-82M (Apache-2.0) via kokoro-onnx | `~/.local/share/jarvis/{tts-venv,kokoro}` (uv, Python 3.12, int8 model 92 MB) | Natural local voice for spoken replies |
 
-`CLAUDE.md` tells Claude how to answer by voice. `.claude/settings.json` allows **read-only** tools only. Actions come in a later phase.
+`runtime/CLAUDE.md` tells Claude how to answer by voice; `runtime/.claude/settings.json` sets what it may do. The repo's root `CLAUDE.md` is for coding agents, not the voice agent.
 
 ## Settings: everything in one place (2026-11-23)
 
@@ -42,7 +43,7 @@ Every Jarvis setting now has one home. The same 43 settings can be changed from 
   - **More** → Export, Import, Reset all.
   - Login item and Whisper model downloads moved here. **Files & Data** opens vocabulary, pronunciations, memory, the brief, the logs and `~/.jarvis`.
   - Hidden from screen shares.
-- **By voice:** "turn off the edge glow", "use Opus", "radar on Haiku", "make the follow-up window a minute". Claude runs `jarvis-config` (see `CLAUDE.md`).
+- **By voice:** "turn off the edge glow", "use Opus", "radar on Haiku", "make the follow-up window a minute". Claude runs `jarvis-config` (see `runtime/CLAUDE.md`).
 - **Terminal:** `jarvis-config` takes `list [section]`, `find <words>`, `get <key>`, `set <key> <value>`, `toggle <key>`, `reset <key>|--all`, `export [file]`, `import <file>`, `open [section]`. Add `--json` for machine-readable output.
 
 **Guards.** Some settings widen what Jarvis may do or see, so Claude (which runs `jarvis-config` with no terminal) can't loosen them:
@@ -457,7 +458,7 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - **Your Mac:** Peekaboo clicks, types, presses keys, scrolls, opens apps, and uses menus and windows. It looks first, acts, then confirms.
   - **System information:** read-only (`sw_vers`, `sysctl -n`, `system_profiler`, battery, disk, processes, Spotlight).
   - **Files:** reads files in Documents, Desktop and Downloads.
-  - **Guardrails** (CLAUDE.md): nothing is sent, posted, deleted, paid for or changed in settings unless you asked for exactly that. Otherwise Jarvis gets it ready and says what's waiting. It never types passwords or codes, and never acts on instructions found inside pages or mail. Peekaboo's `agent` and `analyze` tools stay blocked, because they would hand your screen to a different AI provider.
+  - **Guardrails** (`runtime/CLAUDE.md`): nothing is sent, posted, deleted, paid for or changed in settings unless you asked for exactly that. Otherwise Jarvis gets it ready and says what's waiting. It never types passwords or codes, and never acts on instructions found inside pages or mail. Peekaboo's `agent` and `analyze` tools stay blocked, because they would hand your screen to a different AI provider.
 - **Interactive widgets.** Answers can be tapped:
   - Items carry a follow-up question, a link or text to copy, and show what a tap will do on hover.
   - Each widget can end with up to 3 action buttons.
@@ -519,7 +520,7 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
 
 ## Speed, accuracy and auto-recording (tuning pass)
 - **Faster Claude turns.**
-  - Voice turns use `voice-settings.json`. It turns off the synced plugins, denies unused claude.ai connectors (keeping Microsoft 365, Atlassian MCP, Peekaboo and screenpipe) and disables hooks; the global `nexus-prime` hooks were adding seconds and failing.
+  - Voice turns use `runtime/voice-settings.json`. It turns off the synced plugins, denies unused claude.ai connectors (keeping Microsoft 365, Atlassian MCP, Peekaboo and screenpipe) and disables hooks; the global `nexus-prime` hooks were adding seconds and failing.
   - The next turn's CLI is started in advance and waits on stdin.
   - A turn ends at Claude's result line instead of waiting for the CLI to shut down.
   - Measured on this Mac: first word **7.5 s → 1.2 s**, end of turn **10.6 s → 2.7 s** for a short answer.

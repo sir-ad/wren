@@ -103,9 +103,19 @@ done
 # ------------------------------------------------------------------ 2. workspace
 step "Workspace"
 if [[ -n "$DEV" ]]; then
-  WS="$DEV"
-  [[ -f "$WS/CLAUDE.md" && -d "$WS/bin" ]] || { echo "$DEV doesn't look like a Jarvis checkout." >&2; exit 1; }
-  ok "using the checkout at $WS (developer mode)"
+  [[ -f "$DEV/runtime/CLAUDE.md" && -d "$DEV/bin" ]] || { echo "$DEV doesn't look like a Jarvis checkout." >&2; exit 1; }
+  # Voice Claude runs from a folder OUTSIDE the checkout: Claude Code also loads every parent CLAUDE.md,
+  # and the checkout's root CLAUDE.md is the coding guide. Symlinks keep edits to runtime/ live.
+  WS="$HOME/.jarvis/workspace"
+  mkdir -p "$WS/.claude"
+  for f in CLAUDE.md voice-settings.json jarvis-mcp.json .claude/settings.json; do
+    ln -sfn "$DEV/runtime/$f" "$WS/$f"
+  done
+  ln -sfn "$DEV/bin" "$WS/bin"
+  ln -sfn "$DEV/lib" "$WS/lib"
+  ln -sfn "$DEV/launchd" "$WS/launchd"
+  ok "workspace $WS links to the checkout at $DEV (developer mode)"
+  ok "run 'claude' once in $WS and accept the trust dialog, or its permissions are ignored"
 else
   WS="$SUPPORT/workspace"
   mkdir -p "$WS"

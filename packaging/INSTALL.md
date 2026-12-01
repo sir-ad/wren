@@ -4,7 +4,7 @@ Jarvis is one app, `Jarvis.app`. It contains:
 
 - the notch assistant (push-to-talk, "Hey Jarvis", fn dictation, cards, focus HUD)
 - every `jarvis-*` command-line tool and the shared Python library
-- the voice-mode workspace (`CLAUDE.md`, read-only `.claude/settings.json`, the Peekaboo MCP config)
+- the voice-mode workspace (`runtime/CLAUDE.md`, its `.claude/settings.json`, the Peekaboo MCP config), installed flat into the workspace folder
 - the background jobs (meeting pre-flight, optional screenpipe)
 - the Jarvis Glow screen saver
 - the "Jarvis for Work" vision page (menu → **Jarvis Vision…**, or `jarvis-vision`)

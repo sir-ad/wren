@@ -58,9 +58,10 @@ step "Staging the Jarvis workspace"
 WS="$RES/jarvis"
 mkdir -p "$WS/.claude"
 cp -R "$ROOT/bin" "$ROOT/lib" "$ROOT/launchd" "$ROOT/data" "$WS/"
-cp "$ROOT/CLAUDE.md" "$ROOT/DESIGN.md" "$ROOT/README.md" \
-   "$ROOT/voice-settings.json" "$ROOT/jarvis-mcp.json" "$WS/"
-cp "$ROOT/.claude/settings.json" "$WS/.claude/settings.json"   # never settings.local.json
+# The voice runtime lives in runtime/ (the root CLAUDE.md is the coding guide and must not ship).
+cp "$ROOT/runtime/CLAUDE.md" "$ROOT/DESIGN.md" "$ROOT/README.md" \
+   "$ROOT/runtime/voice-settings.json" "$ROOT/runtime/jarvis-mcp.json" "$WS/"
+cp "$ROOT/runtime/.claude/settings.json" "$WS/.claude/settings.json"   # never settings.local.json
 find "$WS" \( -name '__pycache__' -o -name '.DS_Store' -o -name '*.pyc' \) -prune -exec rm -rf {} +
 
 # Turn the author's absolute home into a placeholder; install.sh writes the installing user's $HOME back.
