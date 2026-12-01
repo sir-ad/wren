@@ -1,0 +1,114 @@
+#!/bin/bash
+# scripts/check — every quality gate in one command. Run from anywhere.
+#
+#   scripts/check            syntax (Python 3.9, shell, node), tokens, design lint, sensitive list, tests
+#   scripts/check --fast     the same without the tests (what the pre-commit hook runs)
+#   scripts/check --build    also build the app under the shared lock and fail on warnings in changed Swift files
+#
+# Exit 0 when everything passes, 1 otherwise. Dev-only: lives outside bin/ so it never ships or lands on PATH.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
+cd "$ROOT"
+FAST=0; BUILD=0
+for a in "$@"; do
+  case "$a" in
+    --fast) FAST=1 ;;
+    --build) BUILD=1 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+    *) echo "unknown flag: $a" >&2; exit 2 ;;
+  esac
+done
+
+FAILED=()
+if [[ -t 1 ]]; then G=$'\033[32m'; R=$'\033[31m'; N=$'\033[0m'; else G=""; R=""; N=""; fi
+pass() { printf '  %s✓%s %s\n' "$G" "$N" "$1"; }
+fail() { printf '  %s✗%s %s\n' "$R" "$N" "$1"; FAILED+=("$1"); }
+run() {  # run <label> <cmd…>: quiet on success, show output on failure
+  local label="$1"; shift
+  local out
+  if out="$("$@" 2>&1)"; then pass "$label"; else fail "$label"; printf '%s\n' "$out" | tail -40 | sed 's/^/      /'; fi
+}
+
+echo "Wren checks ($ROOT)"
+
+# ---- Python: every script must parse on /usr/bin/python3 (3.9), except the ones pinned to the TTS venv.
+py_check() {
+  local bad=0 f first interp
+  while IFS= read -r f; do
+    first="$(head -1 "$f")"
+    interp=/usr/bin/python3
+    if [[ "$first" == "#!"*python* && "$first" != *"/usr/bin/python3"* && "$first" != *"/usr/bin/env python3"* ]]; then
+      interp="$(sed -E 's/^#! *([^ ]+).*/\1/' <<<"$first")"
+      [[ -x "$interp" ]] || { echo "skip $f (interpreter $interp missing)"; continue; }
+    fi
+    "$interp" -I -c 'import ast,sys; p=sys.argv[1]; ast.parse(open(p, encoding="utf-8").read(), p)' "$f" || bad=1
+  done < <(
+    for f in bin/* lib/*.py tests/*.py; do
+      [[ -f "$f" ]] || continue
+      [[ "$f" == *.py ]] && { echo "$f"; continue; }
+      head -1 "$f" | grep -q python && echo "$f"
+    done
+  )
+  return $bad
+}
+run "Python parses on 3.9" py_check
+
+# ---- Shell syntax.
+sh_check() {
+  local bad=0 f first
+  for f in install bin/* scripts/* scripts/hooks/* packaging/*.sh packaging/*.command saver/build.sh app/macapp/build.sh; do
+    [[ -f "$f" ]] || continue
+    first="$(head -1 "$f")"
+    case "$first" in
+      "#!/bin/zsh"*|"#!/usr/bin/env zsh"*) zsh -n "$f" || bad=1 ;;
+      "#!/bin/bash"*|"#!/usr/bin/env bash"*|"#!/bin/sh"*) bash -n "$f" || bad=1 ;;
+    esac
+  done
+  return $bad
+}
+run "Shell syntax" sh_check
+
+# ---- Node.
+if command -v node >/dev/null; then
+  run "Node syntax (wren-web)" node --check bin/wren-web
+fi
+
+# ---- Design system and generated code.
+run "Theme.swift matches DESIGN.md" bin/wren-design-tokens --check
+run "Design lint (no new violations)" bin/wren-design-lint
+run "Sensitive list synced into Memory.swift" /usr/bin/python3 -I lib/sync-sensitive.py --check
+
+# ---- Tests.
+if (( FAST )); then
+  echo "  - tests skipped (--fast)"
+else
+  for t in tests/*_test.py; do
+    [[ -f "$t" ]] && run "Tests: $(basename "$t")" /usr/bin/python3 "$t"
+  done
+fi
+
+# ---- Swift build.
+if (( BUILD )); then
+  log="$(mktemp -t wren-build)"
+  if (cd app && /usr/bin/lockf -k /tmp/wren-build.lock make app) >"$log" 2>&1; then
+    pass "Swift build"
+    changed="$(cd app && { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | grep '\.swift$' | xargs -n1 basename 2>/dev/null | sort -u)"
+    warn=""
+    if [[ -n "$changed" ]]; then
+      warn="$(grep 'warning:' "$log" | grep -F -f <(sed 's|^|/|' <<<"$changed") | sort -u)"
+    fi
+    if [[ -n "$warn" ]]; then fail "No warnings in changed Swift files"; printf '%s\n' "$warn" | sed 's/^/      /'
+    else pass "No warnings in changed Swift files"; fi
+  else
+    fail "Swift build"; grep -E 'error:' "$log" | head -30 | sed 's/^/      /'
+  fi
+  rm -f "$log"
+fi
+
+echo
+if (( ${#FAILED[@]} )); then
+  echo "✗ ${#FAILED[@]} check(s) failed: ${FAILED[*]}"
+  exit 1
+fi
+echo "✓ all checks passed"

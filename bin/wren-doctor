@@ -1,0 +1,156 @@
+#!/usr/bin/python3 -I
+"""wren-doctor: is this Mac ready for Wren? Checks everything Wren needs, says what's missing and how to fix it.
+
+  wren-doctor            a readable report (exit 0 when nothing required is missing, 1 otherwise)
+  wren-doctor --json     the same as JSON, for the onboarding window and the installer
+  wren-doctor --version  the installed Wren version
+
+Read-only: it never installs, downloads or changes anything, and it never prompts for permissions.
+macOS privacy permissions (microphone, accessibility, screen recording) can only be checked by the app
+itself, so the onboarding window checks those.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+WREN = os.path.join(HOME, ".wren")
+SHARE = os.path.join(HOME, ".local", "share", "wren")
+LOCAL_BIN = os.path.join(HOME, ".local", "bin")
+MODELS = os.path.join(HOME, "Library", "Application Support", "Wren", "models")
+BREW_DIRS = ["/opt/homebrew/bin", "/usr/local/bin"]
+APP_PATHS = ["/Applications/Wren.app", os.path.join(HOME, "Applications", "Wren.app")]
+
+
+def which(name):
+    path = os.pathsep.join([os.environ.get("PATH", ""), LOCAL_BIN] + BREW_DIRS)
+    return shutil.which(name, path=path)
+
+
+def run(argv, timeout=5):
+    try:
+        out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return out.returncode, (out.stdout or out.stderr).strip()
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+
+
+def check(cid, title, ok, detail, fix="", required=True, group="Essentials"):
+    return {"id": cid, "group": group, "title": title, "ok": bool(ok), "required": required,
+            "detail": detail, "fix": "" if ok else fix}
+
+
+def version():
+    here = os.path.dirname(os.path.realpath(__file__))
+    for p in (os.path.join(here, "..", "VERSION"), os.path.join(here, "..", "packaging", "VERSION")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            pass
+    return "dev"
+
+
+def checks():
+    out = []
+    major = int((run(["/usr/bin/sw_vers", "-productVersion"])[1] or "0").split(".")[0] or 0)
+    out.append(check("macos", "macOS 14 or later", major >= 14, "macOS %d" % major if major else "unknown",
+                     "Wren needs macOS Sonoma (14) or later."))
+    arm = os.uname().machine == "arm64"
+    out.append(check("chip", "Apple silicon", arm, os.uname().machine,
+                     "Wren runs on Intel Macs, but the on-device models are slow there.", required=False))
+
+    claude = which("claude")
+    signed_in = os.path.isdir(os.path.join(HOME, ".claude"))
+    out.append(check("claude", "Claude Code is installed", claude, claude or "not found",
+                     "Install Claude Code from https://claude.com/claude-code, then run `claude` once to sign in."))
+    if claude:
+        out.append(check("claude-login", "Claude Code has been set up", signed_in,
+                         "~/.claude found" if signed_in else "never run",
+                         "Run `claude` in Terminal once and sign in."))
+
+    brew = which("brew")
+    out.append(check("brew", "Homebrew", brew, brew or "not found",
+                     "Install Homebrew from https://brew.sh, then run `./install` again."))
+    for tool, why, req in (("whisper-cli", "speech to text", True), ("ffmpeg", "audio conversion", True),
+                           ("uv", "the Python voice environment", True), ("llama-server", "local search and polish", False),
+                           ("node", "the fast web reader", False)):
+        p = which(tool)
+        out.append(check(tool, "%s (%s)" % (tool, why), p, p or "not found",
+                         "brew install %s" % {"whisper-cli": "whisper-cpp", "llama-server": "llama.cpp"}.get(tool, tool),
+                         required=req, group="Tools"))
+
+    venv = os.path.join(SHARE, "tts-venv", "bin", "python")
+    out.append(check("voice-env", "Voice environment (natural voice, wake word)", os.access(venv, os.X_OK),
+                     venv if os.access(venv, os.X_OK) else "not built", "Run `./install` again.", group="Voice"))
+    for cid, title, path, req in (
+            ("stt-model", "Speech model (whisper base.en)", os.path.join(MODELS, "ggml-base.en.bin"), True),
+            ("dictation-model", "Dictation model (large-v3-turbo)", os.path.join(MODELS, "ggml-large-v3-turbo-q5_0.bin"), False),
+            ("voice-model", "Voice (Kokoro)", os.path.join(SHARE, "kokoro", "kokoro-v1.0.int8.onnx"), False),
+            ("wake-model", "Wake word model", os.path.join(SHARE, "models", "hey_jarvis.onnx"), False)):
+        have = os.path.isfile(path) and os.path.getsize(path) > 0
+        out.append(check(cid, title, have, "%d MB" % (os.path.getsize(path) // 1_000_000) if have else "not downloaded",
+                         "Run `./install` again (it downloads only what's missing).", required=req, group="Voice"))
+
+    app = next((p for p in APP_PATHS if os.path.isdir(p)), "")
+    out.append(check("app", "Wren.app is installed", app, app or "not found", "Run `./install`.", group="Wren"))
+    on_path = LOCAL_BIN in os.environ.get("PATH", "").split(os.pathsep)
+    out.append(check("path", "~/.local/bin is on your PATH", on_path, "yes" if on_path else "no",
+                     "Add `export PATH=\"$HOME/.local/bin:$PATH\"` to ~/.zshrc, then open a new Terminal.",
+                     required=False, group="Wren"))
+    if os.path.isdir(WREN):
+        mode = stat.S_IMODE(os.stat(WREN).st_mode)
+        out.append(check("private", "~/.wren is private to you", mode & 0o077 == 0, oct(mode),
+                         "chmod 700 ~/.wren", group="Wren"))
+    for tool, why in (("peekaboo", "lets Wren see and click on screen"),):
+        p = which(tool)
+        out.append(check(tool, "%s (%s)" % (tool.capitalize(), why), p, p or "not installed",
+                         "Optional. See https://github.com/steipete/Peekaboo", required=False, group="Optional"))
+    jev_key = os.path.isfile(os.path.expanduser("~/.config/typesafe/key"))
+    jev_on = run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"])[1] in ("1", "true")
+    out.append(check("jev", "Jev fact-checking (your own typesafe.ai key)", jev_on and jev_key,
+                     "on" if jev_on and jev_key else "off", "Optional. Add your key with `wren-jev key`.",
+                     required=False, group="Optional"))
+    meetily = os.path.isdir("/Applications/meetily.app")
+    out.append(check("meetily", "Meetily (meeting transcripts)", meetily, "installed" if meetily else "not installed",
+                     "Optional. See https://github.com/Zackriya-Solutions/meeting-minutes", required=False, group="Optional"))
+    return out
+
+
+def main(argv):
+    if "--version" in argv:
+        print("Wren " + version())
+        return 0
+    if "-h" in argv or "--help" in argv:
+        print(__doc__.strip())
+        return 0
+    results = checks()
+    blocking = [c for c in results if c["required"] and not c["ok"]]
+    if "--json" in argv:
+        print(json.dumps({"version": version(), "ready": not blocking, "checks": results}, indent=2))
+        return 0 if not blocking else 1
+    tty = sys.stdout.isatty()
+    g, y, r, d, b, n = ("\033[32m", "\033[33m", "\033[31m", "\033[2m", "\033[1m", "\033[0m") if tty else ("",) * 6
+    print("%sWren %s%s  ·  checking this Mac" % (b, version(), n))
+    group = None
+    for c in results:
+        if c["group"] != group:
+            group = c["group"]
+            print("\n%s%s%s" % (b, group, n))
+        mark = g + "✓" if c["ok"] else (r + "✗" if c["required"] else y + "○")
+        print("  %s%s %s %s%s%s" % (mark, n, c["title"], d, c["detail"], n))
+        if c["fix"]:
+            print("      %s→ %s%s" % (d, c["fix"], n))
+    print()
+    if blocking:
+        print("%s%d thing%s to fix before Wren can work.%s" % (r, len(blocking), "" if len(blocking) == 1 else "s", n))
+        return 1
+    print("%sReady.%s Hold Right ⌥ and ask Wren something." % (g, n))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

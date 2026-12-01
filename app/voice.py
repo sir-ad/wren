@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""claude-voice — talk to Claude Code, hear it answer.
+"""app — talk to Claude Code, hear it answer.
 
 Loop:  ENTER → record mic → ENTER → STT → `claude -p` (headless, session
 continues within this run) → TTS → speakers.
@@ -177,7 +177,7 @@ def transcribe_openai(audio: np.ndarray) -> str:
     wav_path = write_wav(audio)
     wav_bytes = Path(wav_path).read_bytes()
     os.unlink(wav_path)
-    boundary = "claudevoiceboundary"
+    boundary = "wrenboundary"
     body = b"".join([
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{STT_MODEL}\r\n".encode(),
         f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
@@ -264,7 +264,7 @@ def main() -> None:
     stt = resolve_stt_engine()
     stt_label = "whisper.cpp (local, free)" if stt == "local" else "OpenAI whisper-1"
     tts_label = f"say ({SAY_VOICE or 'system voice'}, free)" if TTS_ENGINE != "openai" else f"OpenAI tts-1 ({TTS_VOICE})"
-    print(f"claude-voice · project: {PROJECT_DIR}")
+    print(f"app · project: {PROJECT_DIR}")
     print(f"  stt: {stt_label} · tts: {tts_label}")
     print("ENTER = talk · t<text> = type · r = replay · q = quit\n")
     first_turn = True

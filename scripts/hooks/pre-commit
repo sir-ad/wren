@@ -1,0 +1,11 @@
+#!/bin/bash
+# Pre-commit gate (installed by scripts/install-hooks).
+# Runs the fast checks, and the safety tests too when a safety path is staged.
+set -uo pipefail
+ROOT="$(cd "$(dirname "$(realpath "$0")")/../.." && pwd)"
+
+staged="$(git diff --cached --name-only)"
+if grep -qE '(wren-dream|wren-agent|wren-do|sensitive\.txt|Memory\.swift|AgentWatch\.swift|^tests/)' <<<"$staged"; then
+  exec "$ROOT/scripts/check"
+fi
+exec "$ROOT/scripts/check" --fast

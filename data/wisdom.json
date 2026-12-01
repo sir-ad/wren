@@ -1,0 +1,612 @@
+{
+ "stoic": [
+  {
+   "kind": "stoic",
+   "text": "Begin the morning by saying to thyself, I shall meet with the busybody, the ungrateful, arrogant, deceitful, envious, unsocial. All these things happen to them by reason of their ignorance of what is good and evil.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations II.1",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Let no act be done without a purpose, nor otherwise than according to the perfect principles of art.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IV.2",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Take away thy opinion, and then there is taken away the complaint, \"I have been harmed.\" Take away the complaint, \"I have been harmed,\" and the harm is taken away.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IV.7",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Do not have such an opinion of things as he has who does thee wrong, or such as he wishes thee to have, but look at them as they are in truth.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IV.11",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Do not act as if thou wert going to live ten thousand years. Death hangs over thee. While thou livest, while it is in thy power, be good.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IV.17",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Time is like a river made up of the events which happen, and a violent stream; for as soon as a thing has been seen, it is carried away, and another comes in its place, and this will be carried away too.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IV.43",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Be like the promontory against which the waves continually break, but it stands firm and tames the fury of the water around it.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IV.49",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Does another do me wrong? Let him look to it. He has his own disposition, his own activity. I now have what the universal nature now wills me to have; and I do what my nature now wills me to do.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations V.25",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "The best way of avenging thyself is not to become like the wrong-doer.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.6",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "When thou hast been compelled by circumstances to be disturbed in a manner, quickly return to thyself, and do not continue out of tune longer than the compulsion lasts; for thou wilt have more mastery over the harmony by continually recurring to it.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.11",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "If a thing is difficult to be accomplished by thyself, do not think that it is impossible for man: but if anything is possible for man and conformable to his nature, think that this can be attained by thyself too.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.19",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "If any man is able to convince me and show me that I do not think or act right, I will gladly change; for I seek the truth, by which no man was ever injured. But he is injured who abides in his error and ignorance.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.21",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "It is in our power to have no opinion about a thing, and not to be disturbed in our soul; for things themselves have no natural power to form our judgments.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.52",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Accustom thyself to attend carefully to what is said by another, and as much as it is possible, be in the speaker's mind.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.53",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "That which is not good for the swarm, neither is it good for the bee.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VI.54",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Be not ashamed to be helped; for it is thy business to do thy duty like a soldier in the assault on a town. How then, if being lame thou canst not mount up on the battlements alone, but with the help of another it is possible?",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VII.7",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Let not future things disturb thee, for thou wilt come to them, if it shall be necessary, having with thee the same reason which now thou usest for present things.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VII.8",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Look within. Within is the fountain of good, and it will ever bubble up, if thou wilt ever dig.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VII.59",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "The art of life is more like the wrestler's art than the dancer's, in respect of this, that it should stand ready and firm to meet onsets which are sudden and unexpected.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VII.61",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "It is a ridiculous thing for a man not to fly from his own badness, which is indeed possible, but to fly from other men's badness, which is impossible.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VII.71",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Attend to the matter which is before thee, whether it is an opinion or an act or a word.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VIII.22",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Speak both in the senate and to every man, whoever he may be, appropriately, not with any affectation: use plain discourse.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VIII.30",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Receive wealth or prosperity without arrogance; and be ready to let it go.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VIII.33",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Neither in thy actions be sluggish nor in thy conversation without method, nor wandering in thy thoughts, nor let there be in thy soul inward contention nor external effusion, nor in life be so busy as to have no leisure.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VIII.51",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Men exist for the sake of one another. Teach them then, or bear with them.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations VIII.59",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Thy present opinion founded on understanding, and thy present conduct directed to social good, and thy present disposition of contentment with everything which happens--that is enough.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IX.6",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Labor not as one who is wretched, nor yet as one who would be pitied or admired; but direct thy will to one thing only--to put thyself in motion and to check thyself, as the social reason requires.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IX.12",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "To-day I have got out of all trouble, or rather I have cast out all trouble, for it was not outside, but within and in my opinions.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations IX.13",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "If a man is mistaken, instruct him kindly and show him his error. But if thou art not able, blame thyself, or blame not even thyself.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations X.4",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "No longer talk at all about the kind of man that a good man ought to be, but be such.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations X.16",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Accustom thyself as much as possible on the occasion of anything being done by any person to inquire with thyself, For what object is this man doing this? But begin with thyself, and examine thyself first.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations X.37",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Have I done something for the general interest? Well then, I have had my reward. Let this always be present to thy mind, and never stop doing such good.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XI.4",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Neither in writing nor in reading wilt thou be able to lay down rules for others before thou shalt have first learned to obey rules thyself. Much more is this so in life.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XI.29",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Practise thyself even in the things which thou despairest of accomplishing. For even the left hand, which is ineffectual for all other things for want of practice, holds the bridle more vigorously than the right hand; for it has been practised in this.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XII.6",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "How ridiculous and what a stranger he is who is surprised at anything which happens in life.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XII.13",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "If it is not right, do not do it: if it is not true, do not say it.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XII.17",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "First, do nothing inconsiderately, nor without a purpose. Second, make thy acts refer to nothing else than to a social end.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XII.20",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "Consider that everything is opinion, and opinion is in thy power. Take away then, when thou choosest, thy opinion, and like a mariner who has doubled the promontory, thou wilt find calm, everything stable, and a waveless bay.",
+   "author": "Marcus Aurelius",
+   "cite": "Meditations XII.22",
+   "translator": "George Long"
+  },
+  {
+   "kind": "stoic",
+   "text": "There are things which are within our power, and there are things which are beyond our power.",
+   "author": "Epictetus",
+   "cite": "Enchiridion I",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Men are disturbed not by things, but by the views which they take of things.",
+   "author": "Epictetus",
+   "cite": "Enchiridion V",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Demand not that events should happen as you wish; but wish them to happen as they do happen, and you will go on well.",
+   "author": "Epictetus",
+   "cite": "Enchiridion VIII",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Upon every accident, remember to turn toward yourself and inquire what faculty you have for its use.",
+   "author": "Epictetus",
+   "cite": "Enchiridion X",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "If you would improve, be content to be thought foolish and dull with regard to externals. Do not desire to be thought to know anything; and though you should appear to others to be somebody, distrust yourself.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XIII",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Remember that it is not he who gives abuse or blows, who affronts, but the view we take of these things as insulting. When, therefore, anyone provokes you, be assured that it is your own opinion which provokes you.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XX",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "If a person had delivered up your body to some passer-by, you would certainly be angry. And do you feel no shame in delivering up your own mind to any reviler, to be disconcerted and confounded?",
+   "author": "Epictetus",
+   "cite": "Enchiridion XXVIII",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Begin by prescribing to yourself some character and demeanor, such as you may preserve both alone and in company. Be mostly silent, or speak merely what is needful, and in few words.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XXXIII",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "When you do anything from a clear judgment that it ought to be done, never shrink from being seen to do it, even though the world should misunderstand it; for if you are not acting rightly, shun the action itself; if you are, why fear those who wrongly censure you?",
+   "author": "Epictetus",
+   "cite": "Enchiridion XXXV",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "When any person does ill by you, or speaks ill of you, remember that he acts or speaks from an impression that it is right for him to do so. Now it is not possible that he should follow what appears right to you, but only what appears so to himself.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XLII",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Everything has two handles: one by which it may be borne, another by which it cannot.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XLIII",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Does anyone bathe hastily? Do not say that he does it ill, but hastily.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XLV",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Never proclaim yourself a philosopher, nor make much talk among the ignorant about your principles, but show them by actions. Thus, at an entertainment, do not discourse how people ought to eat, but eat as you ought.",
+   "author": "Epictetus",
+   "cite": "Enchiridion XLVI",
+   "translator": "T. W. Higginson"
+  },
+  {
+   "kind": "stoic",
+   "text": "Whatever rules you have adopted, abide by them as laws, and as if you would be impious to transgress them; and do not regard what anyone says of you, for this, after all, is no concern of yours.",
+   "author": "Epictetus",
+   "cite": "Enchiridion L",
+   "translator": "T. W. Higginson"
+  }
+ ],
+ "psych": [
+  {
+   "kind": "psych",
+   "name": "Implementation intentions",
+   "text": "Plans phrased as 'when X happens, I will do Y' roughly double follow-through compared with good intentions alone.",
+   "use": "Turn today's vaguest task into one when-then line.",
+   "cite": "Gollwitzer & Sheeran, 2006 meta-analysis"
+  },
+  {
+   "kind": "psych",
+   "name": "Planning fallacy",
+   "text": "People underestimate how long their own tasks take, even when they know similar tasks ran late before.",
+   "use": "Size the next estimate from the last similar ticket, not from the plan.",
+   "cite": "Buehler, Griffin & Ross, 1994"
+  },
+  {
+   "kind": "psych",
+   "name": "Curse of knowledge",
+   "text": "Once you know something, it's hard to imagine not knowing it, so experts skip the steps others need.",
+   "use": "Before you send, read the message as someone who missed the last meeting.",
+   "cite": "Camerer, Loewenstein & Weber, 1989"
+  },
+  {
+   "kind": "psych",
+   "name": "Illusion of transparency",
+   "text": "People overestimate how clearly their feelings and intentions show to others.",
+   "use": "If something matters, say it in words; it isn't as obvious as it feels.",
+   "cite": "Gilovich, Savitsky & Medvec, 1998"
+  },
+  {
+   "kind": "psych",
+   "name": "Spotlight effect",
+   "text": "We think others notice our slips far more than they do.",
+   "use": "That awkward moment in the call? Most people have already forgotten it.",
+   "cite": "Gilovich, Medvec & Savitsky, 2000"
+  },
+  {
+   "kind": "psych",
+   "name": "Correspondence bias",
+   "text": "We explain others' behaviour by character and our own by circumstance.",
+   "use": "When a stakeholder goes quiet, check their load before reading intent.",
+   "cite": "Gilbert & Malone, 1995"
+  },
+  {
+   "kind": "psych",
+   "name": "Task-switching cost",
+   "text": "Switching between tasks costs time and accuracy, and the cost grows with task complexity.",
+   "use": "Batch the small replies; protect one block for the hard thing.",
+   "cite": "Rubinstein, Meyer & Evans, 2001; Monsell, 2003"
+  },
+  {
+   "kind": "psych",
+   "name": "Retrieval practice",
+   "text": "Recalling something from memory strengthens it more than re-reading it.",
+   "use": "Before the review, say the three key points without looking.",
+   "cite": "Roediger & Karpicke, 2006"
+  },
+  {
+   "kind": "psych",
+   "name": "Spacing effect",
+   "text": "Learning spread over time beats the same amount crammed into one session.",
+   "use": "Revisit a new module's docs tomorrow, then next week.",
+   "cite": "Cepeda et al., 2006 meta-analysis"
+  },
+  {
+   "kind": "psych",
+   "name": "Specific, hard goals",
+   "text": "Specific, challenging goals lead to better performance than 'do your best'.",
+   "use": "Give the sprint goal a number and a date.",
+   "cite": "Locke & Latham, 2002"
+  },
+  {
+   "kind": "psych",
+   "name": "Default effect",
+   "text": "Whatever is pre-selected tends to stay selected.",
+   "use": "In product flows, the default is a decision; choose it deliberately.",
+   "cite": "Johnson & Goldstein, 2003; Jachimowicz et al., 2019"
+  },
+  {
+   "kind": "psych",
+   "name": "Social loafing",
+   "text": "People put in less effort when individual contributions aren't identifiable.",
+   "use": "Every action item gets one named owner.",
+   "cite": "Karau & Williams, 1993 meta-analysis"
+  },
+  {
+   "kind": "psych",
+   "name": "Peak-end rule",
+   "text": "We judge an experience mostly by its most intense moment and how it ended.",
+   "use": "End demos and meetings on the strongest, clearest point.",
+   "cite": "Kahneman et al., 1993"
+  },
+  {
+   "kind": "psych",
+   "name": "Serial position",
+   "text": "People remember the first and last items in a list best.",
+   "use": "Put the ask first in a message, and repeat it last.",
+   "cite": "Murdock, 1962"
+  },
+  {
+   "kind": "psych",
+   "name": "Anchoring",
+   "text": "The first number mentioned pulls later estimates toward it.",
+   "use": "In estimates and pricing talks, be aware of who sets the first number.",
+   "cite": "Tversky & Kahneman, 1974; Many Labs replication"
+  },
+  {
+   "kind": "psych",
+   "name": "Hindsight bias",
+   "text": "After an outcome is known, people believe they saw it coming.",
+   "use": "Write the decision and its reasons down now, before you know how it turns out.",
+   "cite": "Fischhoff, 1975; Guilbault et al., 2004"
+  },
+  {
+   "kind": "psych",
+   "name": "Mere exposure",
+   "text": "Familiarity alone makes things more likable.",
+   "use": "Show a new design early and often before asking for a verdict.",
+   "cite": "Zajonc, 1968; Bornstein, 1989"
+  },
+  {
+   "kind": "psych",
+   "name": "Generation effect",
+   "text": "Information you produce yourself is remembered better than information you read.",
+   "use": "Ask the team to summarise the decision in their own words.",
+   "cite": "Slamecka & Graf, 1978"
+  },
+  {
+   "kind": "psych",
+   "name": "Sleep loss",
+   "text": "Even partial sleep deprivation measurably impairs attention and working memory.",
+   "use": "Hard decisions can wait for the rested version of you.",
+   "cite": "Lim & Dinges, 2010 meta-analysis"
+  },
+  {
+   "kind": "psych",
+   "name": "Movement and mood",
+   "text": "Regular physical activity reliably reduces symptoms of low mood and anxiety.",
+   "use": "A ten-minute walk between calls is not a waste of time.",
+   "cite": "Singh et al., 2023 umbrella review"
+  }
+ ],
+ "wordplay": [
+  {
+   "kind": "wordplay",
+   "text": "A stand-up that runs forty minutes is technically a sit-down.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "I tried to estimate the sprint, but the ticket points were pointless.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "The roadmap and the territory have, once again, agreed to disagree.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Diplomats and product managers share one skill: saying 'interesting' in eleven distinct tones.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Every backlog is a time capsule nobody asked to open.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Geopolitics is just stakeholder management with more flags.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "A summit is where leaders meet at the top and the details meet at the bottom.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Scope creep never runs. It just keeps walking, very quietly.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Payroll and poetry both depend on the right number of lines.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "An attendance module that takes a day off would be very on brand.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "The quickest way to find a missing requirement is to ship without it.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "'Let's take this offline' is the meeting's way of saying 'see you never'.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Some treaties are ratified; most slide decks are merely tolerated.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "I would tell you a joke about leave policies, but it needs manager approval.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Consensus is when everyone agrees to be equally unhappy. Alignment is when they also say so.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "A bug that only appears in demos is less a defect than a performer.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Cold war, cold coffee, cold start. Only one of them is fixed by a restart.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "The Stoics would have loved Jira: nothing in it is fully in your control.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "Every great empire fell eventually. Your inbox can, too.",
+   "cite": "Wren original"
+  },
+  {
+   "kind": "wordplay",
+   "text": "A sanction is a diplomatic 'per my last email'.",
+   "cite": "Wren original"
+  }
+ ]
+}

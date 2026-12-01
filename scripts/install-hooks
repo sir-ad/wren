@@ -1,0 +1,24 @@
+#!/bin/bash
+# scripts/install-hooks — install the pre-commit gate in this clone.
+# Safe to run twice. Won't replace a hook it didn't write.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
+MARK="# wren-managed hook"
+
+install_hook() {  # install_hook <repo dir>
+  local git_dir hook
+  git_dir="$(git -C "$1" rev-parse --absolute-git-dir)"
+  hook="$git_dir/hooks/pre-commit"
+  if [[ -f "$hook" ]] && ! grep -q "$MARK" "$hook"; then
+    echo "skip $hook: a hook already exists that isn't ours (merge it by hand)"; return
+  fi
+  cat >"$hook" <<EOF
+#!/bin/sh
+$MARK: runs scripts/check --fast.
+exec "$ROOT/scripts/hooks/pre-commit"
+EOF
+  chmod +x "$hook"
+  echo "✓ $hook"
+}
+
+install_hook "$ROOT"

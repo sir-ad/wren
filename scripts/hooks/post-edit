@@ -1,0 +1,76 @@
+#!/usr/bin/python3 -I
+"""Claude Code PostToolUse hook (Edit|Write|MultiEdit) for coding agents in this repo.
+
+Lints the one file just edited, fast (< 1 s), and exits 2 with the problem on stderr so the agent fixes it
+in the same change. Wired in .claude/settings.json. Never blocks on its own failure (exit 0).
+"""
+import json, os, subprocess, sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+SWIFT_DIR = os.path.join(ROOT, "app", "macapp", "Sources", "Wren") + os.sep
+
+
+def problem(msg):
+    sys.stderr.write(msg.rstrip() + "\n")
+    sys.exit(2)
+
+
+def main():
+    try:
+        data = json.load(sys.stdin)
+    except Exception:
+        return 0
+    path = (data.get("tool_input") or {}).get("file_path") or ""
+    if not path or not os.path.isfile(path):
+        return 0
+    path = os.path.realpath(path)
+    if not path.startswith(ROOT + os.sep):
+        return 0
+    rel = os.path.relpath(path, ROOT)
+
+    if path.endswith(os.sep + "Theme.swift") and path.startswith(SWIFT_DIR):
+        problem("Theme.swift is generated from DESIGN.md. Revert your edit, change DESIGN.md, run bin/wren-design-tokens.")
+
+    if path.endswith(".swift") and path.startswith(SWIFT_DIR):
+        p = subprocess.run([os.path.join(ROOT, "bin", "wren-design-lint"), path],
+                           capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            problem(f"design lint failed for {rel} (DESIGN.md → Lint; use tokens, label icon buttons):\n"
+                    + (p.stdout + p.stderr)[-3000:])
+        return 0
+
+    if rel == "DESIGN.md":
+        p = subprocess.run([os.path.join(ROOT, "bin", "wren-design-tokens"), "--check"],
+                           capture_output=True, text=True, timeout=30)
+        if p.returncode != 0:
+            problem("DESIGN.md tokens changed: run bin/wren-design-tokens to regenerate Theme.swift, and add a "
+                    "change-log line.\n" + (p.stdout + p.stderr)[-1500:])
+        return 0
+
+    if rel == "lib/sensitive.txt":
+        problem("lib/sensitive.txt changed: run `python3 lib/sync-sensitive.py` to update Memory.swift.")
+
+    is_py = path.endswith(".py")
+    if not is_py and rel.split(os.sep)[0] in ("bin", "lib", "tests", "scripts"):
+        try:
+            with open(path, encoding="utf-8") as f:
+                first = f.readline()
+            is_py = "python" in first and "tts-venv" not in first
+        except (OSError, UnicodeDecodeError):
+            pass
+    if is_py:
+        p = subprocess.run(["/usr/bin/python3", "-I", "-c",
+                            "import ast,sys; p=sys.argv[1]; ast.parse(open(p, encoding='utf-8').read(), p)", path],
+                           capture_output=True, text=True, timeout=15)
+        if p.returncode != 0:
+            problem(f"{rel} doesn't parse on /usr/bin/python3 (3.9). Keep scripts 3.9-compatible:\n{p.stderr[-1500:]}")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        sys.exit(0)

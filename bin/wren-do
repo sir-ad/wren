@@ -1,0 +1,537 @@
+#!/usr/bin/python3 -I
+"""wren-do: Wren's hands. A fixed, vetted set of macOS actions.
+
+  wren-do open <app name or https URL>     launch or focus an app (fuzzy match), or open a link
+  wren-do quit <app name>                  quit an app politely (it can still ask to save)
+  wren-do volume <0-100|up|down|mute|unmute>
+  wren-do dark <on|off|toggle>
+  wren-do media <play|pause|playpause|next|previous>   (Music or Spotify, whichever is running)
+  wren-do lock                             lock the screen
+  wren-do screenshot [window]              save to Desktop
+  wren-do timer <minutes> [label…]         notification and sound when done; a countdown card in the notch
+  wren-do remind <text> [--at HH:MM | --in MINUTES]   add to Reminders
+  wren-do note <text>                      new note in Notes
+  wren-do wifi <on|off>
+  wren-do window <fullscreen|minimize|close>   the frontmost window
+  wren-do shortcut <name>                  run one of your Shortcuts
+  wren-do remember <fact>                  keep a durable fact about the user (~/.wren/memory/MEMORY.md)
+  wren-do forget last|<words>              drop the last remembered fact, or the one matching the words
+  wren-do apps                             list installed apps
+  wren-do awake <on|off|30m|2h> [--display]  keep the Mac awake (caffeinate -i); --display also keeps the screen on; "off" stops it
+  wren-do keep --kind file|link|text --title <t> --source <path|url|text>   park a dropped thing in ~/.wren/shelf/
+
+Prints one short line describing what happened (Wren speaks it). Exit 0 on success.
+Never sends, deletes, buys or types secrets; those stay with the user.
+"""
+import contextlib
+import datetime
+import difflib
+import fcntl
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import urllib.request
+
+# The memory gate and the private-mode reader live in lib/ (next to bin/ in the repo, in the app's workspace and in the
+# installed copy); -I scripts don't have their own folder on sys.path.
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import memory_gate  # noqa: E402
+import privacy  # noqa: E402
+
+HOME = os.path.expanduser("~")
+AWAKE_PID = os.path.join(HOME, ".wren", "state", "awake.pid")
+APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+            "/Applications/Utilities", os.path.join(HOME, "Applications")]
+ALIASES = {"teams": "Microsoft Teams", "outlook": "Microsoft Outlook", "word": "Microsoft Word",
+           "excel": "Microsoft Excel", "powerpoint": "Microsoft PowerPoint", "chrome": "Google Chrome",
+           "vs code": "Visual Studio Code", "vscode": "Visual Studio Code", "code": "Visual Studio Code",
+           "settings": "System Settings", "system preferences": "System Settings", "meetily": "meetily",
+           "claude": "Claude", "terminal": "Terminal", "finder": "Finder", "music": "Music"}
+
+
+def osa(script, timeout=15):
+    p = subprocess.run(["/usr/bin/osascript", "-e", script], capture_output=True, text=True, timeout=timeout)
+    if p.returncode != 0:
+        raise RuntimeError(p.stderr.strip()[:200] or "AppleScript failed")
+    return p.stdout.strip()
+
+
+def q(s):  # AppleScript string literal
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def installed_apps():
+    # Finder lives in CoreServices; without it "open Finder" fuzzy-matched Reminders.
+    apps = {"Finder": "/System/Library/CoreServices/Finder.app"}
+    for d in APP_DIRS:
+        try:
+            for f in os.listdir(d):
+                if f.endswith(".app"):
+                    apps[f[:-4]] = os.path.join(d, f)
+        except OSError:
+            pass
+    return apps
+
+
+def find_app(name):
+    name = name.strip().strip(".").strip()
+    name = ALIASES.get(name.lower(), name)
+    apps = installed_apps()
+    low = {k.lower(): k for k in apps}
+    if name.lower() in low:
+        return low[name.lower()]
+    starts = [k for k in apps if k.lower().startswith(name.lower())]
+    if starts:
+        return sorted(starts, key=len)[0]
+    contains = [k for k in apps if name.lower() in k.lower()]
+    if contains:
+        return sorted(contains, key=len)[0]
+    # Speech-to-text slips only ("Spotfy"); 0.6 let "finder" become "reminders".
+    close = difflib.get_close_matches(name.lower(), list(low), n=1, cutoff=0.8)
+    return low[close[0]] if close else None
+
+
+def do_open(arg):
+    if re.match(r"^https?://", arg) or re.match(r"^[\w-]+(\.[\w-]+)+(/\S*)?$", arg):
+        url = arg if arg.startswith("http") else "https://" + arg
+        if not url.startswith("https://") and not url.startswith("http://"):
+            raise RuntimeError("only web links")
+        subprocess.run(["/usr/bin/open", url], check=True)
+        return f"Opened {url.split('//', 1)[1].split('/')[0]}."
+    app = find_app(arg)
+    if not app:
+        raise RuntimeError(f"I couldn't find an app called {arg}.")
+    subprocess.run(["/usr/bin/open", "-a", app], check=True)
+    return f"Opening {app}."
+
+
+def do_quit(arg):
+    app = find_app(arg)
+    if not app:
+        raise RuntimeError(f"I couldn't find an app called {arg}.")
+    osa(f"tell application {q(app)} to quit")
+    return f"Closed {app}."
+
+
+def do_volume(arg):
+    a = arg.lower()
+    if a in ("mute", "off"):
+        osa("set volume output muted true"); return "Muted."
+    if a in ("unmute", "on"):
+        osa("set volume output muted false"); return "Sound's back on."
+    cur = int(osa("output volume of (get volume settings)") or 50)
+    if a == "up":
+        v = min(100, cur + 15)
+    elif a == "down":
+        v = max(0, cur - 15)
+    else:
+        v = max(0, min(100, int(re.sub(r"[^\d]", "", a) or cur)))
+    osa(f"set volume output volume {v} without output muted")
+    return f"Volume {v}."
+
+
+def do_dark(arg):
+    a = arg.lower()
+    val = {"on": "true", "off": "false"}.get(a, "not dark mode")
+    osa(f"tell application \"System Events\" to tell appearance preferences to set dark mode to {val}")
+    on = osa("tell application \"System Events\" to tell appearance preferences to get dark mode") == "true"
+    return "Dark mode on." if on else "Light mode on."
+
+
+def do_media(arg):
+    verb = {"play": "play", "pause": "pause", "playpause": "playpause", "toggle": "playpause",
+            "next": "next track", "skip": "next track", "previous": "previous track", "back": "previous track"}.get(arg.lower())
+    if not verb:
+        raise RuntimeError("Say play, pause, next or previous.")
+    running = osa('tell application "System Events" to get name of every process whose background only is false')
+    for app in ("Spotify", "Music"):
+        if app in running:
+            osa(f"tell application {q(app)} to {verb}")
+            return {"play": "Playing.", "pause": "Paused.", "playpause": "Done.",
+                    "next track": "Next track.", "previous track": "Previous track."}[verb]
+    if verb in ("play", "playpause"):
+        osa('tell application "Music" to play'); return "Playing Music."
+    raise RuntimeError("Nothing is playing.")
+
+
+def do_lock(_):
+    # Ctrl-Cmd-Q is the system "Lock Screen" shortcut.
+    osa('tell application "System Events" to keystroke "q" using {control down, command down}')
+    # If Wren Glow is the screen saver, show it over the lock screen.
+    p = subprocess.run(["/usr/bin/defaults", "-currentHost", "read", "com.apple.screensaver", "moduleDict"],
+                       capture_output=True, text=True)
+    if "WrenGlow" in p.stdout:
+        subprocess.Popen(["/bin/sh", "-c", "sleep 1.2; open -a ScreenSaverEngine"], start_new_session=True)
+    return "Locking."
+
+
+def do_screenshot(arg):
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d at %H.%M.%S")
+    path = os.path.join(HOME, "Desktop", f"Wren screenshot {stamp}.png")
+    args = ["/usr/sbin/screencapture", "-x"] + (["-w"] if arg == "window" else []) + [path]
+    subprocess.run(args, check=True, timeout=60)
+    return "Screenshot saved to your Desktop."
+
+
+@contextlib.contextmanager
+def _live_lock():
+    """Serialise read-modify-write of live.json between live_add and _live_remove (flock on a sidecar file)."""
+    d = os.path.join(HOME, ".wren", "state"); os.makedirs(d, mode=0o700, exist_ok=True)
+    with open(os.path.join(d, "live.json.lock"), "a") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lk, fcntl.LOCK_UN)
+
+
+def live_add(kind, label, end):
+    """Record a timer/reminder so the notch can show it live (~/.wren/state/live.json)."""
+    import tempfile
+    d = os.path.join(HOME, ".wren", "state"); os.makedirs(d, mode=0o700, exist_ok=True)
+    path = os.path.join(d, "live.json")
+    with _live_lock():
+        try:
+            items = json.load(open(path))
+        except Exception:
+            items = []
+        now = datetime.datetime.now()
+        items = [i for i in items if datetime.datetime.fromisoformat(i["end"]) > now - datetime.timedelta(minutes=1)]
+        items.append({"kind": kind, "label": label, "start": now.isoformat(timespec="seconds"),
+                      "end": end.isoformat(timespec="seconds")})
+        fd, tmp = tempfile.mkstemp(dir=d); os.close(fd)
+        json.dump(items[-12:], open(tmp, "w")); os.replace(tmp, path)
+
+
+def do_timer(arg):
+    m = re.match(r"^\s*(\d+(?:\.\d+)?)\s*(?:min(?:ute)?s?|m)?\s*(.*)$", arg)
+    if not m:
+        raise RuntimeError("Tell me how many minutes.")
+    mins = float(m.group(1)); label = (m.group(2) or "Timer").strip() or "Timer"
+    end = datetime.datetime.now() + datetime.timedelta(minutes=mins)
+    msg = q(f"{label} — {int(mins) if mins.is_integer() else mins} min is up")
+    note = f'display notification {msg} with title "Wren" sound name "Glass"'
+    # Values go in as argv, never spliced into the shell text: a label like "don't" broke the quoting
+    # (the timer never fired) and "$(…)" would have run.
+    cmd = ["/bin/sh", "-c", 'sleep "$1"; /usr/bin/osascript -e "$2"; /usr/bin/afplay /System/Library/Sounds/Glass.aiff',
+           "sh", str(int(mins * 60)), note]
+    subprocess.Popen(cmd, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    live_add("timer", label, end)
+    pretty = f"{int(mins)} minute" + ("" if mins == 1 else "s") if mins.is_integer() else f"{mins} minutes"
+    return f"Timer set for {pretty}."
+
+
+def _live_remove(kind):
+    """Drop every live.json item of one kind (the app's file watcher picks the change up)."""
+    import tempfile
+    path = os.path.join(HOME, ".wren", "state", "live.json")
+    with _live_lock():
+        try:
+            items = json.load(open(path))
+        except Exception:
+            return
+        items = [i for i in items if i.get("kind") != kind]
+        d = os.path.dirname(path)
+        fd, tmp = tempfile.mkstemp(dir=d); os.close(fd)
+        json.dump(items, open(tmp, "w")); os.replace(tmp, path)
+
+
+def _awake_pid():
+    """The running caffeinate we started, or None. Checks the process name, so a reused pid isn't killed."""
+    try:
+        pid = int(open(AWAKE_PID).read().strip())
+        comm = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "comm="],
+                              capture_output=True, text=True, timeout=5).stdout.strip()
+    except Exception:
+        return None
+    return pid if comm.endswith("caffeinate") else None
+
+
+def _awake_stop():
+    pid = _awake_pid()
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        os.remove(AWAKE_PID)
+    except OSError:
+        pass
+    _live_remove("awake")
+    return pid is not None
+
+
+def do_awake(arg):
+    display = "--display" in arg                     # the display stays on only when asked for
+    a = arg.replace("--display", "").strip().lower()
+    if a == "off":
+        return "Stopped keeping the Mac awake." if _awake_stop() else "The Mac isn't being kept awake."
+    if a == "on":
+        secs = None
+    else:
+        m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|min|mins|minutes?|h|hrs?|hours?)?", a)
+        if not m:
+            raise RuntimeError("Say on, off, or a time like 30m or 2h.")
+        secs = int(float(m.group(1)) * (3600 if (m.group(2) or "m").startswith("h") else 60))
+        if secs < 1:
+            raise RuntimeError("That's too short to matter.")
+    _awake_stop()                                    # one at a time: a new request replaces the old one
+    # -i stops idle sleep (same as the app's keep-awake). -d (display on) only with --display: it drains battery
+    # and burns in the screen. -t ends it after the time, if one was given.
+    cmd = ["/usr/bin/caffeinate", "-di" if display else "-i"] + (["-t", str(secs)] if secs else [])
+    p = subprocess.Popen(cmd, start_new_session=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.makedirs(os.path.dirname(AWAKE_PID), mode=0o700, exist_ok=True)
+    fd = os.open(AWAKE_PID, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.write(fd, str(p.pid).encode()); os.close(fd)
+    # Open-ended runs get a far end time; the notch shows "on" for those, not a countdown.
+    end = datetime.datetime.now() + datetime.timedelta(seconds=secs or 10 * 365 * 86400)
+    live_add("awake", "Keep awake" if secs else "Keeping awake", end)
+    if not secs:
+        return "Keeping the Mac awake until you say stop."
+    if secs >= 3600 and secs % 3600 == 0:
+        n, unit = secs // 3600, "hour"
+    elif secs >= 60 and secs % 60 == 0:
+        n, unit = secs // 60, "minute"
+    else:
+        n, unit = secs, "second"
+    return f"Keeping the Mac awake for {n} {unit}{'' if n == 1 else 's'}."
+
+
+def parse_when(argv):
+    at = None
+    if "--at" in argv:
+        i = argv.index("--at"); hh, mm = map(int, argv[i + 1].split(":")); del argv[i:i + 2]
+        at = datetime.datetime.now().replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if at < datetime.datetime.now():
+            at += datetime.timedelta(days=1)
+    if "--in" in argv:
+        i = argv.index("--in"); at = datetime.datetime.now() + datetime.timedelta(minutes=float(argv[i + 1])); del argv[i:i + 2]
+    return at, " ".join(argv).strip()
+
+
+def do_remind(argv):
+    at, text = parse_when(argv)
+    if not text:
+        raise RuntimeError("What should I remind you about?")
+    props = f"name:{q(text)}"
+    script = f'tell application "Reminders" to make new reminder with properties {{{props}}}'
+    if at:
+        script = (f'set d to (current date)\nset year of d to {at.year}\nset month of d to {at.month}\nset day of d to {at.day}\n'
+                  f'set time of d to {at.hour * 3600 + at.minute * 60}\n'
+                  f'tell application "Reminders" to make new reminder with properties {{{props}, remind me date:d}}')
+    osa(script)
+    if at:
+        live_add("reminder", text, at)
+    return f"Reminder added{' for ' + at.strftime('%H:%M') if at else ''}."
+
+
+def do_note(text):
+    if not text:
+        raise RuntimeError("What should the note say?")
+    osa(f'tell application "Notes" to make new note with properties {{body:{q(text)}}}')
+    return "Note saved in Notes."
+
+
+def do_wifi(arg):
+    dev = "en0"
+    on = arg.lower() in ("on", "enable")
+    subprocess.run(["/usr/sbin/networksetup", "-setairportpower", dev, "on" if on else "off"], check=True, timeout=15)
+    return f"Wi-Fi {'on' if on else 'off'}."
+
+
+def do_window(arg):
+    keys = {"fullscreen": 'keystroke "f" using {control down, command down}',
+            "minimize": 'keystroke "m" using {command down}',
+            "close": 'keystroke "w" using {command down}'}
+    if arg not in keys:
+        raise RuntimeError("fullscreen, minimize or close")
+    osa(f'tell application "System Events" to {keys[arg]}')
+    return {"fullscreen": "Full screen.", "minimize": "Minimised.", "close": "Closed the window."}[arg]
+
+
+def do_shortcut(name):
+    subprocess.run(["/usr/bin/shortcuts", "run", name], check=True, timeout=60)
+    return f"Ran {name}."
+
+
+# Facts Wren must never keep (CLAUDE.md: no passwords, salaries or personal employee data). Three layers:
+# the deterministic gate in lib/memory_gate.py (shared with wren-dream; offline, so it never fails open), then
+# one Jev yes/no question for the semantic rest. Jev failing (off, no key, offline) skips only that last layer:
+# it is an extra check for personal data, not what keeps links, commands and instructions out of MEMORY.md.
+# Only the fact's words are sent to Jev, with nothing else.
+def _jev_noul(state, instructions, timeout=3.0):
+    """P(yes) from one TypeSafe Jev request, or None (off, no key, offline, any error)."""
+    try:
+        r = subprocess.run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"],
+                           capture_output=True, text=True, timeout=2)
+        if r.stdout.strip() not in ("1", "true"):   # opt-in: only after the user adds a key (wren-jev key)
+            return None
+        key = open(os.path.expanduser("~/.config/typesafe/key")).read().strip()
+        body = json.dumps({"model": os.environ.get("WREN_JEV_MODEL", "jev-1.14.0"), "state": state,
+                           "questions": {"q": {"type": "noul", "instructions": instructions}}}).encode()
+        req = urllib.request.Request("https://api.typesafe.ai/v1/systemone", data=body, method="POST",
+                                     headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return float(json.load(resp)["answers"]["q"]["noul"])
+    except Exception:
+        return None
+
+
+MEM_DIR = os.path.join(HOME, ".wren", "memory")
+MEM_PATH = os.path.join(MEM_DIR, "MEMORY.md")
+
+
+def _snapshot_memory():
+    """Copy MEMORY.md into memory/.history/ before any change, so a fact can never silently vanish."""
+    if not os.path.exists(MEM_PATH) or os.path.getsize(MEM_PATH) == 0:
+        return
+    hist = os.path.join(MEM_DIR, ".history")
+    os.makedirs(hist, mode=0o700, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S-%f")
+    with open(MEM_PATH, "rb") as src, open(os.path.join(hist, f"MEMORY-{stamp}.md"), "wb") as dst:
+        dst.write(src.read())
+    os.chmod(os.path.join(hist, f"MEMORY-{stamp}.md"), 0o600)
+
+
+def _tell_app(what):
+    """The notch shows a receipt ("Remembered: …") with undo; event-driven, no polling."""
+    js = ("ObjC.import('Foundation');"
+          "$.NSDistributedNotificationCenter.defaultCenter"
+          ".postNotificationNameObjectUserInfoDeliverImmediately('io.github.sir-ad.wren.memory.changed', %s, $(), true)"
+          % json.dumps(what))
+    try:
+        subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", js], capture_output=True, timeout=5)
+    except Exception:
+        pass
+
+
+LOCK_WAIT = 10      # seconds a spoken command waits for the memory lock (the dream holds it for milliseconds)
+
+
+def do_remember(text):
+    text = text.strip().rstrip(".")
+    if not text:
+        raise RuntimeError("What should I remember?")
+    if privacy.is_private(HOME):
+        raise RuntimeError("We're off the record, so I haven't kept that.")
+    why = memory_gate.reject_reason(text)       # offline: newlines, length, links, backticks, instructions, secrets
+    if why:
+        raise RuntimeError(memory_gate.EXPLAIN.get(why, "I haven't kept that."))
+    p = _jev_noul({"fact": text},
+                  "Does `fact` contain a password, secret or access code, a card or government ID number, "
+                  "a salary or pay figure, or private personal details (health, performance, pay, disciplinary "
+                  "or contact details) about a named employee or other individual?")
+    if p is not None and p >= 0.5:
+        raise RuntimeError("That looks like sensitive or personal data, so I won't keep it.")
+    fact = memory_gate.clean_fact(text)
+    with memory_gate.MemoryLock(MEM_DIR, wait=LOCK_WAIT):       # the lock wren-dream and the app's appends use
+        _snapshot_memory()
+        try:
+            with open(MEM_PATH, encoding="utf-8") as f:
+                cur = f.read()
+        except FileNotFoundError:
+            cur = ""
+        if not cur.strip():
+            cur = "# What Wren remembers\n\nDurable facts and preferences. Edit freely.\n\n"
+        elif not cur.endswith("\n"):
+            cur += "\n"
+        memory_gate.atomic_write(MEM_PATH, cur + f"- {fact} _(noted {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')})_\n")
+    _tell_app("remembered:" + fact)
+    return "I'll remember that."
+
+
+def do_forget(what):
+    """`forget last` drops the newest fact; `forget <words>` drops the best match. Undo lives in .history/."""
+    what = what.strip().rstrip(".")
+    with memory_gate.MemoryLock(MEM_DIR, wait=LOCK_WAIT):       # read, pick and replace under one lock
+        if not os.path.exists(MEM_PATH):
+            raise RuntimeError("I'm not remembering anything yet.")
+        with open(MEM_PATH, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+        facts = [i for i, l in enumerate(lines) if l.startswith("- ")]
+        if not facts:
+            raise RuntimeError("I'm not remembering anything yet.")
+
+        def fact_text(i):
+            return memory_gate.SUFFIX.sub("", lines[i][2:])
+
+        if what.lower() in ("", "last", "that", "it"):
+            idx = facts[-1]
+        else:
+            # A fact that contains the words beats a merely similar one ("forget Acme" must find the Acme fact).
+            scored = sorted(facts, key=lambda i: (what.lower() in fact_text(i).lower(),
+                                                  difflib.SequenceMatcher(None, what.lower(), fact_text(i).lower()).ratio()))
+            idx = scored[-1]
+            if difflib.SequenceMatcher(None, what.lower(), fact_text(idx).lower()).ratio() < 0.35 and what.lower() not in fact_text(idx).lower():
+                raise RuntimeError("I couldn't find that in what I remember.")
+        gone = fact_text(idx)
+        _snapshot_memory()
+        del lines[idx]
+        memory_gate.atomic_write(MEM_PATH, "\n".join(lines))
+    _tell_app("forgot:" + gone)
+    return f"Forgotten: {gone}."
+
+
+SHELF_DIR = os.path.join(HOME, ".wren", "shelf")
+
+
+def do_keep(argv):
+    """Save a dropped file reference, link or text to ~/.wren/shelf/<date>-<slug>.md (source + time)."""
+    opts, key = {}, None
+    for a in argv:
+        if a in ("--kind", "--title", "--source"):
+            key = a[2:]
+        elif key:
+            opts[key] = a if key not in opts else opts[key] + " " + a
+            key = None
+    kind, source = opts.get("kind", "text"), opts.get("source", "").strip()
+    if not source:
+        raise RuntimeError("Nothing to keep.")
+    if kind not in ("file", "link", "text"):
+        raise RuntimeError("Kind must be file, link or text.")
+    title = " ".join(opts.get("title", "").split())[:80] or "Dropped item"
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40] or "item"
+    now = datetime.datetime.now()
+    os.makedirs(SHELF_DIR, mode=0o700, exist_ok=True)
+    path, n = os.path.join(SHELF_DIR, f"{now:%Y-%m-%d}-{slug}.md"), 2
+    while os.path.exists(path):
+        path = os.path.join(SHELF_DIR, f"{now:%Y-%m-%d}-{slug}-{n}.md"); n += 1
+    body = {"file": f"File: {source}", "link": f"Link: {source}", "text": source}[kind]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(f"# {title}\n\nKept {now:%Y-%m-%d %H:%M} · {kind} · dropped on the notch\n\n{body}\n")
+    os.chmod(path, 0o600)
+    return f"Kept: {title}"
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__); sys.exit(2)
+    cmd, argv = sys.argv[1], sys.argv[2:]
+    rest = " ".join(argv).strip()
+    try:
+        out = {
+            "open": lambda: do_open(rest), "quit": lambda: do_quit(rest), "volume": lambda: do_volume(rest),
+            "dark": lambda: do_dark(rest or "toggle"), "media": lambda: do_media(rest or "playpause"),
+            "lock": lambda: do_lock(rest), "screenshot": lambda: do_screenshot(rest),
+            "timer": lambda: do_timer(rest), "remind": lambda: do_remind(list(argv)), "note": lambda: do_note(rest),
+            "wifi": lambda: do_wifi(rest), "window": lambda: do_window(rest), "shortcut": lambda: do_shortcut(rest),
+            "apps": lambda: ", ".join(sorted(installed_apps())),
+            "remember": lambda: do_remember(rest), "forget": lambda: do_forget(rest),
+            "awake": lambda: do_awake(rest),
+            "keep": lambda: do_keep(list(argv)),
+        }[cmd]()
+        print(out)
+    except KeyError:
+        print(f"Unknown action {cmd}."); sys.exit(2)
+    except Exception as e:
+        print(str(e).strip() or "That didn't work."); sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

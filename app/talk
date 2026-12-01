@@ -1,5 +1,5 @@
 #!/bin/bash
-# claude-voice launcher — Claude Code runs in the directory you launch from.
+# app launcher — Claude Code runs in the directory you launch from.
 export VOICE_CALLER_PWD="$PWD"
 cd "$(dirname "$0")"
 exec ./.venv/bin/python voice.py "$@"

@@ -1,0 +1,20 @@
+.DS_Store
+__pycache__/
+*.pyc
+saver/build/
+dist/
+# Local, per-machine agent files (never committed)
+.claude/settings.local.json
+CLAUDE.local.md
+.agent/
+
+# Maintainer-only notes and coding-agent rules (kept locally, never published)
+/.internal/
+/AGENTS.md
+/CLAUDE.md
+/GEMINI.md
+/app/AGENTS.md
+/app/CLAUDE.md
+/.claude/
+.impeccable/
+app/macapp/.build/

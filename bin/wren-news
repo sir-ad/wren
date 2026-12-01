@@ -1,0 +1,421 @@
+#!/usr/bin/python3 -I
+"""wren-news: world & geopolitics nuggets, neutral, one line each, on the Mac.
+
+  wren-news fetch      fetch feeds (ETag-aware), cluster, write ~/.wren/state/news.json
+  wren-news show       print the current nuggets
+
+Feeds (free, no key; personal use with attribution + link, no article bodies stored):
+BBC World, Al Jazeera, The Hindu International, Guardian World, NPR World, DW World,
+France 24, UN News, Foreign Policy, The Diplomat, Crisis Group.
+Same story from several outlets is clustered (word overlap first; for pairs the overlap test rejects but that share a
+name or some words, TypeSafe's Jev answers "same event?": it found twice as many true merges with no wrong ones on
+98 labelled pairs); corroborated stories rank higher; items older
+than 24 h are dropped. If the on-device model is running (llama-server on :8791) each
+cluster becomes one neutral line (≤ 18 words); a line that introduces a name or number not in
+the sources is rejected and the plain headline is used instead.
+"""
+import concurrent.futures
+import email.utils
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+import xml.etree.ElementTree as ET
+import zlib
+from datetime import datetime, timezone
+
+HOME = os.path.expanduser("~")
+STATE = os.path.join(HOME, ".wren", "state")
+OUT = os.path.join(STATE, "news.json")
+CACHE = os.path.join(STATE, "news-cache.json")
+JEV_CACHE = os.path.join(STATE, "news-jev.json")   # {"urlA|urlB": P(same story)}, kept while the items are fresh
+FEEDS = [
+    ("BBC", "https://feeds.bbci.co.uk/news/world/rss.xml"),
+    ("Al Jazeera", "https://www.aljazeera.com/xml/rss/all.xml"),
+    ("The Hindu", "https://www.thehindu.com/news/international/feeder/default.rss"),
+    ("Guardian", "https://www.theguardian.com/world/rss"),
+    ("NPR", "https://feeds.npr.org/1004/rss.xml"),
+    ("DW", "https://rss.dw.com/rdf/rss-en-world"),
+    ("France 24", "https://www.france24.com/en/rss"),
+    ("UN News", "https://news.un.org/feed/subscribe/en/news/all/rss.xml"),
+    ("Foreign Policy", "https://foreignpolicy.com/feed/"),
+    ("The Diplomat", "https://thediplomat.com/feed/"),
+    ("Crisis Group", "https://www.crisisgroup.org/rss.xml"),
+]
+STOP = set("a an the of to in on for and or with at by from as is are was were be after over into amid says said "
+           "new its their his her this that will has have up out about than more".split())
+os.umask(0o077)
+
+
+def fetch(url, cache):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Macintosh) WrenNews/1.0",
+                                               "Accept-Encoding": "gzip"})
+    c = cache.get(url, {})
+    if c.get("etag"):
+        req.add_header("If-None-Match", c["etag"])
+    if c.get("modified"):
+        req.add_header("If-Modified-Since", c["modified"])
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = r.read()
+            if r.headers.get("Content-Encoding") == "gzip" or data[:2] == b"\x1f\x8b":
+                data = zlib.decompress(data, 16 + zlib.MAX_WBITS)
+            cache[url] = {"etag": r.headers.get("ETag"), "modified": r.headers.get("Last-Modified"),
+                          "body": data.decode("utf-8", "replace")}
+    except urllib.error.HTTPError as e:
+        if e.code != 304:
+            return c.get("body", "")
+    except Exception:
+        return c.get("body", "")
+    return cache.get(url, {}).get("body", "")
+
+
+def parse(source, xml):
+    items = []
+    try:
+        root = ET.fromstring(xml.encode("utf-8") if isinstance(xml, str) else xml)
+    except ET.ParseError:
+        return items
+    for it in root.iter():
+        tag = it.tag.split("}")[-1]
+        if tag not in ("item", "entry"):
+            continue
+        get = lambda n: next((c for c in it if c.tag.split("}")[-1] == n), None)
+        title = (get("title").text or "").strip() if get("title") is not None else ""
+        link_el = get("link")
+        link = (link_el.text or link_el.get("href") or "").strip() if link_el is not None else ""
+        desc = get("description") if get("description") is not None else get("summary")
+        desc = re.sub(r"<[^>]+>", " ", (desc.text or "") if desc is not None else "")
+        when = None
+        for n in ("pubDate", "date", "updated", "published"):
+            el = get(n)
+            when = parse_time(el.text) if el is not None else None
+            if when:
+                break
+        # An item with no parsable date is dropped: stamping it "now" made stale stories look fresh.
+        if title and link and when:
+            items.append({"source": source, "title": re.sub(r"\s+", " ", title), "url": link.split("?")[0],
+                          "desc": re.sub(r"\s+", " ", desc).strip()[:300], "time": when})
+    return items
+
+
+def parse_time(s):
+    """RFC-822 (pubDate) or ISO 8601 (dc:date, Atom) → epoch seconds, or None. Naive times are taken as UTC."""
+    s = (s or "").strip()
+    if not s:
+        return None
+    try:
+        d = email.utils.parsedate_to_datetime(s)
+    except Exception:
+        d = None
+    if d is None:
+        iso = re.sub(r"\.(\d{1,6})\d*", lambda m: "." + m.group(1).ljust(6, "0"), s.replace("Z", "+00:00"), count=1)
+        try:
+            d = datetime.fromisoformat(iso)
+        except ValueError:
+            return None
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d.timestamp()
+
+
+def words(s):
+    return {w for w in re.findall(r"[a-z0-9]+", s.lower()) if w not in STOP and len(w) > 2}
+
+
+# Names in so many headlines that sharing them says nothing about being the same story.
+GENERIC = {w.lower() for w in (
+    "Trump US USA America American Americans China Chinese India Indian Russia Russian Ukraine Ukrainian Israel "
+    "Israeli Gaza Palestinian Palestinians Iran Iranian UN EU UK Britain British Europe European NATO White House "
+    "Washington Beijing Moscow Kyiv Delhi London Paris Africa Asia Asian Middle East West World President Minister "
+    "Prime PM Chancellor King Pope Senator Governor General Army Police Court Supreme Government Pakistan Japan "
+    "Korea Germany France Hamas Biden Putin Xi Modi Netanyahu Zelensky AI").split()}
+MAX_CLUSTER = 8
+
+
+def names(title, common=frozenset()):
+    """Proper names in a headline: capitalised tokens, minus the headline's first word (always capitalised),
+    generic high-frequency names, and words that appear in lower case elsewhere (Title-Case headlines)."""
+    toks = re.findall(r"[A-Za-z][A-Za-z’']*", title)
+    out = set()
+    for t in toks[1:]:
+        t = re.sub(r"[’']s$", "", t).strip("’'-")
+        k = t.lower()
+        if len(t) >= 2 and t[0].isupper() and k not in STOP and k not in GENERIC and k not in common:
+            out.add(k)
+    return out
+
+
+def same_story(a, b):
+    j = len(a["words"] & b["words"]) / max(1, len(a["words"] | b["words"]))
+    return j >= 0.3 or len(a["names"] & b["names"]) >= 2, j
+
+
+JEV_URL = "https://api.typesafe.ai/v1/systemone"
+JEV_QUESTION = ("Do `a` and `b` report the same specific news event or development? Say yes when they are about the same "
+                "event, decision, incident, statement or announcement, even from a different angle or with different "
+                "details. Say no when they only share a country, person, organisation or broad topic, or are separate events.")
+JEV_MERGE_AT = 0.7      # eval: 100% precision and recall at 0.7 on 98 pairs; 0.85 starts missing true merges
+JEV_BUDGET_S = 25       # the app gives a refresh 90 s; Jev only adds to what the overlap test found
+
+
+def _jev_available():
+    try:
+        r = subprocess.run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"],
+                           capture_output=True, text=True, timeout=2)
+        if r.stdout.strip() not in ("1", "true"):   # opt-in: only after the user adds a key (wren-jev key)
+            return None
+        return open(os.path.expanduser("~/.config/typesafe/key")).read().strip() or None
+    except Exception:
+        return None
+
+
+def _jev_same(a, b, key, deadline):
+    """P(same event) for two items, or None on any failure (the caller keeps the overlap test's answer)."""
+    if time.time() > deadline:
+        return None
+    st = {"a": a["title"] + ". " + a["desc"][:200], "b": b["title"] + ". " + b["desc"][:200]}
+    body = json.dumps({"model": os.environ.get("WREN_JEV_MODEL", "jev-1.14.0"), "state": st,
+                       "questions": {"same": {"type": "noul", "instructions": JEV_QUESTION}}}).encode()
+    req = urllib.request.Request(JEV_URL, data=body, method="POST",
+                                 headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as r:
+            return float(json.load(r)["answers"]["same"]["noul"])
+    except Exception:
+        return None
+
+
+def jev_merges(items, feats):
+    """{(i, j): P(same)} for cross-outlet pairs the overlap test rejects but that share a name or some words.
+    Verdicts are cached by URL pair for as long as both items are in the feed, so each pair is asked once."""
+    key = _jev_available()
+    if not key:
+        return {}
+    try:
+        cache = json.load(open(JEV_CACHE))
+    except Exception:
+        cache = {}
+    live, todo, out = {}, [], {}
+    for i in range(len(items)):
+        for j in range(i + 1, len(items)):
+            if items[i]["source"] == items[j]["source"]:
+                continue
+            ok, jac = same_story(feats[i], feats[j])
+            if ok or not (jac >= 0.1 or feats[i]["names"] & feats[j]["names"]):
+                continue
+            k = "|".join(sorted((items[i]["url"], items[j]["url"])))
+            if k in cache:
+                live[k] = cache[k]; out[(i, j)] = cache[k]
+            else:
+                todo.append((i, j, k))
+    deadline = time.time() + JEV_BUDGET_S
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {}
+        for (i, j, k) in todo:
+            futs[ex.submit(_jev_same, items[i], items[j], key, deadline)] = (i, j, k)
+        for f in concurrent.futures.as_completed(futs):
+            i, j, k = futs[f]
+            p = f.result()
+            if p is not None:
+                live[k] = p; out[(i, j)] = p
+    try:
+        tmp = JEV_CACHE + ".tmp"
+        json.dump(live, open(tmp, "w"))
+        os.replace(tmp, JEV_CACHE)
+    except Exception:
+        pass
+    return out
+
+
+def cluster(items):
+    """Greedy, newest first. A new item is compared with each cluster's SEED item only (never the
+    union of the cluster), so a cluster can't snowball into unrelated stories; clusters cap at 8.
+    Jev can add a merge the overlap test missed (never remove one: it never wrongly merged in the eval)."""
+    common = set()
+    for it in items:
+        common |= set(re.findall(r"\b[a-z][a-z’']+\b", it["title"] + " " + it["desc"]))
+    order = sorted(range(len(items)), key=lambda x: -items[x]["time"])
+    feats = [{"words": words(it["title"]), "names": names(it["title"], common)} for it in items]
+    verdicts = jev_merges(items, feats)
+    seed_of = {}     # cluster index → item index of its seed
+    clusters = []
+    for ix in order:
+        it, me = items[ix], feats[ix]
+        best, best_key = None, (-1, -1.0)
+        for ci, c in enumerate(clusters):
+            if len(c["items"]) >= MAX_CLUSTER:
+                continue
+            sx = seed_of[ci]
+            ok, j = same_story(me, c["seed"])
+            if ok:
+                cand = (1, j)
+            else:
+                p = verdicts.get((min(ix, sx), max(ix, sx)))
+                if p is None or p < JEV_MERGE_AT:
+                    continue
+                cand = (0, p)
+            if cand > best_key:
+                best, best_key = c, cand
+        if best:
+            best["items"].append(it)
+        else:
+            seed_of[len(clusters)] = ix
+            clusters.append({"items": [it], "seed": me})
+    return clusters
+
+
+NEGATIONS = {"not", "no", "never", "none", "nor", "without", "denies", "denied", "deny", "rejects", "rejected",
+             "refuses", "refused", "fails", "failed", "won't", "can't", "isn't", "aren't", "didn't", "doesn't",
+             "wasn't", "weren't", "cannot"}
+
+
+def numbers(s):
+    return {n.rstrip(".,") for n in re.findall(r"\d[\d,.]*%?", s)}
+
+
+def numbers_conflict(seen):
+    """Two seen headlines that both carry numbers but different ones (e.g. '30 killed' vs '45 killed')."""
+    sets = {frozenset(n for n in numbers(i["title"]) if not re.fullmatch(r"(19|20)\d\d", n)) for i in seen}
+    return len({s for s in sets if s}) > 1
+
+
+# Capitalised but not a subject on their own: "Democrats won a House majority" never says which country.
+ROLE_WORDS = set((
+    "the a an this that these it its he she they his her their we i in on at of for as after with "
+    "prime minister president chancellor leader government king queen pope house senate congress parliament "
+    "democrats democrat democratic republicans republican court supreme police army officials coalition opposition "
+    "monday tuesday wednesday thursday friday saturday sunday january february march april may june july "
+    "august september october november december").split())
+ROLE_OPENER = re.compile(r"^the (prime minister|president|minister|government|chancellor|leader)\b", re.I)
+
+
+def entities(text, strict=True):
+    """Lower-cased named entities. strict (sources): capitalised words not opening a sentence, all-caps names
+    anywhere, and words the source writes in lower case elsewhere are dropped (Title-Case headlines).
+    Not strict (the rewrite): any capitalised word that isn't a role word."""
+    lower = set(re.findall(r"\b[a-z][a-z’']+\b", text)) if strict else set()
+    out = set()
+    for sent in re.split(r"(?<=[.!?:;‘“\"'])\s+|\s+[-–—|]\s+", text):
+        for n, t in enumerate(re.findall(r"[A-Za-z0-9][A-Za-z0-9’'-]*", sent)):
+            t = re.sub(r"[’']s$", "", t).strip("’'-"); k = t.lower()
+            if len(t) < 2 or not t[0].isupper() or k in ROLE_WORDS or k in lower:
+                continue
+            if not strict or n > 0 or t.isupper() or k in GENERIC:
+                out.add(k)
+    return out
+
+
+def keeps_subject(line, source_text):
+    """The rewrite must keep someone or somewhere from the sources ("The prime minister attributed…" lost
+    Australia/Albanese), and never open on a bare title with no name or country after it."""
+    have = entities(line, strict=False)
+    if ROLE_OPENER.match(line) and not have:
+        return False
+    want = entities(source_text)
+    # Prefix match so "Australian" keeps "Australia".
+    return not want or any(a[:5] == b[:5] if min(len(a), len(b)) >= 5 else a == b for a in have for b in want)
+
+
+def validate(line, seen):
+    """The rewrite may only use names, numbers and negations that the model was actually shown."""
+    source_text = " ".join(i["title"] + " " + i["desc"][:160] for i in seen)
+    heads = " ".join(i["title"] for i in seen)
+    if not keeps_subject(line, source_text):
+        return False
+    for tok in re.findall(r"\b[A-Z][a-zA-Z]+\b", line):
+        if tok not in source_text and tok.lower() not in ("the", "a", "an", "in", "on", "un"):
+            return False
+    if not numbers(line) <= numbers(heads):
+        return False
+    head_words = set(re.findall(r"[a-z’']+", heads.lower().replace("’", "'")))
+    neg = {w for w in re.findall(r"[a-z']+", line.lower().replace("’", "'")) if w in NEGATIONS or w.endswith("n't")}
+    if not neg <= head_words:
+        return False
+    return 4 <= len(line.split()) <= 24
+
+
+def local_line(seen):
+    """One neutral line from the on-device model, or None. `seen` (lead first) is exactly what the model gets."""
+    if numbers_conflict(seen):
+        return None   # outlets disagree on a number: say the lead headline verbatim instead
+    src = "\n".join(f"- {i['source']}: {i['title']}. {i['desc'][:160]}" for i in seen)
+    body = json.dumps({
+        "messages": [
+            {"role": "system", "content": "Rewrite the news story below as ONE neutral line of at most 18 words, present "
+                                          "tense, neutral verbs (said, announced), keep attribution, no adjectives of "
+                                          "judgement, no speculation, no new names or numbers. Output only the line."},
+            {"role": "user", "content": src}],
+        "max_tokens": 60, "temperature": 0.2, "chat_template_kwargs": {"enable_thinking": False}}).encode()
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8791/v1/chat/completions", data=body,
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            line = json.load(r)["choices"][0]["message"]["content"].strip().strip('"')
+    except Exception:
+        return None
+    # Reject anything that adds a name, number or negation the model wasn't shown; the caller falls back to
+    # the lead headline verbatim.
+    return line if validate(line, seen) else None
+
+
+def run():
+    os.makedirs(STATE, exist_ok=True)
+    try:
+        cache = json.load(open(CACHE))
+    except Exception:
+        cache = {}
+    items = []
+    for source, url in FEEDS:
+        items += parse(source, fetch(url, cache))
+    json.dump(cache, open(CACHE, "w"))
+    now = time.time()
+    items = [i for i in items if now - i["time"] < 24 * 3600]
+    clusters = cluster(items)
+    for c in clusters:
+        age_h = (now - max(i["time"] for i in c["items"])) / 3600
+        outlets = len({i["source"] for i in c["items"]})
+        c["score"] = (0.5 ** (age_h / 6)) * (1 + 0.8 * (outlets - 1))
+        c["outlets"] = outlets
+    top = sorted(clusters, key=lambda c: -c["score"])[:12]
+    out = []
+    for c in top:
+        lead = c["items"][0]   # the seed: the newest item, whose headline is the fallback line
+        rest = sorted(c["items"][1:], key=lambda i: -i["time"])
+        # The model sees the lead plus one item per other outlet (max 4); validation uses exactly these.
+        seen, have = [lead], {lead["source"]}
+        for i in rest:
+            if i["source"] not in have and len(seen) < 4:
+                seen.append(i); have.add(i["source"])
+        line = local_line(seen) if c["outlets"] >= 2 else None
+        # Lead outlet first (the app speaks the first two), then supporting outlets with an item in the cluster.
+        sources = [lead["source"]] + [s for s in dict.fromkeys(i["source"] for i in rest) if s != lead["source"]]
+        out.append({"line": line or lead["title"], "rewritten": bool(line), "source": lead["source"],
+                    "sources": sources, "url": lead["url"],
+                    "time": max(i["time"] for i in c["items"]), "outlets": c["outlets"]})
+    tmp = OUT + ".tmp"
+    json.dump({"fetched": now, "items": out}, open(tmp, "w"), indent=1)
+    os.replace(tmp, OUT)
+    return out
+
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "show"
+    if cmd == "fetch":
+        out = run()
+        print(f"{len(out)} nuggets")
+    else:
+        try:
+            data = json.load(open(OUT))
+        except Exception:
+            print("no news yet: run `wren-news fetch`"); return
+        for i in data["items"]:
+            age = int((time.time() - i["time"]) / 3600)
+            print(f"• {i['line']}  ({', '.join(i['sources'])} · {age}h)")
+
+
+if __name__ == "__main__":
+    main()

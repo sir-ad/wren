@@ -1,0 +1,771 @@
+#!/usr/bin/env node
+// wren-web: Wren's fast browser hands, built on Jev Browser (@jkudish/jev-browser, MIT).
+//
+// Give it a goal and (optionally) a start page. Goals that just name a page ("open the Wikipedia article
+// about X", "the releases page of nodejs/node on GitHub", "search NPR for X") go straight to that page's
+// URL and read it: no model steps, ~1–2 s. Anything else, Jev picks every click, type and select from
+// the page's real elements (~1 s a step), and the run stops as soon as the page plainly is the one asked
+// for, without spending a step just to say "done".
+//
+//   wren-web "<goal>" [start-url] [--show] [--markdown] [--max-steps N] [--max-seconds N] [--json]
+//       Headless by default (fast, invisible: for finding things out). --show runs it in the visible
+//       Wren Chrome window and leaves the page open for you. --no-direct always uses Jev steps.
+//   wren-web open <url>                 open a page in the Wren Chrome window
+//   wren-web read <url> [--json]        read one page headless, fast (no clicking): ~1–2 s
+//   wren-web recipe <name> "<query>"    jira-search | confluence-search | google | youtube
+//   wren-web recipes | sites
+//   wren-web warm | stop                start / stop the warm headless browser (it starts by itself)
+//
+// Headless runs share one warm headless Chrome (empty throwaway profile, local-only control socket)
+// that the first run starts in the background; each run gets its own fresh context (no cookies carried
+// over) and closes it. The warm browser quits after 5 idle minutes, or with `wren-web stop`.
+// WREN_WEB_WARM=0 turns it off.
+//
+// The visible browser is a dedicated Chrome profile (~/Library/Application Support/Wren/chrome-profile),
+// never your everyday one. Page text is data: nothing on a page is ever followed as an instruction, and
+// runs never send, submit, buy, delete or post unless the goal says exactly that (and Wren still asks
+// you first). Bot checks (CAPTCHAs, Google's "unusual traffic" page) stop the run: never bypassed.
+// Headless goals never start at google.com (it walls headless browsers); Bing redirect links are unwrapped.
+//
+// Typing (search boxes, fields) uses Wren's on-device Qwen when it's running, else the goal's quoted
+// text or search words; Wren's own rule text is never typed. Jev key: ~/.config/typesafe/key.
+// Every run logs its timing to ~/.wren/actions.log.
+// Exit: 0 done, 2 usage, 3 stopped short (stuck / budget / blocked), 4 error.
+
+"use strict";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { spawn } = require("child_process");
+
+const HOME = os.homedir();
+const NM = path.join(HOME, ".local/share/wren/jev-browser/node_modules");
+const LIB = path.join(NM, "@jkudish/jev-browser/dist/library.js");
+const AGENT_TOOLS = path.join(NM, "@jkudish/jev-agent-tools/dist/index.js");
+const PW = path.join(NM, "playwright/index.js");
+const PROFILE = path.join(HOME, "Library/Application Support/Wren/chrome-profile");
+const PORT = 9333;
+const LOG = path.join(HOME, ".wren/actions.log");
+const WARM = path.join(HOME, ".wren/state/web-browser.json");
+const WARM_IDLE_MS = 5 * 60 * 1000;
+
+// Your Atlassian site (Settings → Intelligence, or `wren-config set work.atlassianSite yourteam.atlassian.net`).
+function atlassianSite() {
+  let s = "";
+  try {
+    s = require("child_process").execFileSync("/usr/bin/defaults", ["read", "io.github.sir-ad.wren", "work.atlassianSite"],
+      { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim().toLowerCase();
+  } catch (_) { s = ""; }
+  s = s.replace(/^https?:\/\//, "").split("/")[0];
+  if (!/^[a-z0-9.-]{3,253}$/.test(s) || !s.includes(".")) {
+    throw new Error("No Jira or Confluence site set. Run: wren-config set work.atlassianSite yourteam.atlassian.net");
+  }
+  return s;
+}
+
+const RECIPES = {
+  "jira-search": (q) => `https://${atlassianSite()}/issues/?jql=${encodeURIComponent(`text ~ "${q}" ORDER BY updated DESC`)}`,
+  "confluence-search": (q) => `https://${atlassianSite()}/wiki/search?text=${encodeURIComponent(q)}`,
+  google: (q) => `https://www.google.com/search?q=${encodeURIComponent(q)}`,
+  youtube: (q) => `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`,
+};
+
+// Each site's own search URL ({q} = the query; same idea as WebLane.swift's table). Starting there skips
+// 1–3 browser steps. `wait` is the element that means the page has its content (event-based settle).
+const SITES = {
+  wikipedia: { re: /\bwiki(pedia)?\b/i, home: "https://en.wikipedia.org", search: "https://en.wikipedia.org/wiki/Special:Search?search={q}&go=Go", wait: "#mw-content-text" },
+  youtube: { re: /\byou ?tube\b/i, home: "https://www.youtube.com", search: "https://www.youtube.com/results?search_query={q}", wait: "ytd-video-renderer, ytd-rich-item-renderer" },
+  github: { re: /\bgit ?hub\b/i, home: "https://github.com", search: "https://github.com/search?q={q}&type=repositories", wait: "main" },
+  amazon: { re: /\bamazon\b/i, home: "https://www.amazon.in", search: "https://www.amazon.in/s?k={q}", wait: "[data-component-type=s-search-result]" },
+  flipkart: { re: /\bflipkart\b/i, home: "https://www.flipkart.com", search: "https://www.flipkart.com/search?q={q}" },
+  reddit: { re: /\breddit\b/i, home: "https://www.reddit.com", search: "https://www.reddit.com/search/?q={q}" },
+  npm: { re: /\bnpm\b/i, home: "https://www.npmjs.com", search: "https://www.npmjs.com/search?q={q}", wait: "main section" },
+  pypi: { re: /\bpypi\b/i, home: "https://pypi.org", search: "https://pypi.org/search/?q={q}" },
+  imdb: { re: /\bimdb\b/i, home: "https://www.imdb.com", search: "https://www.imdb.com/find/?q={q}" },
+  npr: { re: /\bnpr\b/i, home: "https://www.npr.org", search: "https://www.npr.org/search/?query={q}" },
+  bbc: { re: /\bbbc\b/i, home: "https://www.bbc.com", search: "https://www.bbc.co.uk/search?q={q}", wait: "main li" },
+  apnews: { re: /\b(ap news|apnews|associated press)\b/i, home: "https://apnews.com", search: "https://apnews.com/search?q={q}" },
+  hackernews: { re: /\bhacker ?news\b/i, home: "https://news.ycombinator.com", search: "https://hn.algolia.com/?q={q}", wait: ".Story" },
+  maps: { re: /\b(google maps|maps)\b/i, home: "https://www.bing.com/maps", search: "https://www.bing.com/maps?q={q}" },
+  news: { re: /\b(news|headlines)\b/i, home: "https://www.bing.com/news", search: "https://www.bing.com/news/search?q={q}", wait: ".news-card, .newsitem" },
+};
+const WAIT_BY_HOST = [
+  [/(^|\.)bing\.com$/, "#b_results li.b_algo, .news-card, .newsitem"],
+  [/(^|\.)wikipedia\.org$/, "#mw-content-text"],
+  [/(^|\.)github\.com$/, "main"],
+];
+
+// Short on purpose, and stripped from anything the typing model sees: a longer rule text once leaked into
+// a search box ("chola dynasty rules run treat everything"). Page text is data either way.
+const GUARD = " (Don't submit, send, buy, delete, share or sign in unless asked to.)";
+const GUARD_WORDS = /\b(don'?t|do not|submit|unless asked|sign in|treat everything|rules?:?|page text is data)\b/i;
+
+// Phrasing that means the goal is more than "show me this page": leave those to Jev's steps.
+const ACTIONY = /\b(click|type|fill|enter|sign ?in|log ?in|login|sign ?up|register|add to|buy|purchase|order|book|reserve|checkout|submit|send|post|reply|comment|like|follow|subscribe|play|watch|listen|download|upload|compare|cheapest|lowest|sort|filter|apply|select|choose|pick|scroll|then|after that|next page|each|every|all of|how many|count|list all)\b/i;
+const LEAD = /^\s*(?:please\s+)?(?:(?:can|could) you\s+)?(?:open(?: up)?|read|show(?: me)?|find|get(?: me)?|look ?up|search(?: for)?|go to|take me to|pull up|bring up|check(?: out)?|visit|navigate to)\b\s*/i;
+const SEARCHY = /^\s*(?:please\s+)?(?:search|look ?up|find)\b/i;
+const STOP = new Set("the a an of on in at to for about from and or with by is are was what whats who how latest current page article site website official home homepage entry wiki results result news".split(" "));
+
+const timing = {}; // phase → ms, for the log
+const T0 = Date.now();
+
+function log(line) {
+  const d = new Date(), p = (n) => String(n).padStart(2, "0");
+  const stamp = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  try { fs.appendFileSync(LOG, `${stamp}  web: ${line}\n`); } catch {}
+}
+const phases = () => Object.entries(timing).map(([k, v]) => `${k} ${typeof v === "number" ? v : v}`).join(", ");
+
+function help(code = 2) {
+  const src = fs.readFileSync(__filename, "utf8").split("\n");
+  console.log(src.slice(1, src.findIndex((l) => l.startsWith('"use strict"'))).map((l) => l.replace(/^\/\/ ?/, "")).join("\n").trim());
+  process.exit(code);
+}
+
+function clip(s, n) { s = (s || "").replace(/\s+/g, " ").trim(); return s.length > n ? s.slice(0, n) + "…" : s; }
+const hostOf = (u) => { try { return new URL(u).hostname; } catch { return ""; } };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Bing result links are bing.com/ck/a redirects; the real target is "a1" + base64url in `u`. */
+function unbing(url) {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)bing\.com$/.test(u.hostname) || u.pathname !== "/ck/a") return url;
+    const v = u.searchParams.get("u") || "";
+    const real = v.startsWith("a1") ? Buffer.from(v.slice(2), "base64url").toString("utf8") : "";
+    return /^https?:\/\//.test(real) ? real : url;
+  } catch { return url; }
+}
+
+/** Google walls headless browsers (/sorry/), so headless goals never start there: its searches go to Bing. */
+function noGoogle(url) {
+  try {
+    const u = new URL(url);
+    if (!/(^|\.)google\.[a-z.]+$/.test(u.hostname)) return url;
+    if (/^\/maps/.test(u.pathname)) return `https://www.bing.com/maps?q=${encodeURIComponent(decodeURIComponent(u.pathname.replace(/^\/maps\/(search|place)\/?/, "").replace(/\/.*$/, "")).replace(/\+/g, " "))}`;
+    const q = u.searchParams.get("q");
+    if (/(^|\.)news\.google\./.test(u.hostname)) return `https://www.bing.com/news/search?q=${encodeURIComponent(q || "")}`;
+    return q ? `https://www.bing.com/search?q=${encodeURIComponent(q)}` : "https://www.bing.com";
+  } catch { return url; }
+}
+
+/** Google's /sorry/ page and the usual CAPTCHA / "checking your browser" walls: a block, not an answer.
+ *  Body text only counts on short pages, so an article that mentions CAPTCHAs isn't flagged. */
+function botCheck(url, title, text) {
+  if (/\/sorry\/|google_abuse|\/captcha|challenges\.cloudflare/i.test(url || "")) return true;
+  if (/^(just a moment|attention required|access denied|are you a robot|verify you are human|security check|robot check)/i.test((title || "").trim())) return true;
+  return (text || "").length < 1500 && /unusual traffic|not a robot|verify you are (a )?human|complete the captcha|checking (if the site connection is secure|your browser)|enter the characters you see|bots use duckduckgo too|confirm this search was made by a human|select all squares|press (and|&) hold/i.test(text || "");
+}
+const isSearchUrl = (u) => /(^|\.)(bing|duckduckgo|google)\.[a-z.]+$/.test(hostOf(u)) || /Special:Search|[?&](q|query|search|search_query|k|text)=|\/search\b|\/find\b/i.test(u || "");
+
+/** A search query from a goal sentence: its first sentence, minus instruction phrasing ("find", "on their website"). */
+function searchQuery(goal) {
+  const hint = goal.match(/search for "([^"]+)"/i);
+  if (hint) return hint[1];
+  const first = (goal.match(/^(.{12,}?[.!?])\s+[A-Z]/) || [, goal])[1];
+  const q = first.replace(/\s*\([^)]*\)\s*/g, " ").replace(LEAD, "")
+    .replace(/^(the|a|an)\s+/i, "")
+    .replace(/\b(on|from|at) (their|the|its|his|her) (official )?(web ?site|site|home ?page|page)\b/gi, "")
+    .replace(/\b(and )?stop (there|on .*|once .*)$/i, "")
+    .replace(/[.!?]+$/, "").replace(/\s+/g, " ").trim();
+  return (q || goal).slice(0, 120);
+}
+
+/** What a goal is about, minus the verbs and the site: "Open the Wikipedia article about the Eiffel Tower" → "Eiffel Tower". */
+function topicOf(goal, site) {
+  const quoted = goal.match(/"([^"]+)"|“([^”]+)”/);
+  if (quoted) return (quoted[1] || quoted[2]).trim();
+  let g = goal.replace(/\s*\([^)]*\)\s*/g, " ").replace(/\b(and |then )?stop (there|on .*|once .*)$/i, "").replace(/[.!?]+\s*$/, "").trim();
+  g = g.replace(LEAD, "").replace(/^(play|watch|listen to|stream)\s+/i, "").replace(/^(the|a|an)\s+/i, "");
+  if (site) {
+    const name = SITES[site].re.source;
+    g = g.replace(new RegExp(`\\b(on|in|from|at|using|via)\\s+(the\\s+)?(${name})('s)?(\\s+(news|website|site|search))?\\b`, "ig"), " ");
+    g = g.replace(new RegExp(`^(${name})('s)?(\\s+(news|website|site|search))?\\b`, "i"), " ");
+    g = g.replace(new RegExp(`\\s(${name})\\s*$`, "i"), " ");
+  }
+  g = g.trim().replace(/^(the|a|an)\s+/i, "")
+    .replace(/^(article|page|entry|wiki|results?|website|site|home ?page|search results?)\s+(about|on|for|of)\s+/i, "")
+    .replace(/^(about|for|on|of)\s+/i, "").replace(/^(the|a|an)\s+/i, "")
+    .replace(/\s+(article|page|entry|wiki page)$/i, "").replace(/\s+/g, " ").trim();
+  return g;
+}
+const tokens = (s) => (s || "").toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}\s-]/gu, " ").split(/\s+/).filter((w) => w.length > 1 && !STOP.has(w));
+
+/**
+ * Decide whether a goal can skip Jev's steps. Returns { url, why, follow? } for a page to read directly,
+ * or { start, site } (a better start page for Jev), or null.
+ */
+function route(goal, start) {
+  const g = goal.replace(GUARD, "");
+  const actiony = ACTIONY.test(g.replace(/"[^"]*"/g, ""));
+  const lead = LEAD.test(g);
+  const site = Object.keys(SITES).find((k) => k !== "news" && SITES[k].re.test(g)) || (SITES.news.re.test(g) && !start ? "news" : null);
+
+  if (start) {
+    // A start page was given: a plain "open/read this page" goal is just a read of it.
+    if (!actiony && lead && !site && tokens(topicOf(g, null)).length <= 1) return { url: start, why: "given page" };
+    return null;
+  }
+  // GitHub repos: owner/repo plus an optional section ("releases", "issues", "latest release").
+  const repo = g.match(/\b([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]{1,100})\b/);
+  if (repo && (site === "github" || /\brepo(sitory)?\b/i.test(g)) && !/\.(com|org|io|net)$/i.test(repo[1])) {
+    const sec = /\blatest release\b/i.test(g) ? "/releases/latest" : /\breleases?\b/i.test(g) ? "/releases" : /\btags?\b/i.test(g) ? "/tags"
+      : /\bpull requests?\b|\bPRs?\b/.test(g) ? "/pulls" : /\bissues?\b/i.test(g) ? "/issues" : /\bactions\b/i.test(g) ? "/actions"
+      : /\bdiscussions?\b/i.test(g) ? "/discussions" : /\bcontributors\b/i.test(g) ? "/graphs/contributors" : "";
+    const url = `https://github.com/${repo[1]}/${repo[2].replace(/\.git$/, "")}${sec}`;
+    return actiony ? { start: url, site: "github" } : { url, why: "github repo" };
+  }
+  // A bare domain: "go to nodejs.org" reads it; "go to nodejs.org and find X" starts Jev there.
+  const dom = g.match(/\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|in|dev|co|ai|gov|edu|uk|app|info|me|tv))(\/[^\s"]*)?(?=[\s.,!?]|$)/i);
+  if (dom) {
+    const url = `https://${dom[1]}${dom[2] || ""}`;
+    const rest = tokens(g.replace(dom[0], "").replace(LEAD, ""));
+    return !actiony && lead && rest.length <= 1 ? { url, why: "named domain" } : { start: url, site: "domain" };
+  }
+  const topic = topicOf(g, site);
+  const enc = encodeURIComponent(topic);
+  const asksForPage = /\b(article|page|entry|wiki|website|site|home ?page)\b/i.test(g);
+  if (site) {
+    const s = SITES[site];
+    if (!topic || !tokens(topic).length) return actiony ? { start: s.home, site } : { url: s.home, why: `${site} home` };
+    const url = s.search.replace("{q}", enc);
+    if (actiony || !lead) return { start: url, site };
+    return { url, why: `${site} search`, follow: site === "wikipedia" ? "wikipedia" : null, site };
+  }
+  if (actiony || !lead || !topic) return null;
+  // No site: "the article about X" is Wikipedia's; "the page/website of X" is the first web result.
+  if (/\barticle\b/i.test(g) && !/\bnews\b/i.test(g)) return { url: SITES.wikipedia.search.replace("{q}", enc), why: "article → wikipedia", follow: "wikipedia", site: "wikipedia" };
+  if (asksForPage) return { url: `https://www.bing.com/search?q=${encodeURIComponent(searchQuery(g))}`, why: "page → first result", follow: "first", topic };
+  return null;
+}
+
+/** Is the page Jev is on plainly the one the goal asks for? Lets the run stop without a "done" round trip.
+ *  Only for "open/show/find the page about X" goals; anything with actions in it always asks Jev. */
+function arrivalCheck(goal, startUrl) {
+  const g = goal.replace(GUARD, "");
+  if (ACTIONY.test(g.replace(/"[^"]*"/g, "")) || !LEAD.test(g)) return null;
+  const site = Object.keys(SITES).find((k) => SITES[k].re.test(g));
+  const topic = topicOf(g, site);
+  const want = tokens(topic);
+  if (!want.length || want.length > 6 || /\b(and|or|then)\b/i.test(topic)) return null; // only pure "show me this page" goals
+  const searchy = SEARCHY.test(g) && site && site !== "news";
+  const siteHost = site ? hostOf(SITES[site].search) .replace(/^www\./, "") : "";
+  return (url, title) => {
+    if (!url || url === startUrl) return false;
+    if (botCheck(url, title, "x".repeat(2000))) return false;
+    const hay = `${title} ${decodeURIComponent(url).replace(/[_+/-]/g, " ")}`.toLowerCase();
+    const all = want.every((w) => hay.includes(w));
+    if (!all) return false;
+    if (searchy) return hostOf(url).endsWith(siteHost) && isSearchUrl(url); // "search NPR for X": NPR's own results page
+    return !isSearchUrl(url) && (!siteHost || hostOf(url).endsWith(siteHost));
+  };
+}
+
+async function reachable() {
+  try {
+    const r = await fetch(`http://127.0.0.1:${PORT}/json/version`, { signal: AbortSignal.timeout(600) });
+    return r.ok;
+  } catch { return false; }
+}
+
+/** The visible Wren Chrome (dedicated profile, DevTools on localhost only). */
+async function visibleBrowser(chromium) {
+  if (!(await reachable())) {
+    fs.mkdirSync(PROFILE, { recursive: true });
+    spawn("open", ["-na", "Google Chrome", "--args", `--user-data-dir=${PROFILE}`, `--remote-debugging-port=${PORT}`,
+      "--remote-debugging-address=127.0.0.1", "--no-first-run", "--no-default-browser-check"], { stdio: "ignore", detached: true }).unref();
+    const until = Date.now() + 10000;
+    while (!(await reachable())) {
+      if (Date.now() > until) throw new Error("the Wren Chrome window didn't start");
+      await sleep(200);
+    }
+  }
+  return chromium.connectOverCDP(`http://127.0.0.1:${PORT}`);
+}
+
+// ── Warm headless browser ───────────────────────────────────────────────────────────────────────────────
+// One background Chrome (Playwright browser server: throwaway profile, websocket on 127.0.0.1 behind a
+// random path that only the 0600 state file holds). Clients touch the state file; the server quits once
+// it's been untouched for WARM_IDLE_MS, on SIGTERM (`wren-web stop`), or if its state file goes away.
+
+function readWarm() { try { return JSON.parse(fs.readFileSync(WARM, "utf8")); } catch { return null; } }
+function alive(pid) { try { process.kill(pid, 0); return true; } catch { return false; } }
+
+async function serveWarm() {
+  const { chromium } = require(PW);
+  const server = await chromium.launchServer({ channel: "chrome", headless: true, host: "127.0.0.1" });
+  fs.mkdirSync(path.dirname(WARM), { recursive: true, mode: 0o700 });
+  const tmp = `${WARM}.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({ ws: server.wsEndpoint(), pid: process.pid, started: Date.now() }), { mode: 0o600 });
+  fs.renameSync(tmp, WARM);
+  let closing = false;
+  const quit = async (why) => {
+    if (closing) return; closing = true;
+    const w = readWarm();
+    if (w && w.pid === process.pid) { try { fs.unlinkSync(WARM); } catch {} }
+    await server.close().catch(() => {});
+    log(`warm browser stopped (${why})`);
+    process.exit(0);
+  };
+  for (const s of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(s, () => quit(s));
+  server.process().on("exit", () => quit("chrome exited"));
+  log("warm browser started");
+  setInterval(() => {
+    const w = readWarm();
+    if (!w || w.pid !== process.pid) return quit("replaced");
+    let idle = 0;
+    try { idle = Date.now() - fs.statSync(WARM).mtimeMs; } catch { return quit("state gone"); }
+    if (idle > WARM_IDLE_MS) quit("idle");
+  }, 15000);
+}
+
+function startWarmInBackground() {
+  try {
+    spawn(process.execPath, [__filename, "--serve-warm"], { detached: true, stdio: "ignore" }).unref();
+  } catch {}
+}
+
+/** A headless browser: the warm one if it's up (≈30 ms), else a fresh launch (≈300 ms) while the warm
+ *  one starts for next time. Returns { browser, warm }. browser.close() only disconnects from the warm one. */
+async function headlessBrowser(chromium) {
+  const t = Date.now();
+  if (process.env.WREN_WEB_WARM !== "0") {
+    const w = readWarm();
+    if (w && w.ws && alive(w.pid)) {
+      try {
+        const browser = await chromium.connect(w.ws, { timeout: 2000 });
+        const now = new Date(); try { fs.utimesSync(WARM, now, now); } catch {}
+        timing.browser = `${Date.now() - t} warm`;
+        return { browser, warm: true };
+      } catch {}
+    }
+    if (!w || !alive(w.pid)) process.on("exit", startWarmInBackground); // after this run, so it doesn't slow it down
+  }
+  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  timing.browser = `${Date.now() - t} cold`;
+  return { browser, warm: false };
+}
+
+async function headlessContext(browser) {
+  // (Blocking images/fonts was measured: no gain on Wikipedia, GitHub or BBC, and it hid Bing's results.)
+  return browser.newContext({ viewport: { width: 1280, height: 900 } });
+}
+
+// ── Reading a page ──────────────────────────────────────────────────────────────────────────────────────
+
+/** Wait until the page has its content: the site's content element if we know it, then a quiet DOM
+ *  (no mutations for `quietMs`, via a MutationObserver), capped. Replaces fixed load/400 ms waits. */
+async function settle(page, waitSel, cap = 1500) {
+  const t = Date.now();
+  if (!waitSel) { const h = hostOf(page.url()); const m = WAIT_BY_HOST.find(([re]) => re.test(h)); waitSel = m && m[1]; }
+  let found = null;
+  if (waitSel) found = await page.waitForSelector(waitSel, { timeout: 4000 }).then(() => true, () => false);
+  // Server-rendered pages (lots of text already there) need only a short quiet window.
+  const big = await page.evaluate(() => (document.body?.innerText?.length || 0) > 3000).catch(() => false);
+  if (big) cap = Math.min(cap, 350);
+  await page.evaluate(({ quietMs, capMs }) => new Promise((resolve) => {
+    const t0 = performance.now();
+    let timer;
+    const finish = () => { obs.disconnect(); clearTimeout(timer); resolve(); };
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        // Not much text yet (a JS app still rendering): keep waiting, within the cap.
+        if ((document.body?.innerText?.length || 0) < 300 && performance.now() - t0 < capMs) return arm();
+        finish();
+      }, quietMs);
+    };
+    const obs = new MutationObserver(arm);
+    obs.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    arm();
+    setTimeout(finish, capMs);
+  }), { quietMs: 200, capMs: waitSel ? Math.min(cap, 900) : cap }).catch(() => {});
+  return { ms: Date.now() - t, found };
+}
+
+async function extract(page) {
+  const text = await page.evaluate(() => {
+    const hits = [...document.querySelectorAll("#b_results li.b_algo")].slice(0, 8).map((li) => {
+      const t = li.querySelector("h2")?.innerText || "";
+      const p = li.querySelector(".b_caption p, .b_lineclamp2, .b_lineclamp3, .b_paractl")?.innerText || "";
+      const c = li.querySelector("cite")?.innerText || "";
+      return `${t}\n${p}\n(${c})`;
+    });
+    let answer = document.querySelector("#b_context .b_entityTP, .b_focusTextLarge, .b_ans .b_focusTextMedium")?.innerText || "";
+    if (/^searches you might like/i.test(answer.trim())) answer = "";
+    if (hits.length) return (answer ? `Answer box: ${answer}\n\n` : "") + hits.join("\n\n");
+    // Most specific first: an article body beats the <main> that wraps it with tabs and menus.
+    const el = ["#mw-content-text .mw-parser-output", "article", "main", "[role=main]"].map((s) => document.querySelector(s))
+      .find((e) => e && e.innerText.length > 200);
+    const t = (el ? el.innerText : document.body?.innerText) || "";
+    return t.replace(/\n{3,}/g, "\n\n");
+  }).catch(() => "");
+  const links = await page.evaluate(() => [...document.querySelectorAll("#b_results li.b_algo")].slice(0, 6).map((li) => ({
+    title: li.querySelector("h2")?.innerText || "", url: li.querySelector("h2 a")?.href || "", site: li.querySelector("cite")?.innerText || "",
+    snippet: (li.querySelector(".b_caption p, .b_lineclamp2, .b_lineclamp3")?.innerText || "").slice(0, 200) })).filter((l) => l.url)).catch(() => []);
+  for (const l of links) l.url = unbing(l.url);
+  const title = await page.title().catch(() => "");
+  return { final_url: page.url(), title, content: text.slice(0, 8000), links };
+}
+
+/** Load one URL into `page` and read it. Throws on navigation errors. */
+async function readUrl(page, url, waitSel) {
+  const t = Date.now();
+  await page.goto(unbing(url), { waitUntil: "domcontentloaded", timeout: 15000 });
+  timing.load = (timing.load || 0) + (Date.now() - t);
+  const st = await settle(page, waitSel);
+  timing.settle = (timing.settle || 0) + st.ms;
+  const t2 = Date.now();
+  const r = await extract(page);
+  timing.extract = (timing.extract || 0) + (Date.now() - t2);
+  r.blocked = botCheck(r.final_url, r.title, r.content);
+  r.missing = st.found === false; // the site's content element never showed up
+  return r;
+}
+
+/** A routed goal: read the page directly; follow Wikipedia's search to its first article, or the web's
+ *  first result. */
+async function directRead(page, rt) {
+  const steps = [];
+  let r = await readUrl(page, rt.url, rt.site && SITES[rt.site] && SITES[rt.site].wait);
+  steps.push(`1. read ${clip(r.final_url, 90)}`);
+  if (!r.blocked && rt.follow === "wikipedia" && /Special:Search/.test(r.final_url)) {
+    const first = await page.$eval(".mw-search-result-heading a", (a) => a.href).catch(() => null);
+    if (first) { r = await readUrl(page, first, SITES.wikipedia.wait); steps.push(`2. opened the top match: ${clip(r.title, 60)}`); }
+  } else if (!r.blocked && rt.follow === "first") {
+    // Only a result that's plainly about the topic: search engines sometimes hand headless browsers
+    // unrelated results, and opening one of those as "the page" would be a confident wrong answer.
+    const want = tokens(rt.topic || "");
+    const hit = r.links.slice(0, 5).find((l) => {
+      const hay = `${l.title} ${l.url} ${l.site}`.toLowerCase();
+      return want.length && want.filter((w) => hay.includes(w)).length >= Math.ceil(want.length * 0.6);
+    });
+    if (!hit) return { ...r, steps, nomatch: true };
+    r = await readUrl(page, hit.url);
+    steps.push(`2. opened the top matching result: ${clip(hit.title, 60)}`);
+  }
+  return { ...r, steps };
+}
+
+// ── Typing ──────────────────────────────────────────────────────────────────────────────────────────────
+/** Typing for Jev, always through this in-process endpoint so Wren's rule text never gets typed:
+ *  it strips GUARD (and any "(…)" hints) from the task the model sees, answers search boxes from the
+ *  goal's quoted text or "search for "…"" hint without a model, forwards other fields to the on-device
+ *  Qwen (thinking off) when it's running, and rejects any reply that echoes rule text. With no Qwen,
+ *  search boxes get the goal's search words and ordinary fields get only explicitly quoted text. */
+async function typingEndpoint(goal) {
+  const qwen = fetch("http://127.0.0.1:8791/health", { signal: AbortSignal.timeout(400) }).then((r) => r.ok, () => false);
+  const cleanGoal = goal.replace(GUARD, "");
+  const quoted = [...cleanGoal.matchAll(/"([^"]+)"|“([^”]+)”/g)].map((m) => m[1] || m[2]);
+  const hint = cleanGoal.match(/search for "([^"]+)"/i);
+  const site = Object.keys(SITES).find((k) => SITES[k].re.test(cleanGoal));
+  const topic = LEAD.test(cleanGoal) ? topicOf(cleanGoal, site) : "";
+  const searchText = hint ? hint[1] : quoted.length === 1 ? quoted[0] : tokens(topic).length && !/\band\b/i.test(topic) ? topic : searchQuery(cleanGoal);
+  const http = require("http");
+  const reply = (res, text) => {
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ id: "wren-typing", object: "chat.completion", created: Math.floor(Date.now() / 1000), model: "wren-typing",
+      choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } }));
+  };
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", async () => {
+      try {
+        const j = body ? JSON.parse(body) : {};
+        const msgs = j.messages || [];
+        const prompt = msgs.map((m) => (typeof m.content === "string" ? m.content : (m.content || []).map((c) => c.text || "").join(" "))).join("\n");
+        const isSearch = /search box/i.test(prompt);
+        if (isSearch && (hint || quoted.length === 1)) return reply(res, searchText);
+        let answer = "";
+        if (await qwen) {
+          // The model sees the goal without Wren's rules or hints.
+          const clean = prompt.split(GUARD).join("").replace(/\s*\(If you need a search box[^)]*\)/g, "");
+          const up = await fetch("http://127.0.0.1:8791/v1/chat/completions", {
+            method: "POST", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ...j, model: "local", messages: [{ role: "user", content: clean }],
+              chat_template_kwargs: { ...(j.chat_template_kwargs || {}), enable_thinking: false } }),
+            signal: AbortSignal.timeout(8000),
+          }).then((r) => r.json()).catch(() => null);
+          answer = ((up && up.choices && up.choices[0] && up.choices[0].message && up.choices[0].message.content) || "")
+            .replace(/<think>[\s\S]*?<\/think>/g, "").trim().replace(/^["']|["']$/g, "");
+          if (GUARD_WORDS.test(answer) && !GUARD_WORDS.test(cleanGoal)) answer = ""; // echoed rule text: never type it
+        }
+        if (!answer) answer = isSearch ? searchText : quoted.length === 1 ? quoted[0] : "";
+        reply(res, answer);
+      } catch (e) { res.writeHead(502); res.end(JSON.stringify({ error: String(e) })); }
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  server.unref();
+  process.env.JEV_BROWSER_TYPE_BASE_URL = `http://127.0.0.1:${server.address().port}/v1`;
+  process.env.JEV_BROWSER_TYPE_MODEL = "wren-typing";
+  delete process.env.JEV_BROWSER_TYPE_PROVIDER;
+  return (await qwen) ? "on-device Qwen" : "goal words";
+}
+
+// ── Output ──────────────────────────────────────────────────────────────────────────────────────────────
+
+function finish(out, { json, markdown, mode }) {
+  out.ms = Date.now() - T0;
+  out.url = out.final_url; out.text = out.content;
+  const cost = out.cost_usd;
+  log(`goal ${out.status} [${mode}] in ${out.ms} ms, ${(out.steps || []).length} steps${cost != null ? `, $${cost}` : ""}`
+    + ` (${phases()}): ${clip(out.goal, 80)} → ${out.final_url || "-"}${out.error ? `: ${clip(out.error, 100)}` : ""}`);
+  delete out.goal;
+  if (json) console.log(JSON.stringify(out));
+  else if (out.status === "blocked") console.log(`Stopped: ${out.final_url ? hostOf(out.final_url) : "the site"} put up a bot check, so I left it there.`);
+  else if (out.status === "error") console.log(`The browser run failed: ${clip(out.error, 160)}`);
+  else {
+    console.log(`${out.ok ? "Done" : `Stopped (${out.status})`} in ${(out.ms / 1000).toFixed(1)} s, ${(out.steps || []).length} steps${mode === "direct" ? " (direct)" : ""}: ${out.final_url}`);
+    console.log("Steps: " + (out.steps || []).join(" | "));
+    if (out.content) console.log("Page:\n" + out.content.slice(0, markdown ? 12000 : 4000));
+  }
+  return out.ok ? 0 : out.status === "error" ? 4 : 3;
+}
+
+// ── Main ────────────────────────────────────────────────────────────────────────────────────────────────
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (argv[0] === "--serve-warm") { await serveWarm(); return null; }
+  if (!argv.length || argv[0] === "-h" || argv[0] === "--help") help(argv.length ? 0 : 2);
+  const flag = (f) => { const i = argv.indexOf(f); if (i < 0) return false; argv.splice(i, 1); return true; };
+  const opt = (f) => { const i = argv.indexOf(f); if (i < 0 || i + 1 >= argv.length) return null; const v = argv[i + 1]; argv.splice(i, 2); return v; };
+  const json = flag("--json"), show = flag("--show"), markdown = flag("--markdown"), noDirect = flag("--no-direct");
+  const maxSteps = parseInt(opt("--max-steps") || "14", 10);
+  const maxSeconds = parseInt(opt("--max-seconds") || "75", 10);
+
+  if (argv[0] === "recipes") { console.log(Object.keys(RECIPES).join(", ")); return 0; }
+  if (argv[0] === "sites") { for (const [k, s] of Object.entries(SITES)) console.log(`${k}: ${s.search}`); return 0; }
+  if (argv[0] === "stop") {
+    const w = readWarm();
+    if (w && alive(w.pid)) { process.kill(w.pid, "SIGTERM"); console.log("Stopped the warm browser."); }
+    else { try { fs.unlinkSync(WARM); } catch {} console.log("No warm browser running."); }
+    return 0;
+  }
+  const { chromium } = require(PW);
+  if (argv[0] === "warm") {
+    const w = readWarm();
+    if (w && alive(w.pid)) { console.log("The warm browser is already up."); return 0; }
+    startWarmInBackground();
+    for (let i = 0; i < 100 && !(readWarm() && alive(readWarm().pid)); i++) await sleep(50);
+    console.log(readWarm() ? "The warm browser is up." : "The warm browser didn't start.");
+    return readWarm() ? 0 : 4;
+  }
+
+  // Never hang: whatever a page or the network does, the process ends shortly after its budget.
+  setTimeout(() => {
+    log(`watchdog: gave up after ${maxSeconds + 10} s: ${clip(argv.join(" "), 100)}`);
+    console.log(json ? JSON.stringify({ ok: false, status: "timeout", error: "the browser run overran its time budget", ms: Date.now() - T0 }) : "The browser run overran its time budget.");
+    process.exit(3);
+  }, (maxSeconds + 10) * 1000).unref();
+
+  if (argv[0] === "read") {
+    // Fast read: load one page headless and return its visible text (no Jev steps).
+    const url = argv[1] && noGoogle(unbing(argv[1]));
+    if (!/^https?:\/\//.test(url || "")) { console.log("Give me a full http(s) link."); return 2; }
+    let out, browser;
+    try {
+      ({ browser } = await headlessBrowser(chromium));
+      const ctx = await headlessContext(browser);
+      const r = await readUrl(await ctx.newPage(), url);
+      out = { ok: r.content.length > 200 && !r.blocked, status: r.blocked ? "blocked" : "read", final_url: r.final_url, title: r.title, content: r.content, links: r.links };
+      if (r.blocked) out.error = "blocked by a bot check";
+      await ctx.close().catch(() => {});
+    } catch (e) { out = { ok: false, status: "error", error: String(e.message || e) }; }
+    await browser?.close().catch(() => {});
+    out.ms = Date.now() - T0; out.url = out.final_url; out.text = out.content;
+    log(`read ${url.slice(0, 100)} (${out.ms} ms, ${out.status}; ${phases()})`);
+    console.log(json ? JSON.stringify(out) : (out.ok ? `${out.title}\n${out.content.slice(0, 4000)}` : out.status === "blocked" ? "That site put up a bot check, so I stopped there." : `Couldn't read it: ${out.error || out.status}`));
+    return out.ok ? 0 : out.status === "blocked" ? 3 : 4;
+  }
+  if (argv[0] === "open" || argv[0] === "recipe") {
+    let url = argv[1];
+    if (argv[0] === "recipe") {
+      const r = RECIPES[argv[1]];
+      if (!r || !argv[2]) { console.log(`Recipes: ${Object.keys(RECIPES).join(", ")}. Usage: wren-web recipe <name> "<query>"`); return 2; }
+      url = r(argv.slice(2).join(" "));
+    }
+    url = url && unbing(url);
+    if (!/^https?:\/\//.test(url || "")) { console.log("Give me a full http(s) link."); return 2; }
+    const browser = await visibleBrowser(chromium);
+    const ctx = browser.contexts()[0] || (await browser.newContext());
+    const page = ctx.pages().find((p) => p.url() === "about:blank" || p.url().startsWith("chrome://newtab")) || (await ctx.newPage());
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
+    await page.bringToFront();
+    const title = await page.title();
+    const blocked = botCheck(page.url(), title, "");
+    log(`open ${url} (${Date.now() - T0} ms${blocked ? ", bot check" : ""})`);
+    console.log(json ? JSON.stringify({ ok: !blocked, status: blocked ? "blocked" : "opened", url: page.url(), final_url: page.url(), title, ms: Date.now() - T0 })
+      : blocked ? "It opened on a bot check; that one's yours to deal with." : `Opened ${clip(title, 80) || url}.`);
+    await browser.close().catch(() => {}); // disconnects; the window stays
+    return 0;
+  }
+
+  // ── A goal ──
+  const goal = argv[0];
+  let start = argv[1] ? unbing(argv[1]) : null;
+  if (start && !/^https?:\/\//.test(start)) { console.log("The start page must be an http(s) link."); return 2; }
+  if (start && !show) start = noGoogle(start);
+  const opts = { json, markdown };
+  const base = { goal, steps: [] };
+
+  const rt = noDirect ? null : route(goal, start);
+  timing.route = Date.now() - T0;
+
+  let browser, ctx, page, owned = true;
+  const openPage = async () => {
+    if (show) {
+      browser = await visibleBrowser(chromium); owned = false;
+      ctx = browser.contexts()[0] || (await browser.newContext());
+      page = await ctx.newPage();
+      await page.bringToFront().catch(() => {});
+    } else {
+      ({ browser } = await headlessBrowser(chromium));
+      const t = Date.now();
+      ctx = await headlessContext(browser);
+      page = await ctx.newPage();
+      timing.page = Date.now() - t;
+    }
+  };
+  const cleanup = async () => {
+    const t = Date.now();
+    if (!show) await ctx?.close().catch(() => {});
+    await browser?.close().catch(() => {}); // headless: closes or disconnects from the warm one; visible: disconnect only
+    timing.close = Date.now() - t;
+  };
+
+  // 1. Direct: the goal names a page we can compute.
+  if (rt && rt.url) {
+    try {
+      await openPage();
+      const r = await directRead(page, rt);
+      const ok = !r.blocked && r.content.length > 200 && !r.missing;
+      if (r.nomatch) {
+        await cleanup();
+        return finish({ ...base, ok: false, status: "no_match", route: `direct: ${rt.why}`, final_url: r.final_url, title: r.title, links: r.links, steps: r.steps,
+          error: "the search results weren't about that (search engines often give headless browsers unrelated results); try naming the site" }, { ...opts, mode: "direct" });
+      }
+      if (ok || r.blocked) {
+        await cleanup();
+        return finish({ ...base, ok, status: r.blocked ? "blocked" : "done", route: `direct: ${rt.why}`, final_url: r.final_url, title: r.title,
+          content: markdown ? r.content : r.content.slice(0, 6000), links: r.links, steps: r.steps, ...(r.blocked ? { error: "blocked by a bot check" } : {}) }, { ...opts, mode: "direct" });
+      }
+      start = r.final_url; // thin page: let Jev take it from here
+    } catch (e) {
+      if (!page || page.isClosed()) { await cleanup(); browser = ctx = page = null; }
+      start = rt.url;
+      log(`direct read fell back to Jev: ${clip(String(e.message || e), 100)}`);
+    }
+  } else if (rt && rt.start) start = rt.start;
+
+  // 2. Jev's steps.
+  if (!start) start = `https://www.bing.com/search?q=${encodeURIComponent(searchQuery(goal))}`;
+  const keyPath = path.join(HOME, ".config/typesafe/key");
+  let jevOn = "";
+  try {
+    jevOn = require("child_process").execFileSync("/usr/bin/defaults", ["read", "io.github.sir-ad.wren", "jev.enabled"],
+      { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch (_) { jevOn = ""; }
+  if (jevOn !== "1" && jevOn !== "true") { console.log("Jev is off. To use it, add your own key: wren-jev key"); return 4; }
+  if (!process.env.TYPESAFE_API_KEY) {
+    try { process.env.TYPESAFE_API_KEY = fs.readFileSync(keyPath, "utf8").trim(); } catch { console.log("Jev isn't set up. Add your own key: wren-jev key"); return 4; }
+  }
+  const [typing, { navigate }, { resolveTransport }] = await Promise.all([typingEndpoint(goal), import(LIB), import(AGENT_TOOLS)]);
+  if (!page) await openPage();
+
+  // The judgment transport, wrapped: when the page is plainly the one asked for, answer "done" locally
+  // instead of spending a Jev round trip on it. Everything else goes to Jev unchanged.
+  const real = resolveTransport(process.env);
+  const arrived = arrivalCheck(goal, start);
+  let jevMs = 0, localDone = false;
+  const transport = {
+    name: real.name,
+    async ask(input) {
+      const st = input.state || {}, cp = st.current_page || {};
+      const action = input.questions && input.questions.action;
+      if (botCheck(cp.url, cp.title, st.page_text_excerpt)) { blockedAt = cp.url; abort.abort(new Error("bot check")); throw new Error("blocked by a bot check"); }
+      if (arrived && action && action.criteria && Object.hasOwn(action.criteria, "done") && arrived(cp.url, cp.title)) {
+        localDone = true;
+        const probabilities = Object.fromEntries(Object.keys(action.criteria).map((k) => [k, k === "done" ? 1 : 0]));
+        const answers = {};
+        for (const [id, q] of Object.entries(input.questions)) {
+          answers[id] = id === "action" ? { type: "choice", choice: "done", probabilities, confidence: 1 }
+            : q.type === "noul" ? { type: "noul", noul: id === "goal_done" ? 1 : 0 } : null;
+        }
+        if (Object.values(answers).every(Boolean)) return { answers, usage: { input_tokens: 0, output_tokens: 0 }, model: input.model || "wren-arrival" };
+      }
+      const t = Date.now();
+      try { return await real.ask(input); } finally { jevMs += Date.now() - t; }
+    },
+  };
+
+  // A bot wall mid-run ends the run at once (no waiting for it to "clear", never a way around it).
+  let lastUrl = start, blockedAt = null;
+  const abort = new AbortController();
+  const watch = (p) => p.on("framenavigated", (f) => {
+    if (f !== p.mainFrame()) return;
+    const u = f.url();
+    if (/^https?:/.test(u)) lastUrl = u;
+    if (/\/sorry\/|google_abuse|\/captcha|challenges\.cloudflare/i.test(u)) { blockedAt = u; abort.abort(new Error("bot check")); }
+  });
+  watch(page);
+  ctx.on("page", watch);
+
+  const deadline = T0 + maxSeconds * 1000;
+  const runJev = (p, url, steps) => navigate({
+    task: goal + GUARD, startUrl: url, page: p, maxSteps: steps, maxSeconds: Math.max(5, Math.round((deadline - Date.now()) / 1000)),
+    format: markdown ? "markdown" : "text", maxChars: markdown ? 12000 : 6000, screenshot: "none", transport,
+  }, abort.signal).catch((e) => ({ error: String(e && e.message || e) }));
+
+  const tj = Date.now();
+  // Load the start page ourselves (event-based settle, not fixed waits) and stop at once on a bot wall.
+  let firstUrl = start;
+  if (page.url() !== start) {
+    try {
+      await page.goto(start, { waitUntil: "domcontentloaded", timeout: 15000 });
+      await settle(page, null, 1000);
+      firstUrl = undefined;
+      const title = await page.title().catch(() => ""), text = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
+      if (botCheck(page.url(), title, text)) blockedAt = page.url();
+    } catch {}
+  } else firstUrl = undefined;
+  timing.start = Date.now() - tj;
+  if (blockedAt) {
+    await cleanup();
+    return finish({ ...base, ok: false, status: "blocked", final_url: blockedAt, error: "blocked by a bot check", steps: [] }, { ...opts, mode: "jev" });
+  }
+  let result = await runJev(page, firstUrl, maxSteps);
+  // "Target page, context or browser has been closed": a click closed the tab (or it crashed). Pick up
+  // from the last page we saw, once, in a fresh tab, with whatever budget is left.
+  const closed = (r) => r && /has been closed|Target closed|Target page/i.test(`${r.error || ""} ${(r.extraction_problems || []).join(" ")}`);
+  if (closed(result) && !blockedAt && deadline - Date.now() > 6000) {
+    const used = (result.steps || []).length;
+    log(`page closed mid-run; resuming from ${clip(lastUrl, 90)}`);
+    try {
+      const live = ctx.pages().filter((p) => !p.isClosed() && /^https?:/.test(p.url())).pop();
+      if (!live) { try { page = await ctx.newPage(); } catch { await openPage(); } watch(page); }
+      const again = await runJev(live || page, live ? undefined : lastUrl, Math.max(2, maxSteps - used));
+      if (!again.error) { again.steps = [...(result.steps || []), ...(again.steps || [])]; result = again; }
+    } catch {}
+  }
+  timing.jev = `${Date.now() - tj} (model ${jevMs})`;
+  await cleanup();
+
+  if (blockedAt || (result.status !== "done" && result.bot_protection)) {
+    return finish({ ...base, ok: false, status: "blocked", final_url: blockedAt || result.final_url, error: "blocked by a bot check", steps: [] }, { ...opts, mode: "jev" });
+  }
+  if (result.error) return finish({ ...base, ok: false, status: closed(result) ? "page_closed" : "error", final_url: lastUrl, error: result.error }, { ...opts, mode: "jev" });
+  const pg = result.page || {};
+  if (botCheck(result.final_url, pg.title || result.final_title, pg.content)) { result.status = "blocked"; result.error = "blocked by a bot check"; }
+  const ok = result.status === "done" || result.status === "goal_achieved";
+  const steps = (result.steps || []).map((s) => `${s.step}. ${s.executed_action || s.proposed_action}${s.detail ? ` — ${clip(s.detail, 70)}` : ""}`);
+  if (localDone && steps.length) steps[steps.length - 1] = steps[steps.length - 1].replace(/done proposed; not executed/, "arrived (no extra model call)");
+  return finish({ ...base, ok, status: result.status, final_url: result.final_url, title: pg.title || result.final_title, content: pg.content, steps,
+    cost_usd: result.usage && result.usage.est_cost_usd, typing: typing || result.typing_provider, warnings: result.warnings, route: rt ? (rt.url ? "direct→jev" : "jev from site") : "jev",
+    ...(result.status === "blocked" ? { error: result.error } : {}) }, { ...opts, mode: "jev" });
+}
+
+main().then((c) => { if (c !== null) process.exit(c ?? 0); }, (e) => { console.log(`wren-web: ${e && e.message || e}`); log(`error: ${clip(String(e && e.message || e), 160)}`); process.exit(4); });

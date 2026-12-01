@@ -1,0 +1,798 @@
+#!/usr/bin/python3 -I
+"""wren-recall: search Wren's own past, with citations. Local only; nothing leaves the Mac.
+
+  wren-recall "<question>" [--since 7d|24h|2w|today|yesterday|YYYY-MM-DD] [--who <name>] [--source conv,debrief,
+                meetily,muse] [--k 5] [--json] [--bm25] [--no-wait]
+  wren-recall show <id>          the full text behind one hit (a whole exchange, decision, summary section or
+                                   ~1k-char transcript chunk)
+  wren-recall --reindex          re-read every source and embed everything now (reports time and size)
+  wren-recall --stats            what is indexed and how big the cache is
+
+First stop for "what did we decide…", "what did I ask…", "last time…", "what did <person> say…". It says up front when
+nothing clearly answers, so don't answer from a near miss.
+
+Sources
+  conv     ~/.wren/memory/YYYY-MM-DD.jsonl (full exchanges, {"t","lane","q","a"}), else the .md day log (answers cut
+           at ~240 chars). Non-answers ("Didn't catch that", "Unlock and I'll tell you", usage limits, errors),
+           pleasantries and fragments are skipped; a question repeated the same day keeps its latest answer.
+  debrief  ~/.wren/debrief/*.json: the meeting summary, and each decision as its own hit (attendees count for --who).
+  meetily  Meetily's SQLite (read-only): summary_processes.result (the real summaries; transcripts.summary is empty),
+           split by heading, and the transcript in ~1k-char chunks with their offset into the recording.
+  muse     ~/.wren/muse/threads.jsonl (thesis + idea labels) and kept.jsonl (kept ideas).
+
+Ranking: cosine of EmbeddingGemma-300M vectors (the llama-server on 127.0.0.1:8797 that wren-kb uses, started on
+demand, stopping itself after 10 idle minutes) plus 0.10 x normalised BM25, a small boost for the source the question
+points at ("did I ask" -> conversations, "meeting/decide" -> meetings) and a recency tie-breaker. At most 2 hits per
+meeting. "yesterday" / "today" / "this week" / "last week" in the question narrow the dates when --since isn't given
+(dropped again, with a note, if nothing falls in that range). --who keeps only hits naming that person.
+--bm25 never touches the embedding server. --no-wait: if the server is off, start it in the background and answer
+lexically now (for prefetch; the next query is warm).
+
+Index: incremental. Documents are cached per source group (one day of conversations, one debrief, Meetily, Muse) in
+~/.wren/embed/recall-docs.json and re-read only when that group's files change; vectors are cached by text hash in
+~/.wren/embed/recall.{json,f32} (768-d float32, ~3 KB per item), so only new or changed items are embedded. Up to 48
+new items are embedded during a query; more go to a background build and that query is lexical (it says so).
+
+--json (stable shape, v1; for automatic prefetch):
+  {"v": 1, "query": str, "status": "answer" | "weak" | "none", "best": float | null (top cosine; null when lexical),
+   "mode": "hybrid" | "bm25", "note": str | null, "missing_terms": [str] (topic words no top-3 hit contains),
+   "filters": {"since": ISO | null, "until": ISO | null, "who": str | null, "sources": [str] | null,
+               "dates_from_question": str | null},
+   "ms": {"total": int, "embed": int, "cold_start": int},
+   "hits": [{"id": str, "source": "conv" | "debrief" | "meetily" | "muse", "kind": str, "date": ISO local,
+             "title": str, "cite": str, "snippet": str, "score": float, "cos": float | null, "bm25": float,
+             "ref": str}]}
+  status "answer": best cosine >= 0.60, or 0.55-0.60 with every topic word of the question in a top-3 hit; "weak":
+  0.55-0.60 with half of them (check before relying on it); "none": otherwise (or lexical only without full coverage).
+  Topic words = the question minus intent words (decide, agree, discuss, meeting, yesterday…) and stopwords. "kind": exchange | summary | decision | summary-section | transcript | thread | idea.
+  "ref": a path (conversations, debriefs, Muse) or "meetily:<meeting id>@<seconds>". Exit code 0 even with no hits.
+"""
+import os
+import sys
+
+# Apple's /usr/bin/python3 ships no stdlib bytecode and never writes any, so every run recompiled ~50 modules (~60 ms,
+# half a warm query). Keep compiled copies in a private cache instead (~1 MB, stdlib and wren_common only).
+sys.pycache_prefix = os.path.join(os.path.expanduser("~"), ".wren", "embed", "pycache")
+sys.dont_write_bytecode = False
+
+import array  # noqa: E402
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import operator  # noqa: E402
+import re  # noqa: E402
+import subprocess  # noqa: E402
+import time  # noqa: E402
+from datetime import datetime, timedelta  # noqa: E402
+
+T0 = time.perf_counter()
+HOME = os.path.expanduser("~")
+sys.path.insert(0, os.path.join(HOME, ".local", "share", "wren"))
+sys.path.append(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+import wren_common as J  # noqa: E402
+import privacy  # noqa: E402
+
+WREN = os.path.join(HOME, ".wren")
+MEMORY = os.path.join(WREN, "memory")
+DEBRIEF = os.path.join(WREN, "debrief")
+MUSE = os.path.join(WREN, "muse")
+DOCS = os.path.join(J.EMBED_DIR, "recall-docs.json")
+VECS = os.path.join(J.EMBED_DIR, "recall")          # + .json (keys) / .f32 (unit vectors)
+WARM_LOCK = os.path.join(J.EMBED_DIR, "recall-warming")
+INLINE_MAX = 48
+WEAK_AT, ANSWER_AT = 0.55, 0.60   # calibrated on 12 real questions (answerable 0.57-0.71, not 0.45-0.56)
+BM25_W = 0.10
+CHUNK = 1000
+DOCS_V = 2
+
+STOP = set("the a an and or of to in on for with is are be by as at it this that from how what can you your i we my "
+           "do does did not no yes will which who when where why into about all any each more most other some such than "
+           "then there these they those was were has have had if but so also use using used me us our tell said say "
+           "ask asked last time wren hey".split())
+NON_ANSWER = re.compile(r"(?i)unlock and i'?ll tell you|didn'?t catch that|hit your .{0,20}limit|usage limit|rate limit|"
+                        r"^\((error|cancelled)\)$|^that didn'?t work|isn'?t installed")
+INTENT_WORDS = ("decide decided decision decisions agree agreed agreement discuss discussed discussion talk talked "
+                "mention mentioned remember plan planned meeting meetings yesterday today week earlier recently "
+                "previous happened conclusion conclude concluded outcome")
+PLEASANTRY = re.compile(r"(?i)^(hey jarvis[, ]*)?(thanks?( you)?|thank you( so much)?|hi|hello|hey|ok(ay)?|yes|yeah|no|"
+                        r"nope|cool|great|nice|bye|good ?night|good morning|got it|sure)[.!?, ]*$")
+
+
+# ---- small helpers -------------------------------------------------------------------------------------------------
+def tokens(s):
+    out = []
+    for t in re.findall(r"[a-z0-9]+", s.lower()):
+        if len(t) < 2 or t in STOP:
+            continue
+        if len(t) > 4:
+            for suf in ("ings", "ing", "ed", "es", "s", "e"):
+                if t.endswith(suf) and len(t) - len(suf) >= 4:
+                    t = t[: -len(suf)]
+                    break
+        out.append(t)
+    return out
+
+
+INTENT = set(tokens(INTENT_WORDS))
+
+
+def label_dt(ts, with_time=True):
+    d = datetime.fromtimestamp(ts)
+    return d.strftime("%a %-d %b %H:%M") if with_time else d.strftime("%a %-d %b")
+
+
+def clip(s, n):
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def sha(s, n=12):
+    return hashlib.sha1(s.encode("utf-8", "replace")).hexdigest()[:n]
+
+
+def ms(a, b=None):
+    return int(round(((b or time.perf_counter()) - a) * 1000))
+
+
+def mk(src, kind, ts, title, text, ref, parent, who=(), extra=None):
+    d = {"id": src[0] + "-" + sha(f"{ref}|{kind}|{text[:200]}", 10), "src": src, "kind": kind, "ts": ts,
+         "title": title, "text": text, "ref": ref, "parent": parent, "who": list(who)}
+    if extra:
+        d.update(extra)
+    weighted = tokens(text) + tokens(title) * 2 + tokens(" ".join(who))
+    tf = {}
+    for t in weighted:
+        tf[t] = tf.get(t, 0) + 1
+    d["tf"], d["len"] = tf, len(weighted)
+    return d
+
+
+# ---- sources -------------------------------------------------------------------------------------------------------
+def _norm_q(q):
+    return re.sub(r"[^a-z0-9 ]", "", re.sub(r"(?i)^hey jarvis[, ]*", "", q).lower()).strip()[:60]
+
+
+def _keep_exchange(q, a):
+    q, a = (q or "").strip(), (a or "").strip()
+    if not q or not a or NON_ANSWER.search(a):
+        return False
+    if PLEASANTRY.match(q) and len(a) < 120:
+        return False
+    if len(re.findall(r"[A-Za-z0-9']+", q)) < 3 and len(a) < 60:
+        return False
+    return True
+
+
+def conv_day(day, md_path, jl_path):
+    """One day's exchanges: the .jsonl sidecar in full, plus .md lines it doesn't cover (written before it existed)."""
+    recs = []   # (ts, lane, q, a, ref)
+    seen = set()
+    if jl_path:
+        try:
+            with open(jl_path, encoding="utf-8", errors="replace") as f:
+                for n, line in enumerate(f, 1):
+                    try:
+                        r = json.loads(line)
+                        dt = J.parse_dt(r.get("t"))
+                        q, a = str(r.get("q") or ""), str(r.get("a") or "")
+                    except (ValueError, AttributeError):
+                        continue
+                    if not dt:
+                        continue
+                    ts = dt.timestamp()
+                    seen.add((datetime.fromtimestamp(ts).strftime("%H:%M"), _norm_q(q)))
+                    recs.append((ts, str(r.get("lane") or ""), q, a, f"{jl_path}:{n}"))
+        except OSError:
+            pass
+    if md_path:
+        try:
+            with open(md_path, encoding="utf-8", errors="replace") as f:
+                for n, line in enumerate(f, 1):
+                    m = re.match(r"- (\d\d:\d\d) \[([^\]]*)\] Q: (.*?) → A: (.*)$", line.rstrip("\n"))
+                    if not m:
+                        continue
+                    hm, lane, q, a = m.groups()
+                    if (hm, _norm_q(q)) in seen:
+                        continue
+                    ts = datetime.strptime(f"{day} {hm}", "%Y-%m-%d %H:%M").timestamp()
+                    recs.append((ts, lane, q, a, f"{md_path}:{n}"))
+        except (OSError, ValueError):
+            pass
+    latest = {}
+    for ts, lane, q, a, ref in sorted(recs):
+        if _keep_exchange(q, a):
+            latest[_norm_q(q)] = (ts, lane, q, a, ref)   # the same question again that day: keep the latest answer
+    out = []
+    for ts, lane, q, a, ref in sorted(latest.values()):
+        q2 = re.sub(r"(?i)^hey jarvis[, ]*", "", q).strip()
+        out.append(mk("conv", "exchange", ts, clip(q2, 90), f"Q: {q2}\nA: {a[:2400]}", ref, ref,
+                      extra={"lane": lane}))
+    return out
+
+
+def debrief_docs(path):
+    d = J.read_json(path, {})
+    m = d.get("meeting") or {}
+    title = (m.get("title") or "Meeting").strip()
+    dt = J.parse_dt(m.get("start"))
+    if not dt:
+        try:
+            dt = datetime.fromtimestamp(os.path.getmtime(path)).astimezone()
+        except OSError:
+            return []
+    ts = dt.timestamp()
+    who = [p for p in ([m.get("organizer")] + list(m.get("attendees") or [])) if p]
+    out = []
+    if d.get("summary"):
+        out.append(mk("debrief", "summary", ts, title, str(d["summary"]), path, path, who))
+    for i, dec in enumerate(d.get("decisions") or []):
+        if isinstance(dec, str) and dec.strip():
+            out.append(mk("debrief", "decision", ts, title, "Decision: " + dec.strip(), f"{path}#decision{i + 1}",
+                          path, who))
+    return out
+
+
+def _summary_markdown(result):
+    try:
+        j = json.loads(result)
+    except (TypeError, ValueError):
+        return str(result or "")
+    if isinstance(j, dict):
+        return str((j.get("english_cache") or {}).get("markdown") or j.get("markdown") or j.get("summary") or "")
+    return str(j)
+
+
+def _sections(md, limit=1200):
+    """Split a summary into heading-led sections of at most ~limit chars (headings are '#' lines or **bold** lines)."""
+    parts, head, buf = [], "", []
+    for line in md.splitlines():
+        s = line.strip()
+        is_head = s.startswith("#") or re.fullmatch(r"\*\*[^*]{2,80}\*\*:?", s)
+        if is_head:
+            if "".join(buf).strip():
+                parts.append((head, "\n".join(buf).strip()))
+            head, buf = s.strip("#*: ").strip(), []
+        elif s:
+            buf.append(s)
+    if "".join(buf).strip():
+        parts.append((head, "\n".join(buf).strip()))
+    out = []
+    for h, body in parts:
+        while body:
+            if len(body) <= limit:
+                out.append((h, body)); break
+            cut = body.rfind(". ", 0, limit)
+            cut = cut + 1 if cut > limit // 2 else limit
+            out.append((h, body[:cut].strip())); body = body[cut:].strip()
+    return out
+
+
+def meetily_docs():
+    import sqlite3
+    db = J.MEETILY_DB
+    if not os.path.exists(db):
+        return []
+    try:
+        con = sqlite3.connect(J.meetily_uri(db), uri=True)
+        meetings = con.execute("select m.id, m.title, m.created_at, s.result from meetings m "
+                               "left join summary_processes s on s.meeting_id = m.id").fetchall()
+        rows = con.execute("select meeting_id, transcript, coalesce(audio_start_time, 0) from transcripts "
+                           "order by meeting_id, coalesce(audio_start_time, 0), timestamp").fetchall()
+        con.close()
+    except sqlite3.Error as ex:
+        J.log(f"wren-recall: meetily read failed: {ex}")
+        return []
+    by_meeting = {}
+    for mid, text, start in rows:
+        by_meeting.setdefault(mid, []).append((text or "", float(start or 0)))
+    out = []
+    for mid, title, created, result in meetings:
+        dt = J.parse_dt(created)
+        if not dt:
+            continue
+        ts = dt.timestamp()
+        title = re.sub(r"(?i)^meeting (summary|report)( report)?:\s*", "", (title or "Meeting").strip()) or "Meeting"
+        md = _summary_markdown(result) if result else ""
+        for h, body in _sections(md):
+            text = (f"{h}: " if h and h.lower() != title.lower() else "") + body
+            out.append(mk("meetily", "summary-section", ts, title, text, f"meetily:{mid}@summary", mid,
+                          extra={"section": h}))
+        buf, start0 = [], None
+        for text, start in by_meeting.get(mid, []):
+            text = text.strip()
+            if not text:
+                continue
+            if start0 is None:
+                start0 = start
+            buf.append(text)
+            if sum(len(x) + 1 for x in buf) >= CHUNK:
+                out.append(mk("meetily", "transcript", ts + start0, title, " ".join(buf),
+                              f"meetily:{mid}@{int(start0)}", mid, extra={"offset": int(start0)}))
+                buf, start0 = [], None
+        if buf and start0 is not None:
+            out.append(mk("meetily", "transcript", ts + start0, title, " ".join(buf), f"meetily:{mid}@{int(start0)}",
+                          mid, extra={"offset": int(start0)}))
+    return out
+
+
+def muse_docs():
+    out = []
+    for name, kind in (("threads.jsonl", "thread"), ("kept.jsonl", "idea")):
+        path = os.path.join(MUSE, name)
+        try:
+            lines = open(path, encoding="utf-8", errors="replace").read().splitlines()
+        except OSError:
+            continue
+        for n, line in enumerate(lines, 1):
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            dt = J.parse_dt(r.get("t"))
+            if not dt or not isinstance(r, dict):
+                continue
+            if kind == "thread":
+                title = str(r.get("title") or "Untitled")
+                text = f"Thesis: {r.get('thesis', '')}\nIdeas: " + "; ".join(map(str, r.get("labels") or []))
+            else:
+                title = str(r.get("label") or r.get("doc") or "Kept idea")
+                text = " ".join(str(r.get(k) or "") for k in ("insight", "line", "why", "thesis")).strip()
+            if text.strip():
+                out.append(mk("muse", kind, dt.timestamp(), title, text, f"{path}:{n}", f"{path}:{n}"))
+    return out
+
+
+def _sig(*paths):
+    parts = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("-")
+    return "|".join(parts)
+
+
+def groups():
+    """{group key: (signature, loader)} for every source group that exists now."""
+    g = {}
+    try:
+        names = os.listdir(MEMORY)
+    except OSError:
+        names = []
+    days = sorted({n[:10] for n in names if re.match(r"\d{4}-\d\d-\d\d\.(md|jsonl)$", n)})
+    for day in days:
+        md, jl = os.path.join(MEMORY, day + ".md"), os.path.join(MEMORY, day + ".jsonl")
+        md, jl = (md if os.path.exists(md) else None), (jl if os.path.exists(jl) else None)
+        g["conv:" + day] = (_sig(md or "", jl or ""), lambda day=day, md=md, jl=jl: conv_day(day, md, jl))
+    try:
+        for n in sorted(os.listdir(DEBRIEF)):
+            if n.endswith(".json"):
+                p = os.path.join(DEBRIEF, n)
+                g["debrief:" + n] = (_sig(p), lambda p=p: debrief_docs(p))
+    except OSError:
+        pass
+    if os.path.exists(J.MEETILY_DB):
+        db = J.MEETILY_DB
+        g["meetily"] = (_sig(db, db + "-wal"), meetily_docs)
+    g["muse"] = (_sig(os.path.join(MUSE, "threads.jsonl"), os.path.join(MUSE, "kept.jsonl")), muse_docs)
+    return g
+
+
+def load_docs(force=False):
+    """(docs, changed group count): from the cache, re-reading only groups whose files changed."""
+    cache = {} if force else J.read_json(DOCS, {})
+    if cache.get("v") != DOCS_V:
+        cache = {}
+    old = cache.get("groups", {})
+    new, changed = {}, 0
+    for key, (sig, loader) in groups().items():
+        if key in old and old[key].get("sig") == sig:
+            new[key] = old[key]
+        else:
+            new[key] = {"sig": sig, "docs": loader()}
+            changed += 1
+    if changed or set(new) != set(old):
+        os.makedirs(J.EMBED_DIR, exist_ok=True)
+        tmp = DOCS + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"v": DOCS_V, "groups": new}, f, ensure_ascii=False, separators=(",", ":"))
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, DOCS)
+    return [d for k in sorted(new) for d in new[k]["docs"]], changed
+
+
+# ---- vectors -------------------------------------------------------------------------------------------------------
+def dtext(d):
+    return f"title: {d['title']} | text: {d['text'][:1800]}"
+
+
+def qtext(q):
+    return "task: search result | query: " + q
+
+
+def vkey(d):
+    return sha(dtext(d), 16)
+
+
+def vectors(docs, allow_big=False):
+    """{doc id: unit vector}; embeds new/changed docs (all of them when allow_big). Raises DenseUnavailable."""
+    keys = {d["id"]: vkey(d) for d in docs}
+    have = J.load_vectors(VECS)
+    missing = [d for d in docs if keys[d["id"]] not in have]
+    stale = len(have) - len(set(keys.values()) & set(have))
+    if missing:
+        if len(missing) > INLINE_MAX and not allow_big:
+            kick_warm()
+            raise J.DenseUnavailable(f"{len(missing)} items not embedded yet (building in the background)")
+        J.ensure_embed_server()
+        missing.sort(key=lambda d: len(d["text"]))
+        E = J.embed([dtext(d) for d in missing])
+        for d, v in zip(missing, E):
+            have[keys[d["id"]]] = array.array("f", v)
+    if missing or stale > 64:
+        J.save_vectors(VECS, have, keys.values())
+    return {i: have[k] for i, k in keys.items()}
+
+
+def kick_warm():
+    try:
+        if time.time() - os.path.getmtime(WARM_LOCK) < 900:
+            return
+    except OSError:
+        pass
+    os.makedirs(J.EMBED_DIR, exist_ok=True)
+    open(WARM_LOCK, "w").close()
+    subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_warm"], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def start_server_detached():
+    subprocess.Popen([sys.executable, "-I", os.path.realpath(__file__), "_serve"], stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+# ---- filters -------------------------------------------------------------------------------------------------------
+def day_start(d):
+    return d.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def parse_since(s):
+    now = datetime.now()
+    s = s.strip().lower()
+    if s == "today":
+        return day_start(now), None
+    if s == "yesterday":
+        return day_start(now) - timedelta(days=1), day_start(now)
+    m = re.fullmatch(r"(\d+)\s*([hdwm])", s)
+    if m:
+        n, u = int(m.group(1)), m.group(2)
+        return now - timedelta(hours=n) if u == "h" else now - timedelta(days=n * {"d": 1, "w": 7, "m": 30}[u]), None
+    try:
+        return datetime.strptime(s, "%Y-%m-%d"), None
+    except ValueError:
+        raise SystemExit(f"--since: can't read {s!r} (try 7d, 24h, 2w, today, yesterday or YYYY-MM-DD)")
+
+
+def dates_from_question(q):
+    now, ql = datetime.now(), q.lower()
+    if re.search(r"\byesterday\b", ql):
+        return "yesterday", day_start(now) - timedelta(days=1), day_start(now)
+    if re.search(r"\b(today|this morning|this afternoon|earlier today)\b", ql):
+        return "today", day_start(now), None
+    if re.search(r"\bthis week\b", ql):
+        return "this week", day_start(now) - timedelta(days=now.weekday()), None
+    if re.search(r"\blast week\b", ql):
+        return "last week", day_start(now) - timedelta(days=now.weekday() + 7), day_start(now) - timedelta(days=now.weekday())
+    return None
+
+
+def names_match(d, who):
+    hay = " ".join([d["title"], d["text"], " ".join(d.get("who") or [])]).lower()
+    return all(re.search(r"\b" + re.escape(w) + r"\b", hay) for w in who.lower().split())
+
+
+def source_hint(q):
+    ql = q.lower()
+    if re.search(r"\b(did i|i) (ask|asked|say|said|tell|told|want|wanted)\b|\byou (said|told|answered|suggested)\b"
+                 r"|\b(we|you and i) (talked|discussed|spoke)\b|\bdid you\b", ql):
+        return "conv"
+    if re.search(r"\b(meeting|sync|standup|stand-up|call|huddle|review|decid\w*|decision|agreed|discuss\w*|"
+                 r"transcript)\b", ql) or re.search(r"\bwhat did \w+ say\b", ql):
+        return "meet"
+    return None
+
+
+# ---- search --------------------------------------------------------------------------------------------------------
+def bm25_scores(q, docs):
+    qt = list(dict.fromkeys(tokens(q)))
+    N = len(docs) or 1
+    df = {}
+    for d in docs:
+        for t in qt:
+            if t in d["tf"]:
+                df[t] = df.get(t, 0) + 1
+    avg = sum(d["len"] for d in docs) / N or 1
+    sc, cov = [], []
+    for d in docs:
+        s, hit = 0.0, 0
+        for t in qt:
+            f = d["tf"].get(t)
+            if not f:
+                continue
+            hit += 1
+            idf = math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5))
+            s += idf * f * 2.2 / (f + 1.2 * (0.25 + 0.75 * d["len"] / avg))
+        sc.append(s)
+        cov.append(hit / len(qt) if qt else 0)
+    return sc, cov, qt
+
+
+def snippet(d, qt, n=240):
+    text = re.sub(r"\s+", " ", d["text"]).strip()
+    if d["kind"] == "exchange":
+        text = text.replace(" A: ", " → A: ", 1)
+        if len(text) <= n + 60:
+            return text
+    low = text.lower()
+    pos = min([p for p in (low.find(t) for t in qt) if p >= 0] or [0])
+    a = max(0, pos - n // 3)
+    if d["kind"] == "exchange" and a < 140:
+        a = 0
+    s = text[a:a + n]
+    return ("…" if a else "") + s.strip() + ("…" if a + n < len(text) else "")
+
+
+def cite(d):
+    when = label_dt(d["ts"])
+    if d["src"] == "conv":
+        lane = f" · {d.get('lane')}" if d.get("lane") else ""
+        return f"Conversation · {when}{lane}"
+    if d["src"] == "debrief":
+        return f"Debrief · {d['title']} · {when}" + (" · decision" if d["kind"] == "decision" else "")
+    if d["src"] == "meetily":
+        if d["kind"] == "transcript":
+            off = d.get("offset", 0)
+            return f"Meetily transcript · {d['title']} · {when} (+{off // 60}:{off % 60:02d} in)"
+        sec = f" · {d['section']}" if d.get("section") and d["section"].lower() not in ("summary",) else ""
+        return f"Meetily · {d['title']} · {when}{sec}"
+    return f"Muse · {d['title']} · {label_dt(d['ts'], False)}"
+
+
+def search(q, k=5, since=None, until=None, who=None, sources=None, lexical=False, no_wait=False):
+    all_docs, _ = load_docs()
+    docs = all_docs
+    note, from_q = None, None
+    if sources:
+        docs = [d for d in docs if d["src"] in sources]
+    if not since and not until:
+        hint = dates_from_question(q)
+        if hint:
+            label, s, u = hint
+            sub = [d for d in docs if d["ts"] >= s.timestamp() and (not u or d["ts"] < u.timestamp())]
+            if sub:
+                docs, from_q, since, until = sub, label, s, u
+            else:
+                note = f"nothing from {label}, so all dates were searched"
+    else:
+        docs = [d for d in docs if (not since or d["ts"] >= since.timestamp()) and (not until or d["ts"] < until.timestamp())]
+    if who:
+        docs = [d for d in docs if names_match(d, who)]
+    filters = {"since": since.astimezone().isoformat(timespec="minutes") if since else None,
+               "until": until.astimezone().isoformat(timespec="minutes") if until else None,
+               "who": who, "sources": sorted(sources) if sources else None, "dates_from_question": from_q}
+    timing = {"embed": 0, "cold_start": 0}
+    mode, cos = "bm25", None
+    if docs and not lexical:
+        try:
+            if not J.embed_up():
+                if no_wait:
+                    start_server_detached()
+                    raise J.DenseUnavailable("embedding server was off: started it, answered lexically this time")
+                t = time.perf_counter()
+                J.ensure_embed_server()
+                timing["cold_start"] = ms(t)
+            V = vectors(all_docs)   # all of them: the cache keeps (and prunes to) exactly what is indexed
+            t = time.perf_counter()
+            qv = array.array("f", J.embed([qtext(q)], timeout=20)[0])
+            timing["embed"] = ms(t)
+            cos = [sum(map(operator.mul, V[d["id"]], qv)) for d in docs]
+            mode = "hybrid"
+        except J.DenseUnavailable as e:
+            note = (note + "; " if note else "") + str(e)
+        except Exception as e:  # noqa: BLE001
+            note = (note + "; " if note else "") + f"dense search failed ({clip(str(e), 80)}), lexical only"
+    bm, cov, qt = bm25_scores(q, docs)
+    mx = max(bm, default=0) or 1
+    hint = source_hint(q)
+    now = time.time()
+    scored = []
+    for i, d in enumerate(docs):
+        base = cos[i] + BM25_W * bm[i] / mx if cos is not None else bm[i] / mx
+        if hint == "conv" and d["src"] == "conv" or hint == "meet" and d["src"] in ("meetily", "debrief"):
+            base += 0.03
+        base += 0.015 * math.exp(-max(0, now - d["ts"]) / (14 * 86400))
+        if cos is None and bm[i] <= 0:
+            continue
+        scored.append((base, i))
+    scored.sort(reverse=True)
+    per, hits = {}, []
+    for score, i in scored:
+        d = docs[i]
+        if per.get(d["parent"], 0) >= 2:
+            continue
+        per[d["parent"]] = per.get(d["parent"], 0) + 1
+        hits.append({"id": d["id"], "source": d["src"], "kind": d["kind"],
+                     "date": datetime.fromtimestamp(d["ts"]).astimezone().isoformat(timespec="minutes"),
+                     "title": d["title"], "cite": cite(d), "snippet": snippet(d, qt), "score": round(score, 3),
+                     "cos": round(cos[i], 3) if cos is not None else None, "bm25": round(bm[i], 2), "ref": d["ref"],
+                     "_cov": cov[i], "_i": i})
+        if len(hits) >= k:
+            break
+    # Topic words (the question minus "what did we decide / I ask / yesterday"): which of them no top hit mentions.
+    topic = [t for t in qt if t not in INTENT]
+    top3 = [docs[h["_i"]] for h in hits[:3]]
+    word = {}
+    for w in re.findall(r"[a-z0-9]+", q.lower()):
+        word.setdefault((tokens(w) or [None])[0], w)
+    missing = [word.get(t, t) for t in topic if not any(t in d["tf"] for d in top3)]
+    best_cov = max((sum(t in d["tf"] for t in topic) / len(topic) for d in top3), default=0) if topic else 1
+    if cos is not None:
+        best = round(max(cos, default=0.0), 3)   # over everything searched, not only the hits shown
+        if best >= ANSWER_AT:
+            status = "answer"
+        elif best >= WEAK_AT:   # the band where answerable and unanswerable overlap: let the topic words decide
+            status = "answer" if best_cov == 1 else "weak" if best_cov >= 0.5 else "none"
+        else:
+            status = "none"
+    else:
+        best = None
+        status = "weak" if hits and best_cov == 1 and topic else "none"
+    for h in hits:
+        del h["_cov"], h["_i"]
+    if not docs:
+        note = (note + "; " if note else "") + "no indexed items match the filters"
+    return {"v": 1, "query": q, "status": status, "best": best, "mode": mode, "note": note, "filters": filters,
+            "missing_terms": missing, "ms": {"total": ms(T0), **timing}, "hits": hits}
+
+
+def print_human(r):
+    st, best = r["status"], r["best"]
+    b = f"best match {best:.2f}" if best is not None else "lexical match only"
+    if st == "answer":
+        head = f"Likely answer found ({b})."
+    elif st == "weak":
+        head = f"Weak matches only ({b}); check before relying on them."
+    else:
+        head = (f"Nothing in Wren's past clearly answers this ({b}). Say so rather than guessing from the near misses "
+                f"below.")
+    f = r["filters"]
+    bits = [x for x in (f"dates: {f['dates_from_question']} (from the question)" if f["dates_from_question"] else "",
+                        f"since {f['since'][:16]}" if f["since"] and not f["dates_from_question"] else "",
+                        f"who: {f['who']}" if f["who"] else "", f"sources: {','.join(f['sources'])}" if f["sources"] else "")
+            if x]
+    t = r["ms"]
+    cold = f", cold start {t['cold_start'] / 1000:.1f} s (embedding server was off)" if t["cold_start"] else ""
+    print(f"{head}  [{r['mode']}, {t['total']} ms{cold}{'; ' + '; '.join(bits) if bits else ''}]")
+    if r["missing_terms"] and r["status"] != "answer":
+        print(f"None of the top hits mention: {', '.join(r['missing_terms'])}.")
+    if r["note"]:
+        print(f"Note: {r['note']}.")
+    print()
+    if not r["hits"]:
+        print("No matches.")
+    for n, h in enumerate(r["hits"], 1):
+        sc = f"cos {h['cos']:.2f}" if h["cos"] is not None else f"bm25 {h['bm25']:.1f}"
+        print(f"{n}. {h['cite']}  [{sc}]  id {h['id']}\n   {h['snippet']}\n")
+
+
+def find_doc(i):
+    for d in load_docs()[0]:
+        if d["id"] == i:
+            return d
+    return None
+
+
+def stats(docs, changed=None, took=None):
+    by = {}
+    for d in docs:
+        by[d["src"] + "/" + d["kind"]] = by.get(d["src"] + "/" + d["kind"], 0) + 1
+    size = sum(os.path.getsize(p) for p in (DOCS, VECS + ".f32", VECS + ".json") if os.path.exists(p))
+    nv = len(J.load_vectors(VECS))
+    print(f"{len(docs)} items: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+    print(f"vectors cached: {nv}; cache on disk: {size / 1e6:.2f} MB ({J.EMBED_DIR}/recall*)")
+    if took is not None:
+        print(f"took {took:.1f} s" + (f" ({changed} source groups re-read)" if changed is not None else ""))
+
+
+def refuse_private(as_json):
+    """Off the record: nothing from the past is searched or shown (what is found would land in this turn's context)."""
+    if as_json:
+        print(json.dumps({"v": 1, "query": "", "status": "none", "best": None, "mode": "bm25", "note": "off the record",
+                          "missing_terms": [], "filters": {"since": None, "until": None, "who": None, "sources": None,
+                                                           "dates_from_question": None},
+                          "ms": {"total": 0, "embed": 0, "cold_start": 0}, "hits": []}))
+    else:
+        print("We're off the record, so I haven't searched my records.")
+
+
+def main():
+    a = sys.argv[1:]
+    if a[:1] == ["_warm"]:
+        try:
+            vectors(load_docs()[0], allow_big=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            os.remove(WARM_LOCK)
+        except OSError:
+            pass
+        return
+    if a[:1] == ["_serve"]:
+        try:
+            J.ensure_embed_server()
+        except Exception:  # noqa: BLE001
+            pass
+        return
+    maintenance = {"--reindex", "--stats", "-h", "--help"} & set(a)
+    if a and not maintenance and privacy.is_private(HOME):      # a search or `show`
+        refuse_private("--json" in a)
+        return
+    if a[:1] == ["show"] and len(a) == 2:
+        d = find_doc(a[1])
+        if not d:
+            print("no such hit (ids change when the source text changes; search again)"); sys.exit(1)
+        print(f"{cite(d)}\nref: {d['ref']}\n\n{d['text']}")
+        return
+    if "--reindex" in a:
+        t = time.perf_counter()
+        docs, changed = load_docs(force=True)
+        t_docs = time.perf_counter() - t
+        print(f"read sources in {t_docs:.2f} s")
+        cold = not J.embed_up()
+        try:
+            t2 = time.perf_counter()
+            vectors(docs, allow_big=True)
+            print(f"embedded/checked {len(docs)} items in {time.perf_counter() - t2:.1f} s"
+                  + (" (including starting the embedding server)" if cold else ""))
+        except Exception as e:  # noqa: BLE001
+            print(f"embeddings skipped: {e}")
+        stats(docs, changed, time.perf_counter() - t)
+        return
+    if "--stats" in a:
+        stats(load_docs()[0])
+        return
+    import argparse
+    p = argparse.ArgumentParser(prog="wren-recall", add_help=False)
+    p.add_argument("q", nargs="*")
+    p.add_argument("--since")
+    p.add_argument("--who")
+    p.add_argument("--source")
+    p.add_argument("--k", "-k", "-n", type=int, default=5)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--bm25", action="store_true")
+    p.add_argument("--no-wait", action="store_true")
+    p.add_argument("-h", "--help", action="store_true")
+    o = p.parse_args(a)
+    q = " ".join(o.q).strip()
+    if o.help or not q:
+        print(__doc__); sys.exit(0 if o.help else 2)
+    since = until = None
+    if o.since:
+        since, until = parse_since(o.since)
+    sources = None
+    if o.source:
+        sources = {s.strip() for s in o.source.split(",") if s.strip()}
+        bad = sources - {"conv", "debrief", "meetily", "muse"}
+        if bad:
+            raise SystemExit(f"--source: unknown {', '.join(sorted(bad))} (conv, debrief, meetily, muse)")
+    r = search(q, max(1, o.k), since, until, o.who, sources, lexical=o.bm25, no_wait=o.no_wait)
+    r["ms"]["total"] = ms(T0)
+    if o.json:
+        print(json.dumps(r, ensure_ascii=False))
+    else:
+        print_human(r)
+
+
+if __name__ == "__main__":
+    main()

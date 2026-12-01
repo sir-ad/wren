@@ -1,0 +1,59 @@
+#!/bin/bash
+# Build the Wren Glow screen saver and install it for this user.
+#   ./build.sh            build + install to ~/Library/Screen Savers
+#   ./build.sh --no-install
+# Then: System Settings → Screen Saver → Wren Glow. To make it your lock screen:
+# System Settings → Lock Screen → "Require password after screen saver begins" → Immediately.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+NAME=WrenGlow
+OUT=build/$NAME.saver
+rm -rf build
+mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
+
+swiftc -O -module-name $NAME -parse-as-library \
+  -target "$(uname -m)-apple-macos13.0" \
+  -framework ScreenSaver -framework QuartzCore -framework AppKit -framework IOKit \
+  -Xlinker -bundle -o "$OUT/Contents/MacOS/$NAME" WrenGlow.swift
+
+cat > "$OUT/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleExecutable</key><string>$NAME</string>
+  <key>CFBundleIdentifier</key><string>io.github.sir-ad.wren.glow</string>
+  <key>CFBundleName</key><string>Wren Glow</string>
+  <key>CFBundleDisplayName</key><string>Wren Glow</string>
+  <key>CFBundlePackageType</key><string>BNDL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>NSPrincipalClass</key><string>WrenGlowView</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+</dict>
+</plist>
+PLIST
+
+# Photos: only yours, from ~/Pictures/Wren. With none, Wren Glow is its own black field and light
+# (DESIGN.md). Stock wallpapers fought the phase colours and made it look like any Mac.
+mkdir -p "$OUT/Contents/Resources/Images"
+if [[ -d "$HOME/Pictures/Wren" ]]; then
+  find "$HOME/Pictures/Wren" -maxdepth 1 \( -iname "*.jpg" -o -iname "*.jpeg" -o -iname "*.heic" -o -iname "*.png" \) \
+    -exec cp {} "$OUT/Contents/Resources/Images/" \;
+fi
+echo "  $(ls "$OUT/Contents/Resources/Images" | wc -l | tr -d ' ') photos bundled"
+
+codesign --force --sign - "$OUT"
+echo "✓ built $PWD/$OUT"
+
+if [[ "${1:-}" != "--no-install" ]]; then
+  DEST="$HOME/Library/Screen Savers/$NAME.saver"
+  # Keep today's snapshot across reinstalls (Wren rewrites it on every lock).
+  SNAP="$DEST/Contents/Resources/snapshot.json"
+  [[ -f "$SNAP" ]] && cp "$SNAP" "$OUT/Contents/Resources/snapshot.json"
+  mkdir -p "$HOME/Library/Screen Savers"
+  rm -rf "$DEST"
+  cp -R "$OUT" "$DEST"
+  echo "✓ installed $DEST"
+fi

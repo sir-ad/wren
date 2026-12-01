@@ -1,0 +1,1469 @@
+#!/usr/bin/python3 -I
+"""wren-show: turn an answer into a real document you can keep.
+
+  wren-show notes   --spec '<json>'      new note in Notes, folder "Wren"
+  wren-show numbers --spec @answer.json  new Numbers sheet (tables + chart pictures on one summary sheet)
+  wren-show pages   --spec -             new Pages document (spec read from stdin)
+  wren-show keynote --spec '<json>'      new Keynote deck (designed slides with presenter notes)
+
+Options:
+  --title TEXT      override the spec's title
+  --no-open         save it but don't bring it to the front (the document is closed after saving)
+  --json            print {ok, app, path|note, tables, slides, seconds} instead of a sentence
+  --out-dir DIR     save into DIR instead of ~/Documents/Wren
+  --preview PNG     also write a picture of the result: Pages/Numbers first page; Keynote a contact
+                    sheet of every slide (the slides themselves go to PNG-without-.png + "-slides/")
+
+Spec (same shape as Wren's Stage scenes):
+  {"title": "...", "subtitle": "...", "say": "intro sentences (optional)", "blocks": [
+    {"type":"text","text":"..."}, {"type":"list","title":"...","items":["..."]},
+    {"type":"steps","title":"...","items":["..."]},
+    {"type":"table","title":"...","columns":["..."],"rows":[["..."]]},
+    {"type":"chart","title":"...","kind":"bar|line|pie","labels":["..."],"series":[{"name":"...","values":[1,2]}]},
+    {"type":"stat","label":"...","value":"...","note":"..."},
+    {"type":"compare","title":"...","columns":[{"title":"...","points":["..."]}]},
+    {"type":"timeline","title":"...","items":[{"when":"...","what":"..."}]},
+    {"type":"quote","text":"...","cite":"..."}]}
+Any block may carry "say": the sentences Wren spoke for it; Keynote uses them as presenter notes
+(otherwise notes are written from the block's content). Unknown block types are skipped.
+
+What each app gets:
+  Keynote  Basic Black at 1920x1080: title slide with the date, an agenda for 5+ blocks, stat → Big
+           Fact, quote → Quote, chart → a native, editable Keynote chart (bar/line/pie), table → a
+           native table, compare → two columns, timeline → a horizontal timeline, steps → a numbered
+           list, and a closing "Next steps" slide when there are steps or a timeline.
+  Pages    title, subtitle and date, Heading paragraph styles, real tables, real bullet and number
+           lists, the stat as a pull-out figure, charts as pictures (drawn by bin/wren-chart.swift,
+           compiled once into ~/.wren/cache). Built as a styled Word file that Pages opens and saves.
+  Numbers  one summary sheet: every table, with totals where they make sense, and each chart as a
+           picture next to its data. Numbers can't make charts from a script, so those are pictures.
+Files go to ~/Documents/Wren/<title> <date>.<ext>; nothing existing is ever overwritten (" 2", " 3"...
+is added). Each run is logged with its timing in ~/.wren/actions.log.
+
+Prints one short line (Wren may read it aloud). Exit 0 ok, 1 failed, 2 bad usage or spec,
+7 macOS blocked Automation access (allow it in System Settings > Privacy & Security > Automation).
+"""
+import argparse
+import datetime
+import hashlib
+import html
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import zipfile
+
+HOME = os.path.expanduser("~")
+OUT_DIR = os.path.join(HOME, "Documents", "Wren")
+ACTIONS = os.path.join(HOME, ".wren", "actions.log")
+CACHE = os.path.join(HOME, ".wren", "cache")
+HERE = os.path.dirname(os.path.realpath(__file__))
+CHART_SRC = os.path.join(HERE, "wren-chart.swift")
+TIMEOUT = 60
+APPS = {"notes": "Notes", "numbers": "Numbers", "pages": "Pages", "keynote": "Keynote"}
+EXT = {"numbers": "numbers", "pages": "pages", "keynote": "key"}
+MAX_ROWS, MAX_COLS = 500, 26
+NO_TOTAL = re.compile(r"\b(years?|yrs?|id|rank|no\.?|#|%|percent|pct|rates?|ratio|avg|average|mean|median|"
+                      r"scores?|ages?|dates?|months?|days?|weeks?|hours?|quarters?|q[1-4]|tenure|band|level)\b", re.I)
+
+
+class Fail(Exception):
+    def __init__(self, msg, code=1):
+        super().__init__(msg)
+        self.code = code
+
+
+# ---------------------------------------------------------------- spec helpers
+
+def s(x):
+    """Any JSON value as a one-line string."""
+    if x is None:
+        return ""
+    if isinstance(x, bool):
+        return "yes" if x else "no"
+    if isinstance(x, float) and x.is_integer():
+        x = int(x)
+    return re.sub(r"\s+", " ", str(x)).strip()
+
+
+def paras(x):
+    """Text split into paragraphs (keeps the author's line breaks)."""
+    return [p for p in (re.sub(r"[ \t]+", " ", l).strip() for l in str(x or "").splitlines()) if p]
+
+
+def strs(x):
+    return [s(i) for i in x] if isinstance(x, list) else ([s(x)] if x not in (None, "") else [])
+
+
+NUM_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?$|^[+-]?\.\d+$")
+PCT_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?\s?%$")
+CUR_RE = re.compile(r"^[+-]?[$€£₹]\s?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d+)?$")
+
+
+def as_number(v):
+    """(number, fmt) if the value looks numeric, else None. fmt is None, 'percent' or 'currency'."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return (int(v) if isinstance(v, float) and v.is_integer() else v), None
+    t = s(v)
+    if NUM_RE.match(t):
+        n = float(t.replace(",", ""))
+        return (int(n) if n.is_integer() and "." not in t else n), None
+    if PCT_RE.match(t):
+        return round(float(t.rstrip("% ")) / 100, 12), "percent"
+    if CUR_RE.match(t):
+        return float(re.sub(r"[^\d.+-]", "", t)), "currency"
+    return None
+
+
+def num(v):
+    """A chart value as a float (0 when it isn't one)."""
+    r = as_number(v)
+    return float(r[0]) if r else 0.0
+
+
+def col_letter(i):
+    out = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        out = chr(65 + r) + out
+    return out
+
+
+def norm_blocks(spec):
+    blocks = spec.get("blocks") if isinstance(spec, dict) else spec
+    if not isinstance(blocks, list):
+        return []
+    return [b for b in blocks if isinstance(b, dict) and isinstance(b.get("type"), str)]
+
+
+def chart_grid(b):
+    labels = strs(b.get("labels"))
+    series = [x for x in (b.get("series") or []) if isinstance(x, dict)]
+    n = max([len(labels)] + [len(x.get("values") or []) for x in series]) if (labels or series) else 0
+    header = ["Label"] + [s(x.get("name")) or f"Series {i + 1}" for i, x in enumerate(series)]
+    rows = []
+    for r in range(n):
+        row = [labels[r] if r < len(labels) else ""]
+        for x in series:
+            vals = x.get("values") or []
+            row.append(vals[r] if r < len(vals) and vals[r] is not None else "")
+        rows.append(row)
+    return header, rows
+
+
+def chart_data(b):
+    """(kind, labels, [{name, values}]) cleaned for drawing."""
+    kind = s(b.get("kind")).lower()
+    kind = kind if kind in ("bar", "line", "pie") else "bar"
+    labels = strs(b.get("labels"))
+    series = []
+    for i, x in enumerate(b.get("series") or []):
+        if isinstance(x, dict):
+            series.append({"name": s(x.get("name")) or f"Series {i + 1}",
+                           "values": [num(v) for v in (x.get("values") or [])]})
+    n = max([len(labels)] + [len(x["values"]) for x in series]) if (labels or series) else 0
+    labels = labels + [""] * (n - len(labels))
+    for x in series:
+        x["values"] += [0.0] * (n - len(x["values"]))
+    if kind == "pie":
+        series = series[:1]
+    return kind, labels, series
+
+
+def table_grid(b):
+    cols = strs(b.get("columns"))
+    rows = [r if isinstance(r, list) else [r] for r in (b.get("rows") or [])]
+    width = max([len(cols)] + [len(r) for r in rows]) if (cols or rows) else 0
+    cols = cols + [""] * (width - len(cols))
+    rows = [list(r) + [""] * (width - len(r)) for r in rows]
+    return cols, rows
+
+
+def numeric_cols(rows, width):
+    """Columns whose filled cells are all numbers (right-aligned everywhere)."""
+    out = []
+    for c in range(width):
+        vals = [r[c] for r in rows if c < len(r) and s(r[c])]
+        out.append(bool(vals) and all(as_number(v) is not None for v in vals))
+    return out
+
+
+def heading(b):
+    t = b["type"]
+    if t == "stat":
+        return s(b.get("label")) or "Key figure"
+    if t == "quote":
+        return s(b.get("title")) or "In their words"
+    if t == "chart":
+        return s(b.get("title")) or "Chart"
+    return s(b.get("title")) or {"table": "Table", "compare": "Comparison", "timeline": "Timeline",
+                                  "steps": "Steps", "list": "Points", "text": "Summary"}.get(t, "")
+
+
+def say_of(x):
+    v = x.get("say") if isinstance(x, dict) else None
+    if isinstance(v, list):
+        v = " ".join(s(i) for i in v)
+    return s(v)
+
+
+def today_text():
+    d = datetime.date.today()
+    return f"{d.day} {d:%B %Y}"
+
+
+def block_notes(b):
+    """Presenter notes: what Wren said for this block, then the detail behind it."""
+    t = b["type"]
+    said = say_of(b)
+    detail = ""
+    if t == "stat":
+        detail = ". ".join(x for x in (f"{s(b.get('label'))}: {s(b.get('value'))}".strip(": "), s(b.get("note"))) if x)
+    elif t == "chart":
+        kind, labels, series = chart_data(b)
+        detail = "\n".join(f"{x['name']}: " + ", ".join(f"{l} {s(v)}" for l, v in zip(labels, x["values"]))
+                           for x in series)
+    elif t == "table":
+        cols, rows = table_grid(b)
+        lines = []
+        for r in rows:
+            vals = [f"{cols[i]} {s(v)}".strip() for i, v in enumerate(r[1:], 1) if s(v)]
+            lines.append(f"{s(r[0])}: {', '.join(vals)}" if vals else s(r[0]))
+        detail = "\n".join(lines)
+    elif t == "compare":
+        detail = "\n".join(f"{s(c.get('title'))}: {'; '.join(strs(c.get('points')))}"
+                           for c in (b.get("columns") or []) if isinstance(c, dict))
+    elif t in ("steps", "list"):
+        detail = "\n".join((f"{i}. " if t == "steps" else "• ") + x for i, x in enumerate(strs(b.get("items")), 1))
+    elif t == "timeline":
+        detail = "\n".join(f"{s(i.get('when'))}: {s(i.get('what'))}" for i in (b.get("items") or []) if isinstance(i, dict))
+    elif t == "quote":
+        detail = f"“{s(b.get('text'))}”" + (f" — {s(b.get('cite'))}" if s(b.get("cite")) else "")
+    elif t == "text":
+        detail = "\n".join(paras(b.get("text")))
+    if said and detail and t in ("chart", "table", "compare", "timeline", "steps", "list"):
+        return f"{said}\n\n{detail}"
+    return said or detail
+
+
+# ---------------------------------------------------------------- Notes (HTML)
+
+def notes_html(title, subtitle, blocks):
+    e = html.escape
+    out = [f"<h1>{e(title)}</h1>"]
+    if subtitle:
+        out.append(f"<div><i>{e(subtitle)}</i></div>")
+
+    def head(t):
+        if t:
+            out.append(f"<h2>{e(t)}</h2>")
+
+    def table(cols, rows, caption=None):
+        h = ['<table border="1" cellpadding="4" style="border-collapse:collapse">']
+        if any(cols):
+            h.append("<tr>" + "".join(f"<td><b>{e(c)}</b></td>" for c in cols) + "</tr>")
+        for r in rows:
+            h.append("<tr>" + "".join(f"<td>{e(s(c))}</td>" for c in r) + "</tr>")
+        h.append("</table>")
+        out.append("".join(h))
+        if caption:
+            out.append(f"<div><i>{e(caption)}</i></div>")
+
+    for b in blocks:
+        t = b["type"]
+        out.append("<div><br></div>")
+        if t == "text":
+            head(s(b.get("title")))
+            out += [f"<div>{e(p)}</div>" for p in paras(b.get("text"))]
+        elif t in ("list", "steps"):
+            head(s(b.get("title")))
+            tag = "ol" if t == "steps" else "ul"
+            out.append(f"<{tag}>" + "".join(f"<li>{e(i)}</li>" for i in strs(b.get("items"))) + f"</{tag}>")
+        elif t == "table":
+            head(s(b.get("title")))
+            table(*table_grid(b))
+        elif t == "chart":
+            head(s(b.get("title")))
+            kind = s(b.get("kind")) or "chart"
+            table(*chart_grid(b), caption=f"({kind} chart data)")
+        elif t == "stat":
+            line = ": ".join(x for x in (s(b.get("label")), s(b.get("value"))) if x)
+            out.append(f"<div><b>{e(line)}</b></div>")
+            if s(b.get("note")):
+                out.append(f"<div>{e(s(b.get('note')))}</div>")
+        elif t == "compare":
+            head(s(b.get("title")))
+            for c in b.get("columns") or []:
+                if isinstance(c, dict):
+                    out.append(f"<h3>{e(s(c.get('title')))}</h3>")
+                    out.append("<ul>" + "".join(f"<li>{e(p)}</li>" for p in strs(c.get("points"))) + "</ul>")
+        elif t == "timeline":
+            head(s(b.get("title")))
+            items = [i for i in (b.get("items") or []) if isinstance(i, dict)]
+            out.append("<ul>" + "".join(f"<li><b>{e(s(i.get('when')))}</b> — {e(s(i.get('what')))}</li>"
+                                        for i in items) + "</ul>")
+        elif t == "quote":
+            out += [f"<div><i>“{e(p)}”</i></div>" for p in paras(b.get("text"))]
+            if s(b.get("cite")):
+                out.append(f"<div>— {e(s(b.get('cite')))}</div>")
+        else:
+            out.pop()  # unknown type: drop the spacer too
+    return "".join(out)
+
+
+# ---------------------------------------------------------------- chart pictures (Pages, Numbers, previews)
+
+def chart_tool():
+    """Path of the compiled renderer (built once per source version), or None without a Swift compiler."""
+    try:
+        with open(CHART_SRC, "rb") as f:
+            src = f.read()
+    except OSError:
+        return None
+    exe = os.path.join(CACHE, "wren-chart-" + hashlib.sha1(src).hexdigest()[:10])
+    if os.access(exe, os.X_OK):
+        return exe
+    swiftc = shutil.which("swiftc") or "/usr/bin/swiftc"
+    if not os.path.exists(swiftc):
+        return None
+    os.makedirs(CACHE, exist_ok=True)
+    tmp = exe + f".{os.getpid()}.tmp"
+    try:
+        p = subprocess.run([swiftc, "-O", CHART_SRC, "-o", tmp], capture_output=True, text=True, timeout=180)
+        if p.returncode != 0 or not os.path.exists(tmp):
+            return None
+        os.replace(tmp, exe)
+        for old in os.listdir(CACHE):   # drop builds of older sources
+            if old.startswith("wren-chart-") and os.path.join(CACHE, old) != exe:
+                try:
+                    os.remove(os.path.join(CACHE, old))
+                except OSError:
+                    pass
+        return exe
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def run_tool(mode, payload):
+    exe = chart_tool()
+    if not exe:
+        return False
+    try:
+        p = subprocess.run([exe, mode], input=json.dumps(payload), capture_output=True, text=True, timeout=30)
+        return p.returncode == 0 and os.path.exists(payload["out"])
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def render_chart(b, out, theme="light", title=True, w=1600, h=900):
+    kind, labels, series = chart_data(b)
+    if not series:
+        return None
+    ok = run_tool("chart", {"kind": kind, "title": heading(b) if title else "", "labels": labels,
+                            "series": series, "theme": theme, "width": w, "height": h, "out": out})
+    return out if ok else None
+
+
+# ---------------------------------------------------------------- Numbers
+
+def numbers_plan(title, blocks, tmpdir):
+    """Tables for one summary sheet: key figures first, then the rest in order; charts keep their data
+    table and get a picture beside it."""
+    raw = []   # (name, header, rows, allow_total, chart_block)
+    no_head_col = set()
+    stats = []
+    for b in blocks:
+        t = b["type"]
+        if t == "table":
+            cols, rows = table_grid(b)
+            raw.append((s(b.get("title")) or "Table", cols, rows, True, None))
+        elif t == "chart":
+            cols, rows = chart_grid(b)
+            raw.append((s(b.get("title")) or "Chart", cols, rows, s(b.get("kind")).lower() not in ("line",), b))
+        elif t == "stat":
+            stats.append([s(b.get("label")), b.get("value"), s(b.get("note"))])
+        elif t == "timeline":
+            items = [i for i in (b.get("items") or []) if isinstance(i, dict)]
+            raw.append((s(b.get("title")) or "Timeline", ["When", "What"],
+                        [[s(i.get("when")), s(i.get("what"))] for i in items], False, None))
+        elif t == "compare":
+            cs = [c for c in (b.get("columns") or []) if isinstance(c, dict)]
+            pts = [strs(c.get("points")) for c in cs]
+            n = max([len(p) for p in pts] or [0])
+            raw.append((s(b.get("title")) or "Comparison", [s(c.get("title")) for c in cs],
+                        [[p[r] if r < len(p) else "" for p in pts] for r in range(n)], False, None))
+            no_head_col.add(len(raw) - 1)
+        elif t == "steps":
+            items = strs(b.get("items"))
+            raw.append((s(b.get("title")) or "Steps", ["Step", "What"], [[i + 1, x] for i, x in enumerate(items)], False, None))
+    if stats:
+        raw.insert(0, ("Key figures", ["Figure", "Value", "Note"], stats, False, None))
+        no_head_col = {i + 1 for i in no_head_col}
+    if not raw:
+        for b in blocks:
+            if b["type"] == "list":
+                raw.append((s(b.get("title")) or "List", [s(b.get("title")) or "Item"], [[x] for x in strs(b.get("items"))], False, None))
+    if not raw:
+        raise Fail("There's nothing tabular in that to put in Numbers.", 2)
+
+    tables, used = [], set()
+    for k, (name, cols, rows, allow_total, cb) in enumerate(raw):
+        cols, rows = cols[:MAX_COLS], [r[:MAX_COLS] for r in rows[:MAX_ROWS]]
+        width = max(1, len(cols), *[len(r) for r in rows]) if rows else max(1, len(cols))
+        cols = [s(c) for c in cols] + [""] * (width - len(cols))
+        cells, kinds = [], [set() for _ in range(width)]
+        for r in rows:
+            out = []
+            for ci in range(width):
+                v = r[ci] if ci < len(r) else ""
+                n = as_number(v)
+                if n is not None:
+                    # The author's own text ("9.0%", "1,200") keeps its decimals under Numbers' automatic
+                    # format; JSON numbers go in as numbers.
+                    out.append(v if isinstance(v, (int, float)) and not isinstance(v, bool) else s(v))
+                    kinds[ci].add(n[1] or "num")
+                else:
+                    t = s(v)
+                    if t:
+                        kinds[ci].add("text")
+                    out.append({"text": t} if t else "")
+            cells.append(out)
+        text_cols = [ci for ci in range(width) if kinds[ci] == {"text"}]
+        # Text in a mixed column is pinned per cell; whole text columns are pinned with one range format.
+        for row in cells:
+            for ci in text_cols:
+                if isinstance(row[ci], dict):
+                    row[ci] = row[ci]["text"]
+        total_cols = []
+        if allow_total and width > 1 and rows:
+            total_cols = [ci for ci in range(1, width) if kinds[ci] == {"num"} and not NO_TOTAL.search(cols[ci])]
+        if total_cols:
+            first, last = 2, len(rows) + 1
+            trow = ["Total"] + [""] * (width - 1)
+            for ci in total_cols:
+                L = col_letter(ci)
+                trow[ci] = {"f": f"=SUM({L}{first}:{L}{last})"}
+            cells.append(trow)
+        base = (name or "Table")[:60].replace(":", "-")
+        uniq, j = base, 2
+        while uniq.lower() in used:
+            uniq, j = f"{base[:56]} {j}", j + 1
+        used.add(uniq.lower())
+        widths = []
+        for ci in range(width):
+            longest = max([len(cols[ci])] + [len(s(r[ci])) if ci < len(r) else 0 for r in rows] or [0])
+            widths.append(max(72, min(240, 16 + longest * 6.6)))
+        image = None
+        if cb is not None:
+            image = render_chart(cb, os.path.join(tmpdir, f"chart{k}.png"), theme="light", w=1200, h=720)
+        tables.append({"name": uniq, "header": cols, "rows": cells, "ncols": width,
+                       "footer": bool(total_cols), "headerCol": kinds[0] <= {"text"} and width > 1 and k not in no_head_col,
+                       "textCols": [col_letter(c) for c in text_cols], "widths": widths,
+                       "right": [col_letter(c) for c in range(width) if kinds[c] and kinds[c] <= {"num", "percent", "currency"}],
+                       "chart": cb is not None, "image": image})
+    return tables
+
+
+# ---------------------------------------------------------------- Pages (styled .docx that Pages opens)
+
+INK, INK2, RULE, ACCENT_PAPER, TINT = "1D1D1F", "6E6E73", "D2D2D7", "1A9AD6", "EEF8FD"
+W_NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"')
+
+
+def x(t):
+    return html.escape(t, quote=False)
+
+
+def font_xml(name):
+    return f'<w:rFonts w:ascii="{name}" w:hAnsi="{name}" w:cs="{name}"/>'
+
+
+def style_xml(sid, name, rpr="", ppr="", based="Normal", nxt="Normal", kind="paragraph"):
+    b = f'<w:basedOn w:val="{based}"/>' if based else ""
+    return (f'<w:style w:type="{kind}" w:styleId="{sid}"><w:name w:val="{name}"/>{b}<w:next w:val="{nxt}"/>'
+            f'<w:qFormat/><w:pPr>{ppr}</w:pPr><w:rPr>{rpr}</w:rPr></w:style>')
+
+
+def docx_styles():
+    HN, HNL, HNM = "Helvetica Neue", "Helvetica Neue Light", "Helvetica Neue Medium"
+    st = [
+        f'<w:docDefaults><w:rPrDefault><w:rPr>{font_xml(HN)}<w:color w:val="{INK}"/><w:sz w:val="21"/>'
+        f'<w:szCs w:val="21"/><w:lang w:val="en-GB"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>'
+        f'<w:spacing w:after="120" w:line="300" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>',
+        # Pages ignores the document defaults' font, so Normal names it too.
+        style_xml("Normal", "Normal", f'{font_xml(HN)}<w:color w:val="{INK}"/><w:sz w:val="21"/><w:szCs w:val="21"/>',
+                  '<w:spacing w:after="120" w:line="300" w:lineRule="auto"/>', based="", nxt="Normal"),
+        style_xml("Title", "Title", f'{font_xml(HNL)}<w:sz w:val="60"/><w:szCs w:val="60"/>',
+                  '<w:spacing w:before="0" w:after="80" w:line="240" w:lineRule="auto"/>', nxt="Subtitle"),
+        style_xml("Subtitle", "Subtitle", f'<w:color w:val="{INK2}"/><w:sz w:val="28"/><w:szCs w:val="28"/>',
+                  '<w:spacing w:after="60"/>'),
+        style_xml("Date", "Date", f'{font_xml(HNM)}<w:color w:val="{ACCENT_PAPER}"/><w:sz w:val="18"/>',
+                  f'<w:pBdr><w:bottom w:val="single" w:sz="6" w:space="12" w:color="{RULE}"/></w:pBdr>'
+                  '<w:spacing w:after="360"/>'),
+        style_xml("Heading1", "Heading 1", f'{font_xml(HNM)}<w:sz w:val="30"/><w:szCs w:val="30"/>',
+                  '<w:keepNext/><w:spacing w:before="440" w:after="140"/><w:outlineLvl w:val="0"/>'),
+        style_xml("Heading2", "Heading 2", f'{font_xml(HNM)}<w:color w:val="{ACCENT_PAPER}"/><w:sz w:val="22"/>',
+                  '<w:keepNext/><w:spacing w:before="60" w:after="80"/><w:outlineLvl w:val="1"/>'),
+        style_xml("Figure", "Figure", f'{font_xml(HNL)}<w:color w:val="{ACCENT_PAPER}"/><w:sz w:val="100"/><w:szCs w:val="100"/>',
+                  '<w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/>'),
+        style_xml("FigureLabel", "Figure Label", f'{font_xml(HNM)}<w:sz w:val="24"/>', '<w:spacing w:after="40"/>'),
+        style_xml("Quote", "Quote", f'{font_xml(HNL)}<w:sz w:val="32"/><w:szCs w:val="32"/>',
+                  f'<w:pBdr><w:left w:val="single" w:sz="24" w:space="14" w:color="{ACCENT_PAPER}"/></w:pBdr>'
+                  '<w:ind w:left="300"/><w:spacing w:before="120" w:after="80" w:line="320" w:lineRule="auto"/>'),
+        style_xml("Caption", "Caption", f'<w:color w:val="{INK2}"/><w:sz w:val="18"/>', '<w:spacing w:after="120"/>'),
+        style_xml("Attribution", "Attribution", f'<w:color w:val="{INK2}"/><w:sz w:val="20"/>',
+                  '<w:ind w:left="300"/><w:spacing w:after="200"/>'),
+        style_xml("TableText", "Table Text", '<w:sz w:val="19"/>', '<w:spacing w:before="60" w:after="60" w:line="260" w:lineRule="auto"/>'),
+        style_xml("TableHead", "Table Heading", f'{font_xml(HNM)}<w:color w:val="{INK2}"/><w:sz w:val="17"/>',
+                  '<w:spacing w:before="60" w:after="60"/>', based="TableText"),
+        style_xml("ListParagraph", "List Paragraph", "", '<w:spacing w:after="80"/><w:ind w:left="400" w:hanging="280"/>'),
+    ]
+    return ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            f'<w:styles {W_NS}>' + "".join(st) + "</w:styles>")
+
+
+def docx_numbering(lists):
+    """lists: [(numId, 'bullet'|'decimal')]; every list restarts at 1."""
+    lvl_b = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/>'
+             f'<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="400" w:hanging="280"/></w:pPr>'
+             f'<w:rPr><w:color w:val="{ACCENT_PAPER}"/></w:rPr></w:lvl>')
+    lvl_d = ('<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1"/>'
+             f'<w:lvlJc w:val="left"/><w:pPr><w:ind w:left="400" w:hanging="400"/></w:pPr>'
+             f'<w:rPr>{font_xml("Helvetica Neue Medium")}<w:color w:val="{ACCENT_PAPER}"/></w:rPr></w:lvl>')
+    out = [f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W_NS}>',
+           f'<w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="singleLevel"/>{lvl_b}</w:abstractNum>',
+           f'<w:abstractNum w:abstractNumId="1"><w:multiLevelType w:val="singleLevel"/>{lvl_d}</w:abstractNum>']
+    for nid, kind in lists:
+        out.append(f'<w:num w:numId="{nid}"><w:abstractNumId w:val="{0 if kind == "bullet" else 1}"/>'
+                   '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>')
+    out.append("</w:numbering>")
+    return "".join(out)
+
+
+class Docx:
+    def __init__(self, a4=True):
+        self.body, self.lists, self.media = [], [], []
+        self.a4 = a4
+        self.page_w = 11906 if a4 else 12240
+        self.page_h = 16838 if a4 else 15840
+        self.margin = 1247
+        self.text_w = self.page_w - 2 * self.margin
+
+    @staticmethod
+    def run(t, bold=False, color=None, size=None, font=None):
+        rpr = (font_xml(font) if font else "") + ("<w:b/>" if bold else "") + \
+              (f'<w:color w:val="{color}"/>' if color else "") + (f'<w:sz w:val="{size}"/>' if size else "")
+        return f'<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{x(t)}</w:t></w:r>'
+
+    def p(self, text_or_runs, style="Normal", align=None, ppr="", into=None):
+        runs = text_or_runs if isinstance(text_or_runs, list) else [self.run(text_or_runs)]
+        jc = f'<w:jc w:val="{align}"/>' if align else ""
+        xml = f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}{jc}</w:pPr>{"".join(runs)}</w:p>'
+        (self.body if into is None else into).append(xml)
+        return xml
+
+    def new_list(self, kind):
+        nid = len(self.lists) + 1
+        self.lists.append((nid, kind))
+        return nid
+
+    def items(self, items, kind, into=None):
+        nid = self.new_list(kind)
+        for it in items:
+            self.p(it, "ListParagraph", ppr=f'<w:numPr><w:ilvl w:val="0"/><w:numId w:val="{nid}"/></w:numPr>', into=into)
+
+    def table(self, rows, widths, cell_fn, borders="", look=""):
+        grid = "".join(f'<w:gridCol w:w="{w}"/>' for w in widths)
+        none = "".join('<w:%s w:val="nil"/>' % e for e in ("top", "left", "bottom", "right", "insideH", "insideV"))
+        xml = [f'<w:tbl><w:tblPr><w:tblW w:w="{sum(widths)}" w:type="dxa"/><w:tblLayout w:type="fixed"/>'
+               f'<w:tblBorders>{borders or none}</w:tblBorders>'
+               f'<w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar>{look}</w:tblPr>'
+               f'<w:tblGrid>{grid}</w:tblGrid>']
+        for ri, row in enumerate(rows):
+            xml.append("<w:tr>" + ('<w:trPr><w:tblHeader/><w:cantSplit/></w:trPr>' if ri == 0 else '<w:trPr><w:cantSplit/></w:trPr>'))
+            for ci, cell in enumerate(row):
+                tcpr, content = cell_fn(ri, ci, cell)
+                xml.append(f'<w:tc><w:tcPr><w:tcW w:w="{widths[ci]}" w:type="dxa"/>{tcpr}</w:tcPr>{content}</w:tc>')
+            xml.append("</w:tr>")
+        xml.append("</w:tbl>")
+        self.body.append("".join(xml))
+        self.p("", "Normal", ppr='<w:spacing w:after="60"/>')
+
+    def image(self, path, width_dxa, ratio):
+        rid = f"rIdImg{len(self.media) + 1}"
+        name = f"image{len(self.media) + 1}.png"
+        self.media.append((rid, name, path))
+        cx = int(width_dxa * 635)
+        cy = int(cx * ratio)
+        n = len(self.media)
+        self.body.append(
+            '<w:p><w:pPr><w:pStyle w:val="Normal"/><w:spacing w:before="80" w:after="80"/></w:pPr><w:r><w:drawing>'
+            f'<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/>'
+            f'<wp:docPr id="{n}" name="Chart {n}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+            f'<pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
+            f'<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+            f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+            '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>'
+            '</wp:inline></w:drawing></w:r></w:p>')
+
+    def save(self, path, title):
+        sect = (f'<w:sectPr><w:pgSz w:w="{self.page_w}" w:h="{self.page_h}"/><w:pgMar w:top="1300" w:right="{self.margin}" '
+                f'w:bottom="1300" w:left="{self.margin}" w:header="700" w:footer="700" w:gutter="0"/></w:sectPr>')
+        doc = (f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}><w:body>'
+               + "".join(self.body) + sect + "</w:body></w:document>")
+        rels = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                '<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+                '<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>']
+        rels += [f'<Relationship Id="{rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/{name}"/>'
+                 for rid, name, _ in self.media]
+        rels.append("</Relationships>")
+        ctypes = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                  '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                  '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                  '<Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/>'
+                  '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+                  '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
+                  '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
+                  '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
+                  '</Types>')
+        root_rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                     '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                     '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+                     '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>'
+                     '</Relationships>')
+        core = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><cp:coreProperties '
+                'xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" '
+                'xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>' + x(title) + '</dc:title>'
+                '<dc:creator>Wren</dc:creator></cp:coreProperties>')
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("[Content_Types].xml", ctypes)
+            z.writestr("_rels/.rels", root_rels)
+            z.writestr("docProps/core.xml", core)
+            z.writestr("word/document.xml", doc)
+            z.writestr("word/styles.xml", docx_styles())
+            z.writestr("word/numbering.xml", docx_numbering(self.lists))
+            z.writestr("word/_rels/document.xml.rels", "".join(rels))
+            for _, name, src in self.media:
+                z.write(src, "word/media/" + name)
+
+
+def paper_is_a4():
+    loc = (os.environ.get("LC_PAPER") or "")
+    try:
+        loc = loc or subprocess.run(["/usr/bin/defaults", "read", "-g", "AppleLocale"], capture_output=True,
+                                    text=True, timeout=3).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return not re.search(r"_(US|CA|MX|PH|CL|CO|VE)\b", loc or "")
+
+
+def pages_docx(title, subtitle, blocks, path, tmpdir):
+    D = Docx(a4=paper_is_a4())
+    D.p(title, "Title")
+    if subtitle:
+        D.p(subtitle, "Subtitle")
+    D.p(today_text(), "Date")
+    hair = f'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="{RULE}"/>'
+    charts = 0
+    for b in blocks:
+        t = b["type"]
+        if t not in ("text", "list", "steps", "table", "chart", "stat", "compare", "timeline", "quote"):
+            continue
+        if t not in ("stat", "quote") or s(b.get("title")):
+            if t != "text" or s(b.get("title")):
+                D.p(heading(b), "Heading1")
+        if t == "text":
+            for i, p in enumerate(paras(b.get("text"))):
+                D.p(p, ppr='<w:spacing w:before="240"/>' if i == 0 and not s(b.get("title")) else "")
+        elif t in ("list", "steps"):
+            D.items(strs(b.get("items")), "decimal" if t == "steps" else "bullet")
+        elif t == "stat":
+            def stat_cell(ri, ci, cell):
+                tc = (f'<w:shd w:val="clear" w:color="auto" w:fill="{TINT}"/>'
+                      f'<w:tcBorders><w:left w:val="single" w:sz="36" w:color="{ACCENT_PAPER}"/></w:tcBorders>'
+                      '<w:tcMar><w:top w:w="240" w:type="dxa"/><w:left w:w="320" w:type="dxa"/>'
+                      '<w:bottom w:w="200" w:type="dxa"/><w:right w:w="320" w:type="dxa"/></w:tcMar>')
+                inner = []
+                D.p(s(b.get("value")) or "—", "Figure", into=inner)
+                if s(b.get("label")):
+                    D.p(s(b.get("label")), "FigureLabel", into=inner)
+                if s(b.get("note")):
+                    D.p([D.run(s(b.get("note")), color=INK2)], "Normal", ppr='<w:spacing w:after="0"/>', into=inner)
+                return tc, "".join(inner)
+            D.table([[None]], [D.text_w], stat_cell)
+        elif t == "quote":
+            for p in paras(b.get("text")) or [""]:
+                D.p(f"“{p}”", "Quote")
+            if s(b.get("cite")):
+                D.p(f"— {s(b.get('cite'))}", "Attribution")
+        elif t == "compare":
+            cs = [c for c in (b.get("columns") or []) if isinstance(c, dict)][:4]
+            if cs:
+                w = D.text_w // len(cs)
+
+                def cmp_cell(ri, ci, cell, cs=cs):
+                    inner = []
+                    D.p(s(cs[ci].get("title")), "Heading2", into=inner)
+                    D.items(strs(cs[ci].get("points")), "bullet", into=inner)
+                    tc = (f'<w:tcBorders><w:top w:val="single" w:sz="12" w:color="{ACCENT_PAPER if ci == 0 else RULE}"/></w:tcBorders>'
+                          '<w:tcMar><w:top w:w="120" w:type="dxa"/><w:right w:w="300" w:type="dxa"/></w:tcMar>')
+                    return tc, "".join(inner) or "<w:p/>"
+                D.table([[None] * len(cs)], [w] * len(cs), cmp_cell)
+        elif t == "timeline":
+            items = [i for i in (b.get("items") or []) if isinstance(i, dict)]
+            if items:
+                wl = 2000
+
+                def tl_cell(ri, ci, cell, items=items):
+                    it = items[ri]
+                    inner = []
+                    if ci == 0:
+                        D.p([D.run(s(it.get("when")), font="Helvetica Neue Medium", color=ACCENT_PAPER)], "TableText", into=inner)
+                    else:
+                        D.p(s(it.get("what")), "TableText", into=inner)
+                    return f'<w:tcBorders>{hair}</w:tcBorders>', "".join(inner)
+                D.table([[None, None] for _ in items], [wl, D.text_w - wl], tl_cell)
+        elif t in ("table", "chart"):
+            if t == "chart":
+                charts += 1
+                img = render_chart(b, os.path.join(tmpdir, f"pages-chart{charts}.png"), theme="light", title=False,
+                                   w=1200, h=620)
+                if img:
+                    D.image(img, D.text_w, 620 / 1200)
+                    continue
+                cols, rows = chart_grid(b)
+            else:
+                cols, rows = table_grid(b)
+            if not rows and not any(cols):
+                continue
+            width = len(cols)
+            right = numeric_cols(rows, width)
+            lens = [max([len(s(cols[c]))] + [len(s(r[c])) for r in rows]) + 4 for c in range(width)]
+            tot = float(sum(lens)) or 1
+            widths = [int(D.text_w * l / tot) for l in lens]
+            widths[-1] += D.text_w - sum(widths)
+            grid_rows = ([cols] if any(cols) else []) + rows
+            has_head = any(cols)
+
+            def tcell(ri, ci, cell, right=right, has_head=has_head):
+                head = has_head and ri == 0
+                bdr = (f'<w:bottom w:val="single" w:sz="8" w:space="0" w:color="{INK}"/>' if head else hair)
+                inner = []
+                D.p(s(cell), "TableHead" if head else "TableText", align="right" if right[ci] else None, into=inner)
+                return f'<w:tcBorders>{bdr}</w:tcBorders><w:vAlign w:val="bottom"/>', "".join(inner)
+            D.table(grid_rows, widths, tcell)
+    D.save(path, title)
+
+
+# ---------------------------------------------------------------- Keynote (slide recipes)
+
+def keynote_plan(title, subtitle, blocks, spec):
+    content = []
+    for b in blocks:
+        t = b["type"]
+        n = block_notes(b)
+        h = heading(b)
+        if t == "stat":
+            content.append({"k": "fact", "value": s(b.get("value")) or "—", "label": s(b.get("label")),
+                            "note": s(b.get("note")), "notes": n, "head": h})
+        elif t == "quote":
+            content.append({"k": "quote", "text": " ".join(paras(b.get("text"))), "cite": s(b.get("cite")), "notes": n, "head": h})
+        elif t == "chart":
+            kind, labels, series = chart_data(b)
+            if not series:
+                continue
+            content.append({"k": "chart", "title": h, "kind": kind, "labels": labels, "series": series, "notes": n, "head": h})
+        elif t == "table":
+            cols, rows = table_grid(b)
+            if not rows and not any(cols):
+                continue
+            width = len(cols)
+            right = numeric_cols(rows, width)
+            lim = 8
+            content.append({"k": "table", "title": h, "cols": cols[:6], "rows": [[s(v) for v in r[:6]] for r in rows[:lim]],
+                            "right": right[:6], "more": max(0, len(rows) - lim), "notes": n, "head": h})
+        elif t == "compare":
+            cs = [{"title": s(c.get("title")), "points": strs(c.get("points"))[:6]}
+                  for c in (b.get("columns") or []) if isinstance(c, dict)][:3]
+            if cs:
+                content.append({"k": "compare", "title": h, "cols": cs, "notes": n, "head": h})
+        elif t == "timeline":
+            items = [{"when": s(i.get("when")), "what": s(i.get("what"))} for i in (b.get("items") or []) if isinstance(i, dict)]
+            if items:
+                content.append({"k": "timeline", "title": h, "items": items[:6], "notes": n, "head": h})
+        elif t == "steps":
+            content.append({"k": "lines", "title": h, "items": strs(b.get("items"))[:8], "numbered": True, "notes": n, "head": h})
+        elif t == "list":
+            content.append({"k": "bullets", "title": h, "items": strs(b.get("items"))[:8], "notes": n, "head": h})
+        elif t == "text":
+            ps = paras(b.get("text"))
+            if not ps:
+                continue
+            if not s(b.get("title")) and len(" ".join(ps)) <= 140:
+                content.append({"k": "statement", "text": " ".join(ps), "notes": n, "head": "Takeaway"})
+            else:
+                content.append({"k": "lines", "title": h, "items": ps[:6], "numbered": False, "notes": n, "head": h})
+    slides = [{"k": "title", "title": title, "subtitle": subtitle, "date": today_text(),
+               "notes": say_of(spec) or (subtitle and f"{title}: {subtitle}.") or title}]
+    if len(content) >= 5:
+        heads = [c["head"] for c in content]
+        slides.append({"k": "lines", "title": "Agenda", "items": heads[:9], "numbered": True,
+                       "notes": "Here's what we'll cover: " + "; ".join(heads) + "."})
+    slides += content
+    nxt = next((b for b in blocks if b["type"] == "steps"), None)
+    tl = next((b for b in blocks if b["type"] == "timeline"), None)
+    if nxt or tl:
+        if nxt:
+            items = strs(nxt.get("items"))[:5]
+        else:
+            items = [f"{s(i.get('when'))} · {s(i.get('what'))}" for i in (tl.get("items") or []) if isinstance(i, dict)][:5]
+        sub = ""
+        if nxt and tl:
+            dates = [s(i.get("when")) for i in (tl.get("items") or []) if isinstance(i, dict) and s(i.get("when"))]
+            if dates:
+                sub = f"First milestone {dates[0]}" + (f", review {dates[-1]}" if len(dates) > 1 else "")
+        slides.append({"k": "lines", "title": "Next steps", "subtitle": sub, "items": items, "numbered": True,
+                       "notes": "To close, the next steps: " + "; ".join(items) + "."})
+    return slides
+
+
+# ---------------------------------------------------------------- JXA
+
+PRELUDE = r"""
+ObjC.import('Foundation');
+function input() {
+  var d = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  return JSON.parse($.NSString.alloc.initWithDataEncoding(d, $.NSUTF8StringEncoding).js);
+}
+function start(name, a) {
+  var app = Application(name);
+  // wren-show launches the app itself when it isn't running, so ask it rather than the app.
+  var was = ('wasRunning' in a) ? a.wasRunning : app.running();
+  if (a.open) { try { app.activate(); } catch (e) {} }   // frontmost apps aren't napped while we build
+  return {app: app, was: was};
+}
+function finish(app, doc, a, was) {
+  if (a.open) { app.activate(); }
+  else {
+    doc.close({saving: 'no'});
+    try { if (!was && app.documents.length === 0) app.quit(); } catch (e) {}
+  }
+}
+function textItem(app, container, text) {
+  // Make a text item and get it back (the collection also lists layout placeholders, so look it up).
+  container.textItems.push(app.TextItem({objectText: text}));
+  var all = container.textItems.objectText();
+  for (var i = all.length - 1; i >= 0; i--) if (all[i] === text) return container.textItems[i];
+  return null;
+}
+"""
+
+JXA_NOTES = PRELUDE + r"""
+function run() {
+  var a = input();
+  var N = Application('Notes');
+  var acct = N.defaultAccount();
+  var found = acct.folders.whose({name: 'Wren'})();
+  var folder = found.length ? found[0] : N.make({new: 'folder', at: acct, withProperties: {name: 'Wren'}});
+  var note = N.make({new: 'note', at: folder, withProperties: {body: a.html}});
+  var out = {id: note.id(), name: note.name(), folder: 'Wren', account: acct.name()};
+  if (a.open) { N.activate(); try { N.show(note); } catch (e) {} }
+  return JSON.stringify(out);
+}
+"""
+
+JXA_NUMBERS = PRELUDE + r"""
+function run() {
+  var a = input();
+  var st = start('Numbers', a), app = st.app, was = st.was;
+  var T0 = Date.now(), marks = [];
+  var doc = app.Document().make();
+  marks.push('doc ' + (Date.now() - T0));
+  var sh = doc.sheets[0];
+  try { sh.name = a.sheet; } catch (e) {}
+  while (sh.tables.length) sh.tables[0].delete();
+  var INK2 = [28270, 28270, 29555];
+  var y = 24;
+  try {
+    var t1 = textItem(app, sh, a.title);
+    t1.objectText.size = 26; try { t1.objectText.font = 'HelveticaNeue-Medium'; } catch (e) {}
+    t1.position = {x: 20, y: y}; y += 44;
+    if (a.subtitle) {
+      var t2 = textItem(app, sh, a.subtitle + '  ·  ' + a.date);
+      t2.objectText.size = 13; t2.objectText.color = INK2; t2.position = {x: 21, y: y}; y += 30;
+    }
+  } catch (e) {}
+  y += 26;
+  var names = [];
+  for (var i = 0; i < a.tables.length; i++) {
+    var T = a.tables[i];
+    var nrows = Math.max(2, T.rows.length + 1);
+    sh.tables.push(app.Table({name: T.name, rowCount: nrows, columnCount: T.ncols, headerRowCount: 1,
+                              headerColumnCount: T.headerCol ? 1 : 0, footerRowCount: T.footer ? 1 : 0}));
+    var t = sh.tables[sh.tables.length - 1];
+    for (var c = 0; c < T.textCols.length; c++) {
+      try { t.ranges[T.textCols[c] + '2:' + T.textCols[c] + nrows].format = 'text'; } catch (e) {}
+    }
+    var all = [T.header].concat(T.rows);
+    for (var r = 0; r < all.length; r++) {
+      var row = t.rows[r];
+      for (var k = 0; k < all[r].length; k++) {
+        var v = all[r][k];
+        if (v === '' || v === null || v === undefined) continue;
+        var cell = row.cells[k];
+        if (typeof v === 'object') {
+          if ('f' in v) cell.value = v.f;
+          else if ('text' in v) { cell.format = 'text'; cell.value = v.text; }
+        } else cell.value = v;
+      }
+    }
+    for (var w = 0; w < T.widths.length; w++) { try { t.columns[w].width = T.widths[w]; } catch (e) {} }
+    for (var q = 0; q < T.right.length; q++) {
+      try { t.ranges[T.right[q] + '1:' + T.right[q] + nrows].alignment = 'right'; } catch (e) {}
+    }
+    t.position = {x: 20, y: y};
+    var h = 0, tw = 0;
+    try { h = t.height(); tw = t.width(); } catch (e) { h = 24 * nrows; tw = 300; }
+    if (T.image) {
+      try {
+        sh.images.push(app.Image({file: Path(T.image)}));
+        var img = sh.images[sh.images.length - 1];
+        img.width = 520;
+        img.position = {x: 20 + tw + 36, y: y - 20};
+        h = Math.max(h, img.height() - 20);
+      } catch (e) {}
+    }
+    y += h + 64;
+    names.push(T.name);
+    marks.push(T.name + ' ' + (Date.now() - T0));
+  }
+  doc.save({in: Path(a.path)});
+  marks.push('save ' + (Date.now() - T0));
+  if (a.preview) { try { app.export(doc, {to: Path(a.preview), as: 'PDF'}); } catch (e) {} }
+  finish(app, doc, a, was);
+  return JSON.stringify({tables: names, marks: marks});
+}
+"""
+
+JXA_PAGES = PRELUDE + r"""
+function run() {
+  var a = input();
+  var st = start('Pages', a), app = st.app, was = st.was;
+  var before = app.documents.id();
+  var doc = app.open(Path(a.docx));
+  if (!doc || typeof doc.save !== 'function') {
+    // Older Pages returns nothing from open: take the document that wasn't there before.
+    var ids = app.documents.id();
+    for (var i = 0; i < ids.length; i++) if (before.indexOf(ids[i]) < 0) { doc = app.documents.byId(ids[i]); break; }
+  }
+  doc.save({in: Path(a.path)});
+  if (a.preview) { try { app.export(doc, {to: Path(a.preview), as: 'PDF'}); } catch (e) {} }
+  var pages = 0;
+  try { pages = doc.pages.length; } catch (e) {}
+  finish(app, doc, a, was);
+  return JSON.stringify({pages: pages});
+}
+"""
+
+JXA_KEYNOTE = PRELUDE + r"""
+// Keynote 12+ calls master slides "slide layouts" (slideLayouts / baseLayout), and rejects a theme
+// passed while making the document, so: make a plain document, then set the theme.
+var ION = [27499, 54998, 65535], GREY = [40606, 40606, 41634], WHITE = [65535, 65535, 65535];
+// Basic Black's chart series colours, for hand-made legends.
+var SERIES = [[13878, 30069, 47545], [22102, 44975, 13364], [24929, 24929, 24929], [61680, 39578, 14135],
+              [56026, 15677, 10537], [35466, 10794, 24158]];
+function layout(doc, names) {
+  var all = [];
+  try { all = doc.slideLayouts.name(); } catch (e) { return null; }
+  for (var i = 0; i < names.length; i++) if (all.indexOf(names[i]) >= 0) return doc.slideLayouts[names[i]];
+  return null;
+}
+function newSlide(app, doc, names) {
+  var L = layout(doc, names);
+  doc.slides.push(L ? app.Slide({baseLayout: L}) : app.Slide());
+  return doc.slides[doc.slides.length - 1];
+}
+function setText(item, text) { try { item.objectText = text; return true; } catch (e) { return false; } }
+function font(t, f) { try { t.font = f; } catch (e) {} }
+// The layout's extra placeholders (subtitle line, Big Fact caption, quote attribution, title-slide footer),
+// top to bottom.
+function extras(sl) {
+  var pos = [], wid = [], out = [], seen = {};
+  try { pos = sl.textItems.position(); wid = sl.textItems.width(); } catch (e) { return out; }
+  var skip = {};
+  try { var p = sl.defaultTitleItem.position(); skip[p.x + ',' + p.y] = 1; } catch (e) {}
+  try { var q = sl.defaultBodyItem.position(); skip[q.x + ',' + q.y] = 1; } catch (e) {}
+  for (var i = 0; i < pos.length; i++) {
+    var key = pos[i].x + ',' + pos[i].y;
+    if (wid[i] > 0 && !skip[key] && !seen[key]) { seen[key] = 1; out.push({i: i, y: pos[i].y}); }
+  }
+  out.sort(function (a, b) { return a.y - b.y; });
+  return out.map(function (o) { return sl.textItems[o.i]; });
+}
+function title(sl, text) {
+  if (setText(sl.defaultTitleItem, text)) font(sl.defaultTitleItem.objectText, 'HelveticaNeue-Medium');
+}
+function legend(app, sl, sub, names, cols) {
+  var txt = names.map(function (n) { return '■ ' + n; }).join('     ');
+  if (!sub || !setText(sub, txt)) return;
+  var t = sub.objectText;
+  t.size = 36; font(t, 'HelveticaNeue'); t.color = GREY;
+  var at = 0;
+  for (var i = 0; i < names.length; i++) {
+    try { t.characters[at].color = cols[i % cols.length]; } catch (e) {}
+    at += names[i].length + 2 + 5;
+  }
+}
+function run() {
+  var a = input();
+  var st = start('Keynote', a), app = st.app, was = st.was;
+  var themes = app.themes.name();
+  var wanted = ['Basic Black', 'Black', 'Dynamic Dark'];
+  var theme = null;
+  for (var i = 0; i < wanted.length && !theme; i++) if (themes.indexOf(wanted[i]) >= 0) theme = wanted[i];
+  if (!theme) for (var j = 0; j < themes.length && !theme; j++) if (/black|noir|schwarz|negro|nero|黑/i.test(themes[j])) theme = themes[j];
+  var T0 = Date.now(), marks = [];
+  var doc = app.Document().make();
+  if (theme) { try { doc.documentTheme = app.themes[theme]; } catch (e) { theme = null; } }
+  try { if (doc.width() !== 1920) { doc.width = 1920; doc.height = 1080; } } catch (e) {}
+  var win = null;
+  try { win = app.windows[0]; win.visible = false; } catch (e) { win = null; }   // no live redraw while building
+  marks.push('doc ' + (Date.now() - T0));
+  var later = [];
+  for (var n = 0; n < a.slides.length; n++) {
+    var S = a.slides[n], sl, ex, t;
+    if (S.k === 'title') {
+      sl = doc.slides[0];
+      try { sl.baseLayout = layout(doc, ['Title']) || sl.baseLayout(); } catch (e) {}
+      title(sl, S.title);
+      setText(sl.defaultBodyItem, S.subtitle || '');
+      try { sl.defaultBodyItem.objectText.color = GREY; font(sl.defaultBodyItem.objectText, 'HelveticaNeue'); } catch (e) {}
+      ex = extras(sl);
+      if (ex.length && setText(ex[ex.length - 1], S.date)) {
+        t = ex[ex.length - 1].objectText; t.color = ION; font(t, 'HelveticaNeue-Medium');
+      }
+    } else if (S.k === 'fact') {
+      sl = newSlide(app, doc, ['Big Fact', 'Statement', 'Title Only']);
+      setText(sl.defaultBodyItem, S.value);
+      t = sl.defaultBodyItem.objectText; t.color = ION; font(t, 'HelveticaNeue-Light');
+      ex = extras(sl);
+      var cap = S.label + (S.note ? '\n' + S.note : '');
+      if (ex.length && setText(ex[0], cap)) {
+        // The layout's caption box is one line tall and shrinks text to fit: give it room first.
+        try { var cp = ex[0].position(); ex[0].height = 230; ex[0].position = {x: cp.x, y: cp.y + 10}; } catch (e) {}
+        t = ex[0].objectText; t.size = 52; font(t, 'HelveticaNeue-Medium');
+        if (S.note) { try { var p1 = t.paragraphs[1]; p1.size = 38; p1.color = GREY; font(p1, 'HelveticaNeue'); } catch (e) {} }
+      }
+    } else if (S.k === 'quote') {
+      sl = newSlide(app, doc, ['Quote', 'Statement']);
+      setText(sl.defaultBodyItem, '“' + S.text + '”');
+      t = sl.defaultBodyItem.objectText; font(t, 'HelveticaNeue-Light');
+      try { t.characters[0].color = ION; } catch (e) {}
+      ex = extras(sl);
+      if (S.cite && ex.length && setText(ex[0], '— ' + S.cite)) {
+        t = ex[0].objectText; t.color = GREY; font(t, 'HelveticaNeue');
+      }
+    } else if (S.k === 'statement') {
+      sl = newSlide(app, doc, ['Statement', 'Title Only']);
+      setText(sl.defaultBodyItem, S.text);
+    } else if (S.k === 'chart') {
+      sl = newSlide(app, doc, S.kind === 'pie' ? ['Agenda', 'Title & Bullets'] : ['Title Only', 'Title & Bullets']);
+      title(sl, S.title);
+      ex = extras(sl);
+      var rowNames = S.series.map(function (x) { return x.name; });
+      // Charts and tables go in last: once one is on a slide, every later edit in the deck gets slow.
+      later.push((function (sl, S, rowNames) { return function () {
+        var data = S.series.map(function (x) { return x.values; });
+        var type = S.kind === 'line' ? 'line_2d' : S.kind === 'pie' ? 'pie_2d' : 'vertical_bar_2d';
+        try {
+          try { doc.currentSlide = sl; } catch (e) {}   // add chart goes to the current slide, whatever it's sent to
+          sl.addChart({rowNames: rowNames, columnNames: S.labels, data: data, type: type,
+                       groupBy: S.kind === 'pie' ? 'chart column' : 'chart row'});
+          var ch = sl.charts[sl.charts.length - 1];
+          if (S.kind === 'pie') { ch.width = 760; ch.height = 760; ch.position = {x: 1065, y: 270}; }
+          else { ch.width = 1730; ch.height = 700; ch.position = {x: 95, y: 300}; }
+        } catch (e) {}
+      }; })(sl, S, rowNames));
+      later[later.length - 1].order = 2;
+      if (S.kind === 'pie') {
+        // Labels down the left in the layout's plain body, each marked in its wedge's colour.
+        var tot = S.series[0].values.reduce(function (p, q) { return p + q; }, 0) || 1;
+        var lines = S.labels.map(function (l, k) { return '■\t' + l + '  ·  ' + Math.round(S.series[0].values[k] / tot * 100) + '%'; });
+        var li = sl.defaultBodyItem;
+        if (setText(li, lines.join('\n'))) {
+          t = li.objectText; t.size = 44; font(t, 'HelveticaNeue');
+          for (var m = 0; m < lines.length; m++) { try { t.paragraphs[m].characters[0].color = SERIES[m % SERIES.length]; } catch (e) {} }
+          try { li.width = 860; } catch (e) {}
+        }
+        if (ex.length) setText(ex[0], '');
+      } else if (S.series.length > 1) legend(app, sl, ex[0], rowNames, SERIES);
+      else if (ex.length) setText(ex[0], '');
+    } else if (S.k === 'table') {
+      sl = newSlide(app, doc, ['Title Only', 'Title & Bullets']);
+      title(sl, S.title);
+      ex = extras(sl);
+      if (ex.length) {
+        setText(ex[0], S.more ? 'Top ' + S.rows.length + ' rows; the rest are in the notes' : '');
+        try { ex[0].objectText.size = 30; ex[0].objectText.color = GREY; font(ex[0].objectText, 'HelveticaNeue'); } catch (e) {}
+      }
+      later.push((function (sl, S) { return function () {
+      var nr = S.rows.length + 1, nc = S.cols.length;
+      sl.tables.push(app.Table({rowCount: nr, columnCount: nc, headerRowCount: 1, headerColumnCount: 0, footerRowCount: 0}));
+      var T = sl.tables[sl.tables.length - 1];
+      var all = [S.cols].concat(S.rows);
+      // Cell padding can't be scripted, so the left column gets a little air by hand and the rest centre.
+      for (var r = 0; r < all.length; r++) {
+        var row = T.rows[r];
+        for (var c = 0; c < nc; c++) {
+          var v = all[r][c];
+          if (v === '' || v === undefined) continue;
+          row.cells[c].value = (c === 0 && !S.right[0]) ? ' ' + v : v;
+        }
+      }
+      var last = String.fromCharCode(64 + nc);
+      try { T.cellRange.fontSize = nr > 7 ? 30 : 34; T.cellRange.fontName = 'HelveticaNeue'; } catch (e) {}
+      try { var hd = T.ranges['A1:' + last + '1']; hd.fontName = 'HelveticaNeue-Medium'; hd.textColor = ION; } catch (e) {}
+      for (var cc = 0; cc < nc; cc++) {
+        try { T.ranges[String.fromCharCode(65 + cc) + '1:' + String.fromCharCode(65 + cc) + nr].alignment = (cc === 0 && !S.right[0]) ? 'left' : 'center'; } catch (e) {}
+      }
+      try { T.cellRange.verticalAlignment = 'center'; } catch (e) {}
+      try { T.position = {x: 95, y: 300}; T.width = 1730; T.height = Math.min(700, 100 * nr); } catch (e) {}
+      }; })(sl, S));
+      later[later.length - 1].order = 1;
+    } else if (S.k === 'compare') {
+      sl = newSlide(app, doc, ['Title Only', 'Title & Bullets']);
+      title(sl, S.title);
+      ex = extras(sl);
+      if (ex.length) setText(ex[0], '');
+      var k = S.cols.length, colW = Math.floor(1730 / k);
+      for (var ci = 0; ci < k; ci++) {
+        var C = S.cols[ci];
+        var box = textItem(app, sl, [C.title, ''].concat(C.points).join('\n'));
+        if (!box) continue;
+        t = box.objectText; t.size = 46; font(t, 'HelveticaNeue'); t.color = WHITE;
+        try { var h0 = t.paragraphs[0]; h0.color = ci === 0 ? ION : GREY; font(h0, 'HelveticaNeue-Medium'); h0.size = 54; } catch (e) {}
+        try { t.paragraphs[1].size = 24; } catch (e) {}
+        box.width = colW - 80;
+        box.position = {x: 95 + ci * colW + 40, y: 360};
+      }
+      for (var dv = 1; dv < k; dv++) {
+        try { sl.lines.push(app.Line({startPoint: {x: 95 + dv * colW, y: 370}, endPoint: {x: 95 + dv * colW, y: 860}})); } catch (e) {}
+      }
+    } else if (S.k === 'timeline') {
+      sl = newSlide(app, doc, ['Title Only', 'Title & Bullets']);
+      title(sl, S.title);
+      ex = extras(sl);
+      if (ex.length) setText(ex[0], '');
+      var m2 = S.items.length, cw = Math.floor(1730 / m2), ly = 520;
+      try { sl.lines.push(app.Line({startPoint: {x: 95, y: ly}, endPoint: {x: 1825, y: ly}})); } catch (e) {}
+      for (var ti = 0; ti < m2; ti++) {
+        // The dot on the line is a glyph in the item's first line (shapes slow the whole deck down).
+        var it = textItem(app, sl, '\u25CF\n' + S.items[ti].when + '\n' + S.items[ti].what);
+        if (!it) continue;
+        t = it.objectText; t.size = 40; font(t, 'HelveticaNeue'); t.color = WHITE;
+        try { var d0 = t.paragraphs[0]; d0.color = ION; d0.size = 44; } catch (e) {}
+        try { var w0 = t.paragraphs[1]; w0.color = ION; w0.size = 56; font(w0, 'HelveticaNeue-Medium'); } catch (e) {}
+        it.width = cw - 40;
+        it.position = {x: 95 + ti * cw + 20, y: ly - 33};
+      }
+    } else if (S.k === 'lines' || S.k === 'bullets') {
+      sl = newSlide(app, doc, S.k === 'lines' ? ['Agenda', 'Title & Bullets'] : ['Title & Bullets', 'Bullets']);
+      title(sl, S.title);
+      ex = extras(sl);
+      if (ex.length) {
+        setText(ex[0], S.subtitle || '');
+        try { ex[0].objectText.color = GREY; font(ex[0].objectText, 'HelveticaNeue'); ex[0].objectText.size = 34; } catch (e) {}
+      }
+      var body = S.numbered ? S.items.map(function (x, q) { return (q + 1) + '\t' + x; }) : S.items;
+      setText(sl.defaultBodyItem, body.join('\n'));
+      t = sl.defaultBodyItem.objectText;
+      try { t.size = body.length > 6 ? 40 : 46; } catch (e) {}
+      if (S.numbered) for (var b2 = 0; b2 < body.length; b2++) {
+        try { var w1 = t.paragraphs[b2].words[0]; w1.color = ION; font(w1, 'HelveticaNeue-Medium'); } catch (e) {}
+      }
+    }
+    if (sl && S.notes) { try { sl.presenterNotes = S.notes; } catch (e) {} }
+    marks.push(S.k + ' ' + (Date.now() - T0));
+  }
+  later.sort(function (x, y) { return x.order - y.order; });   // tables before charts
+  for (var z = 0; z < later.length; z++) { later[z](); marks.push('later ' + (Date.now() - T0)); }
+  try { if (win) win.visible = true; } catch (e) {}
+  var count = doc.slides.length;
+  doc.save({in: Path(a.path)});
+  marks.push('save ' + (Date.now() - T0));
+  if (a.preview) { try { app.export(doc, {to: Path(a.preview), as: 'slide images'}); } catch (e) {} }
+  finish(app, doc, a, was);
+  marks.push('done ' + (Date.now() - T0));
+  return JSON.stringify({slides: count, theme: theme || 'default', marks: marks});
+}
+"""
+
+
+BUNDLE = {"numbers": "com.apple.iWork.Numbers", "pages": "com.apple.iWork.Pages", "keynote": "com.apple.iWork.Keynote"}
+
+
+def is_running(app_key):
+    try:
+        p = subprocess.run(["/usr/bin/osascript", "-e", f'application id "{BUNDLE[app_key]}" is running'],
+                           capture_output=True, text=True, timeout=10)
+        return p.stdout.strip() == "true"
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
+def launch(app_key):
+    """Start the app ourselves, with App Nap off for this launch only (an argument, not a saved setting):
+    an app in the background gets napped a few seconds in, and every Apple event then costs 5-10x.
+    Returns whether it was already running."""
+    if app_key not in BUNDLE or is_running(app_key):
+        return True
+    try:
+        subprocess.run(["/usr/bin/open", "-g", "-b", BUNDLE[app_key], "--args", "-NSAppSleepDisabled", "YES"],
+                       capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    deadline = time.time() + 30
+    while time.time() < deadline and not is_running(app_key):
+        time.sleep(0.2)
+    return False
+
+
+def jxa(app_key, script, payload, timeout=TIMEOUT):
+    app = APPS[app_key]
+    if app_key in BUNDLE:
+        payload = dict(payload, wasRunning=launch(app_key))
+    try:
+        p = subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script],
+                           input=json.dumps(payload, ensure_ascii=False), capture_output=True,
+                           text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Saved, then stuck closing (e.g. Keynote's first-run Welcome window): the document is fine.
+        out = payload.get("path")
+        if out and os.path.exists(out) and os.path.getsize(out) > 0:
+            return {"stalled_after_save": True}
+        raise Fail(f"{app} didn't finish in {timeout} seconds. If macOS is asking whether Wren may "
+                   f"control {app}, answer that and try again.")
+    err = (p.stderr or "").strip()
+    if p.returncode != 0:
+        if re.search(r"-174[34]\b|Not authorized to send Apple events|not allowed to send Apple events", err, re.I):
+            raise Fail(f"macOS isn't letting Wren control {app}. Allow it in System Settings > "
+                       f"Privacy & Security > Automation, then ask again.", 7)
+        if re.search(r"-1712\b|timed out", err, re.I):
+            raise Fail(f"{app} didn't answer in time. If macOS is asking whether Wren may control {app}, "
+                       f"answer that and try again.")
+        msg = re.sub(r"^.*?execution error:\s*", "", err.splitlines()[-1] if err else "")
+        msg = re.sub(r"^(Error:\s*)+", "", msg)
+        raise Fail(f"{app} couldn't make it: {msg[:160] or 'unknown error'}")
+    out = (p.stdout or "").strip().splitlines()
+    try:
+        return json.loads(out[-1]) if out else {}
+    except ValueError:
+        return {}
+
+
+# ---------------------------------------------------------------- main
+
+def load_spec(arg):
+    try:
+        if arg == "-":
+            raw = sys.stdin.read()
+        elif arg.startswith("@"):
+            with open(os.path.expanduser(arg[1:]), encoding="utf-8") as f:
+                raw = f.read()
+        else:
+            raw = arg
+        spec = json.loads(raw)
+    except OSError as e:
+        raise Fail(f"Couldn't read the spec file: {e.strerror}.", 2)
+    except ValueError as e:
+        raise Fail(f"The spec isn't valid JSON ({e.msg} at line {e.lineno}).", 2)
+    if isinstance(spec, list):
+        spec = {"blocks": spec}
+    if not isinstance(spec, dict):
+        raise Fail("The spec should be a JSON object with title and blocks.", 2)
+    return spec
+
+
+def safe_name(title):
+    t = re.sub(r"[/:\\\x00-\x1f\x7f]", "-", title)
+    t = re.sub(r"\s+", " ", t).strip(" .-")
+    return t[:80].rstrip(" .") or "Wren"
+
+
+def new_path(title, ext):
+    os.makedirs(OUT_DIR, exist_ok=True)
+    stem = f"{safe_name(title)} {datetime.date.today().isoformat()}"
+    path, n = os.path.join(OUT_DIR, f"{stem}.{ext}"), 2
+    while os.path.lexists(path):
+        path, n = os.path.join(OUT_DIR, f"{stem} {n}.{ext}"), n + 1
+    return path
+
+
+def tilde(p):
+    return "~" + p[len(HOME):] if p.startswith(HOME + os.sep) else p
+
+
+def log_action(msg):
+    try:
+        os.makedirs(os.path.dirname(ACTIONS), exist_ok=True)
+        with open(ACTIONS, "a", encoding="utf-8") as f:
+            f.write(f"{datetime.datetime.now():%Y-%m-%d %H:%M:%S}  show: {msg}\n")
+    except OSError:
+        pass
+
+
+def pdf_to_png(pdf, png, pages=1):
+    if not os.path.exists(pdf):
+        return False
+    if run_tool("pdf", {"pdf": pdf, "out": png, "pages": pages, "scale": 2}):
+        return True
+    try:
+        p = subprocess.run(["/usr/bin/sips", "-s", "format", "png", "-s", "dpiWidth", "144", "-s", "dpiHeight", "144",
+                            pdf, "--out", png], capture_output=True, text=True, timeout=30)
+        return p.returncode == 0 and os.path.exists(png)
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def keynote_preview(folder, png):
+    """Slide PNGs → <png stem>-slides/, plus a contact sheet at png."""
+    if not os.path.isdir(folder):
+        return False
+    shots = sorted(f for f in os.listdir(folder) if f.lower().endswith(".png"))
+    if not shots:
+        return False
+    keep = os.path.splitext(png)[0] + "-slides"
+    shutil.rmtree(keep, ignore_errors=True)
+    shutil.copytree(folder, keep)
+    imgs = [os.path.join(keep, f) for f in shots]
+    cols = 3 if len(imgs) > 4 else 2
+    if run_tool("montage", {"images": imgs, "columns": cols, "width": 2400, "out": png}):
+        return True
+    shutil.copyfile(imgs[0], png)
+    return True
+
+
+def make(target, spec, title, open_it, preview=None):
+    subtitle = s(spec.get("subtitle"))
+    blocks = norm_blocks(spec)
+    res = {"ok": True, "app": target, "title": title}
+    if target == "notes":
+        body = notes_html(title, subtitle, blocks)
+        r = jxa(target, JXA_NOTES, {"html": body, "open": open_it})
+        res.update(note={"id": r.get("id"), "name": r.get("name"), "folder": "Wren"},
+                   tables=sum(b["type"] in ("table", "chart") for b in blocks), slides=None)
+        return res, f'Made a note "{title}" in Notes, in the Wren folder.'
+
+    tmpdir = tempfile.mkdtemp(prefix="wren-show-")
+    try:
+        prev_target = None
+        if preview:
+            prev_target = os.path.join(tmpdir, "slides") if target == "keynote" else os.path.join(tmpdir, "preview.pdf")
+        if target == "numbers":
+            tables = numbers_plan(title, blocks, tmpdir)   # before new_path: a bad spec leaves nothing behind
+            path = new_path(title, EXT[target])
+            r = jxa(target, JXA_NUMBERS, {"tables": tables, "path": path, "open": open_it, "title": title,
+                                          "subtitle": subtitle, "date": today_text(), "sheet": "Summary",
+                                          "preview": prev_target})
+            charts = sum(1 for t in tables if t["image"])
+            res.update(path=path, tables=len(tables), charts=charts, slides=None, table_names=[t["name"] for t in tables])
+            if os.environ.get("WREN_SHOW_PROFILE"):
+                res["marks"] = r.get("marks")
+            n = len(tables)
+            line = f'Made a Numbers sheet "{title}" ({n} table{"s" if n != 1 else ""}'
+            line += f", {charts} chart{'s' if charts != 1 else ''})" if charts else ")"
+        elif target == "pages":
+            if not blocks and not subtitle:
+                raise Fail("There's nothing in that to put in Pages.", 2)
+            docx = os.path.join(tmpdir, f"{safe_name(title)}.docx")
+            pages_docx(title, subtitle, blocks, docx, tmpdir)
+            path = new_path(title, EXT[target])
+            r = jxa(target, JXA_PAGES, {"docx": docx, "path": path, "open": open_it, "preview": prev_target})
+            res.update(path=path, tables=None, slides=None, pages=r.get("pages"))
+            line = f'Made a Pages document "{title}"'
+        else:
+            slides = keynote_plan(title, subtitle, blocks, spec)
+            path = new_path(title, EXT[target])
+            r = jxa(target, JXA_KEYNOTE, {"slides": slides, "path": path, "open": open_it, "preview": prev_target},
+                    timeout=TIMEOUT + 30)
+            n = r.get("slides", len(slides))
+            res.update(path=path, tables=None, slides=n, theme=r.get("theme"))
+            if os.environ.get("WREN_SHOW_PROFILE"):
+                res["marks"] = r.get("marks")
+            line = f'Made a Keynote deck "{title}" ({n} slide{"s" if n != 1 else ""})'
+        if not os.path.exists(path):
+            raise Fail(f"{APPS[target]} said it saved, but I can't find {tilde(path)}.")
+        if preview:
+            ok = keynote_preview(prev_target, preview) if target == "keynote" else \
+                pdf_to_png(prev_target, preview, pages=2 if target == "pages" else 1)
+            res["preview"] = preview if ok else None
+        return res, f"{line} — {tilde(path)}"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def main():
+    global OUT_DIR
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        sys.exit(2 if len(sys.argv) < 2 else 0)
+    ap = argparse.ArgumentParser(prog="wren-show", add_help=False)
+    ap.add_argument("target", type=str.lower)
+    ap.add_argument("--spec", required=False)
+    ap.add_argument("--title")
+    ap.add_argument("--no-open", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--out-dir")
+    ap.add_argument("--preview")
+    args, extra = ap.parse_known_args()
+    target = args.target
+    t0 = time.time()
+    try:
+        if target not in APPS:
+            raise Fail(f"I can put things in notes, numbers, pages or keynote, not {target}.", 2)
+        if extra:
+            raise Fail(f"Unknown option {extra[0]}.", 2)
+        if not args.spec:
+            raise Fail("Give me the content with --spec '<json>', --spec @file.json or --spec -.", 2)
+        if args.out_dir:
+            OUT_DIR = os.path.abspath(os.path.expanduser(args.out_dir))
+        preview = os.path.abspath(os.path.expanduser(args.preview)) if args.preview else None
+        if preview and target == "notes":
+            raise Fail("Notes has no picture preview; try pages, numbers or keynote.", 2)
+        spec = load_spec(args.spec)
+        title = s(args.title) or s(spec.get("title")) or "Wren"
+        res, line = make(target, spec, title, not args.no_open, preview)
+    except Fail as e:
+        log_action(f"{target} failed in {time.time() - t0:.2f} s: {e}")
+        if args.json:
+            print(json.dumps({"ok": False, "app": target, "error": str(e), "code": e.code}, ensure_ascii=False))
+        else:
+            print(str(e))
+        sys.exit(e.code)
+    except Exception as e:  # last resort: one readable line, never a traceback
+        msg = s(e) or "That didn't work."
+        log_action(f"{target} failed in {time.time() - t0:.2f} s: {msg}")
+        print(json.dumps({"ok": False, "app": target, "error": msg, "code": 1}, ensure_ascii=False) if args.json else msg)
+        sys.exit(1)
+    secs = round(time.time() - t0, 2)
+    res["seconds"] = secs
+    where = tilde(res.get("path") or "") or "Notes"
+    extra = f", {res['slides']} slides" if res.get("slides") else ""
+    log_action(f"{target} ok in {secs:.2f} s{extra} → {where}" + (f" (preview {tilde(res['preview'])})" if res.get("preview") else ""))
+    print(json.dumps(res, ensure_ascii=False) if args.json else line)
+
+
+if __name__ == "__main__":
+    main()
