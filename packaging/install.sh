@@ -131,7 +131,7 @@ else
   mkdir -p "$WS"
   # Keep the user's own local overrides across upgrades.
   rsync -a --delete --exclude '.claude/settings.local.json' "$RES/wren/" "$WS/"
-  grep -rlI --null -F "__WREN_HOME__" "$WS" | while IFS= read -r -d '' f; do
+  { grep -rlI --null -F "__WREN_HOME__" "$WS" || true; } | while IFS= read -r -d '' f; do
     LC_ALL=C sed -i '' "s#__WREN_HOME__#${HOME}#g" "$f"
   done
   chmod 755 "$WS"/bin/*

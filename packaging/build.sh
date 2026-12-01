@@ -67,7 +67,7 @@ find "$WS" \( -name '__pycache__' -o -name '.DS_Store' -o -name '*.pyc' \) -prun
 
 # Turn the author's absolute home into a placeholder; install.sh writes the installing user's $HOME back.
 AUTHOR_HOME="${WREN_AUTHOR_HOME:-$HOME}"
-grep -rlI --null -F "$AUTHOR_HOME" "$WS" | while IFS= read -r -d '' f; do
+{ grep -rlI --null -F "$AUTHOR_HOME" "$WS" || true; } | while IFS= read -r -d '' f; do   # no match is fine
   LC_ALL=C sed -i '' "s#${AUTHOR_HOME}#__WREN_HOME__#g" "$f"
 done
 left=$(grep -rlI -F "$AUTHOR_HOME" "$WS" || true)
