@@ -2,7 +2,7 @@
 # Build Wren.app — one bundle holding everything:
 #   the notch app (app), every wren-* CLI, the shared Python lib,
 #   the voice-mode workspace (CLAUDE.md, .claude/settings.json, MCP config),
-#   LaunchAgent templates, the Wren Glow screen saver and the vision page.
+#   LaunchAgent templates and the Wren Glow screen saver.
 # Then optionally wrap it as a .pkg and a .dmg.
 #
 #   packaging/build.sh             app only            → dist/Wren.app
@@ -72,11 +72,6 @@ done
 left=$(grep -rlI -F "$AUTHOR_HOME" "$WS" || true)
 [[ -z "$left" ]] || { echo "author paths left in: $left" >&2; exit 1; }
 chmod 755 "$WS"/bin/*
-
-# ---------------------------------------------------------------- vision page
-step "Adding the vision page"
-mkdir -p "$RES/vision"
-cp "$ROOT/vision/index.html" "$RES/vision/index.html"
 
 # ---------------------------------------------------------------- screen saver
 step "Building the Wren Glow screen saver"

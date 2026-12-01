@@ -56,7 +56,7 @@ final class FirstRun: ObservableObject {
         }
         // Step 2 → 3 when the question's answer has been seen and the notch settles back to rest.
         hud.model.$phase.receive(on: DispatchQueue.main).sink { [weak self] p in self?.phaseChanged(p) }.store(in: &bag)
-        if Self.forced || !Self.done {
+        if Self.forced || (!Self.done && Welcome.done) {   // a new install sees Welcome.swift first; it starts the tour
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
                 guard let self, self.step == 0 else { return }
                 if let m = self.model, m.sharing || m.meeting.active { wrenLog("firstrun: held back (share/call)"); return }

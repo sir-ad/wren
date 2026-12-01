@@ -711,7 +711,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let projectItem = NSMenuItem(title: "", action: #selector(chooseProject), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if IslandGallery.requested { IslandGallery.show(); return }   // v7 S2: `Wren --island-gallery` opens a capturable gallery window, nothing else starts
+        if IslandGallery.requested { IslandGallery.show(); return }
+        if let dir = Welcome.galleryDir { Task { @MainActor in Welcome.renderGallery(to: dir) }; return }   // Welcome.swift   // v7 S2: `Wren --island-gallery` opens a capturable gallery window, nothing else starts
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
         FirstRun.postFromCommandLine()   // `--first-run-do next|skip|replay`
         if DictationEngine.preferred == .parakeet { ParakeetEngine.shared.warmUp(); DictationBoost.shared.warmUp() }   // load Parakeet and the vocabulary booster at launch, so the first dictation is already fast
@@ -1574,6 +1575,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         systemCues.start(model: hud.model)
         DropShelf.shared.start(hud: hud)   // DropShelf.swift
         FirstRun.shared.start(hud: hud, ask: { [weak self] q in self?.ask(q) })   // FirstRun.swift
+        Welcome.shared.startIfNeeded { tour in if tour { FirstRun.shared.show() } }   // Welcome.swift: first launch
         sense.show = { [weak self] h in AmbientBudget.spend(); self?.hud.showHint(h); self?.edgeGlow.pulse() }
         sense.allowed = { [weak self] in
             guard let self else { return false }
@@ -1606,7 +1608,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 35) { LiveCaptions.shared.prepare() }
         // Ask for every macOS permission once, together, instead of mid-task later.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            guard let self, !UserDefaults.standard.bool(forKey: "permissions.shown.v2"),
+            guard let self, Welcome.done || FirstRun.done, !UserDefaults.standard.bool(forKey: "permissions.shown.v2"),
                   !self.meeting.active, !self.shareGuard.sharing else { return }
             DispatchQueue.global(qos: .utility).async {
                 PermissionCenter.shared.refresh()
@@ -3544,9 +3546,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(withTitle: "Preview Wren Glow", action: #selector(previewGlow), keyEquivalent: "")
         menu.addItem(withTitle: "Fix Accessibility…", action: #selector(fixAccessibility), keyEquivalent: "")
         menu.addItem(withTitle: "Settings…", action: #selector(showPreferences), keyEquivalent: ",")
-        if Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "vision") != nil {
-            menu.addItem(withTitle: "Wren Vision…", action: #selector(openVision), keyEquivalent: "")
-        }
+        menu.addItem(withTitle: "Welcome to Wren…", action: #selector(openWelcome), keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Wren", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) {
@@ -3566,7 +3566,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                       "Check Screen-Share", "Allow Call Audio", "Teleprompter"]),
             ("Autonomy & checks", "bolt.shield", ["Act without asking", "Fact-check with Jev", "Set Up Permissions"]),
             ("Lock screen", "lock.display", ["Use Wren Glow", "Preview Wren Glow"]),
-            ("Setup", "gearshape", ["Fix Accessibility", "Preferences", "Wren Vision", "Project:", "Claude project"]),
+            ("Setup", "gearshape", ["Fix Accessibility", "Preferences", "Welcome to Wren", "Project:", "Claude project"]),
         ]
         let out = NSMenu()
         var subs: [String: NSMenu] = [:]
@@ -3797,10 +3797,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictKeyMenu.items.forEach { $0.state = $0.title == FnMonitor.key.name ? .on : .off }
     }
 
-    /// The "Wren for Work" concept page, bundled by packaging/build.sh into Resources/vision.
-    @objc private func openVision() {
-        guard let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "vision") else { return }
-        NSWorkspace.shared.open(url)
+    /// The first-launch welcome (Welcome.swift), again: setup check, permissions, how you talk, privacy.
+    @objc private func openWelcome() {
+        Welcome.shared.show { tour in if tour { FirstRun.shared.show() } }
     }
 
     @objc private func chooseProject() {

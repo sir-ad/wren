@@ -30,7 +30,6 @@ for l in "$LOCAL_BIN"/wren-* "$LOCAL_BIN"/screenpipe-wren; do
 done
 ok "removed command-line links"
 if [[ -L "$SHARE/wren_common.py" ]]; then rm -f "$SHARE/wren_common.py"; fi
-rm -f "$SHARE/wren-vision"
 
 rm -rf "$HOME/Library/Screen Savers/WrenGlow.saver" && ok "removed the screen saver"
 rm -rf "$SUPPORT" && ok "removed $SUPPORT"

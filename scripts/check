@@ -57,7 +57,7 @@ run "Python parses on 3.9" py_check
 # ---- Shell syntax.
 sh_check() {
   local bad=0 f first
-  for f in bin/* scripts/* scripts/hooks/* packaging/*.sh packaging/*.command saver/build.sh app/macapp/build.sh; do
+  for f in install bin/* scripts/* scripts/hooks/* packaging/*.sh packaging/*.command saver/build.sh app/macapp/build.sh; do
     [[ -f "$f" ]] || continue
     first="$(head -1 "$f")"
     case "$first" in

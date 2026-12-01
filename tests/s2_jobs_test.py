@@ -83,6 +83,10 @@ class RadarBackoffCase(unittest.TestCase):
 
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="wren-s2-")
+        # There's no built-in competitor list, so the weekly pulse has work only when the user named some.
+        os.makedirs(os.path.join(self.home, ".wren"), exist_ok=True)
+        with open(os.path.join(self.home, ".wren", "competitors.txt"), "w") as f:
+            f.write("Globex\nInitech\n")
         self.r = load_module(RADAR, "wren_radar_t", self.home)
         self.clock = WEDNESDAY_10AM
         self.r.now = lambda: self.clock
@@ -445,10 +449,23 @@ def read_json_file(path):
         return json.load(f)
 
 
+class RadarNoCompetitorsCase(unittest.TestCase):
+    def test_no_competitors_means_scan_not_pulse(self):
+        home = tempfile.mkdtemp(prefix="wren-s2-")
+        r = load_module(RADAR, "wren_radar_t4", home)
+        r.now = lambda: WEDNESDAY_10AM
+        r.user_active = lambda: True
+        r.in_meeting = lambda: False
+        self.assertEqual(r.due(), "scan")     # the weekly pulse would never run, so it must not starve the scan
+
+
 class OtherJobsOutageCase(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="wren-s2-")
         install_fake_claude(self.home, "auth")
+        os.makedirs(os.path.join(self.home, ".wren"), exist_ok=True)
+        with open(os.path.join(self.home, ".wren", "competitors.txt"), "w") as f:
+            f.write("Globex\n")
 
     def test_radar_due_is_quiet_while_claude_is_blocked(self):
         r = load_module(RADAR, "wren_radar_t2", self.home)

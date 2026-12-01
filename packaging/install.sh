@@ -89,16 +89,23 @@ fi
 RES="$APP/Contents/Resources"
 
 # The old standalone build shares Wren's bundle id; two copies confuse macOS permissions.
-for old in /Applications/Wren.app "$HOME/Applications/Wren.app"; do
+# Coming from the earlier Jarvis / ClaudeVoice builds: offer to retire them and carry your data over.
+LEGACY_APPS=(/Applications/Jarvis.app "$HOME/Applications/Jarvis.app" /Applications/ClaudeVoice.app "$HOME/Applications/ClaudeVoice.app")
+for old in "${LEGACY_APPS[@]}"; do
   [[ -d "$old" ]] || continue
-  if [[ -t 0 ]] && (( ! YES )) && ask "Move the old $old to the Trash (Wren.app replaces it)?"; then
-    pkill -x Wren 2>/dev/null || true
+  if [[ -t 0 ]] && (( ! YES )) && ask "Move the old $old to the Trash (Wren replaces it)?"; then
+    pkill -f "$old/Contents/MacOS/" 2>/dev/null || true
     osascript -e "tell application \"Finder\" to delete POSIX file \"$old\"" >/dev/null 2>&1 \
       && ok "moved $old to the Trash" || warn "couldn't move $old; remove it yourself"
   else
-    warn "$old is still installed and shares Wren's permissions; quit it and move it to the Trash"
+    warn "$old is still installed; quit it before using Wren so they don't both answer"
   fi
 done
+if [[ -d "$HOME/.jarvis" && ! -e "$HOME/.wren" ]] && ask "Copy your memory, vocabulary and settings from the old ~/.jarvis to ~/.wren?"; then
+  ditto "$HOME/.jarvis" "$HOME/.wren" && chmod 700 "$HOME/.wren" && ok "copied ~/.jarvis to ~/.wren (the old folder is untouched)"
+  defaults export dev.bernardo.claudevoice - 2>/dev/null | defaults import "$BUNDLE_ID" - 2>/dev/null \
+    && ok "carried your app settings over" || true
+fi
 
 # ------------------------------------------------------------------ 2. workspace
 step "Workspace"
@@ -142,13 +149,7 @@ mkdir -p "$LOCAL_BIN" "$SHARE"
 n=0
 for f in "$WS"/bin/*; do link "$f" "$LOCAL_BIN/$(basename "$f")"; n=$((n+1)); done
 link "$WS/lib/wren_common.py" "$SHARE/wren_common.py"
-cat > "$SHARE/wren-vision" <<EOF
-#!/bin/zsh
-# Open the "Wren for Work" vision page bundled in Wren.app.
-exec open "$RES/vision/index.html"
-EOF
-chmod 755 "$SHARE/wren-vision"; link "$SHARE/wren-vision" "$LOCAL_BIN/wren-vision"
-ok "$n tools + wren-vision linked into $LOCAL_BIN"
+ok "$n tools linked into $LOCAL_BIN"
 case ":$PATH:" in *":$LOCAL_BIN:"*) ;; *) warn "add $LOCAL_BIN to your PATH (e.g. in ~/.zshrc)";; esac
 mkdir -p "$HOME/.wren"/{memory,knowledge,state,preflight,models}
 chmod 700 "$HOME/.wren"
@@ -294,7 +295,6 @@ ${BOLD}Wren is installed.${OFF} First run, once:
      (System Settings → Privacy & Security → Accessibility → add $APP).
   2. System Settings → Keyboard → "Press 🌐 key to" → ${BOLD}Do Nothing${OFF} (fn dictation).
   3. Hold ${BOLD}Right ⌥${OFF} and ask something, or say "Hey Jarvis".
-  Menu → ${BOLD}Wren Vision…${OFF} (or ${BOLD}wren-vision${OFF}) opens the concept page.
   Uninstall: $RES/uninstall.sh
 EOF
 if (( ${#WARNINGS[@]} )); then

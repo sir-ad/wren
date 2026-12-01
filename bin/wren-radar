@@ -466,7 +466,7 @@ def due():
     last_pulse = parse_dt(r.get("last_pulse"))
     age = (n - last_pulse) if last_pulse else timedelta(days=99)
     if (age > timedelta(days=9) or (n.weekday() == 0 and age > timedelta(days=6))) \
-            and not blocked(r, "pulse") and not claude_blocked("pulse"):   # Mondays, or overdue
+            and competitors() and not blocked(r, "pulse") and not claude_blocked("pulse"):   # Mondays, or overdue; none named → no pulse
         return "pulse"
     last = parse_dt(r.get("last_scan"))
     if (not last or n - last > timedelta(hours=SCAN_EVERY_H)) and not blocked(r, "scan") and not claude_blocked("scan"):

@@ -69,13 +69,13 @@ enum DictationSelfTest {
         }
         // sounds-like pass (words and neighbouring pairs; never an ordinary word)
         let K = DictationDictionary.key
-        let ph = [K("Jarvis"): ["Jarvis"], K("Vanderberg"): ["Vanderberg"], K("Mariah"): ["Mariah"]]
+        let ph = [K("Jarvis"): ["Jarvis"], K("Vanderberg"): ["Vanderberg"], K("Ravnii"): ["Ravnii"]]
         let wordRx = try! NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])[A-Za-z]{3,}(?![\\p{L}\\p{N}])")
         func sl(_ t: String) -> String { DictationDictionary.soundsLike(t, word: wordRx, map: [:], ph: ph) }
-        eq(sl("Ask Charvis to open it"), "Ask Wren to open it", "sounds-like: Charvis → Wren")
+        eq(sl("Ask Charvis to open it"), "Ask Jarvis to open it", "sounds-like: Charvis → Jarvis")
         eq(sl("The credit card charges were high"), "The credit card charges were high", "sounds-like: 'charges' is a word, left alone")
         eq(sl("Ask Vander berg about it"), "Ask Vanderberg about it", "sounds-like: pair 'Vander berg' → Vanderberg")
-        eq(sl("Maria and Rohan met"), "Mariah and Rohan met", "sounds-like: Maria → Mariah")
+        eq(sl("Ravni and Rohan met"), "Ravnii and Rohan met", "sounds-like: Ravni → Ravnii")
         eq(sl("it is a jar visit"), "it is a jar visit", "sounds-like: two ordinary words are never merged")
         print(fails == 0 ? "all dictation checks passed" : "\(fails) failed")
         exit(fails == 0 ? 0 : 1)

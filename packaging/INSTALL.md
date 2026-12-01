@@ -7,7 +7,6 @@ Wren is one app, `Wren.app`. It contains:
 - the voice-mode workspace (`runtime/CLAUDE.md`, its `.claude/settings.json`, the Peekaboo MCP config), installed flat into the workspace folder
 - the background jobs (meeting pre-flight, optional screenpipe)
 - the Wren Glow screen saver
-- the "Wren for Work" vision page (menu → **Wren Vision…**, or `wren-vision`)
 
 ## Requirements
 
