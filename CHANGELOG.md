@@ -14,6 +14,10 @@ The first open-source release.
   then the notch tour. Menu → **Welcome to Wren…** reopens it.
 - Optional "Your work" settings (`work.company`, `work.about`, `work.atlassianSite`, `work.jiraProjects`), a Markdown
   knowledge base at `~/.wren/kb`, `~/.wren/competitors.txt` and `~/.wren/screenpipe-block.txt`.
+- A brand kit drawn from code (`scripts/brand/render.swift`): the app icon (the app had none), mark, lockups, banner,
+  social preview and palette, in `docs/brand/`.
+- `wren-jev`: add, check or remove your own Jev key. Jev is now **off until you add a key** (welcome window or
+  `wren-jev key`); no key is ever assumed, and the voice agent can't turn it on.
 - Open-source project files: license, contributing guide, code of conduct, security policy, third-party notices,
   issue and pull-request templates, and CI with a secret scan.
 
