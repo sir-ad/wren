@@ -664,8 +664,14 @@ async function main() {
   // 2. Jev's steps.
   if (!start) start = `https://www.bing.com/search?q=${encodeURIComponent(searchQuery(goal))}`;
   const keyPath = path.join(HOME, ".config/typesafe/key");
+  let jevOn = "";
+  try {
+    jevOn = require("child_process").execFileSync("/usr/bin/defaults", ["read", "io.github.sir-ad.wren", "jev.enabled"],
+      { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch (_) { jevOn = ""; }
+  if (jevOn !== "1" && jevOn !== "true") { console.log("Jev is off. To use it, add your own key: wren-jev key"); return 4; }
   if (!process.env.TYPESAFE_API_KEY) {
-    try { process.env.TYPESAFE_API_KEY = fs.readFileSync(keyPath, "utf8").trim(); } catch { console.log("Jev isn't set up (no key in ~/.config/typesafe/key)."); return 4; }
+    try { process.env.TYPESAFE_API_KEY = fs.readFileSync(keyPath, "utf8").trim(); } catch { console.log("Jev isn't set up. Add your own key: wren-jev key"); return 4; }
   }
   const [typing, { navigate }, { resolveTransport }] = await Promise.all([typingEndpoint(goal), import(LIB), import(AGENT_TOOLS)]);
   if (!page) await openPage();

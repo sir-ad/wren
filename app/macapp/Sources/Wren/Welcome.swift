@@ -51,6 +51,8 @@ final class Welcome: ObservableObject {
     @Published var checking = false
     @Published var doctorMissing = false
     @Published var copied: String?
+    /// The Jev key the user is typing. Never pre-filled, never logged; saved only when they enter one.
+    @Published var jevKey = ""
 
     private var window: NSWindow?
     private var onFinish: ((Bool) -> Void)?
@@ -101,6 +103,7 @@ final class Welcome: ObservableObject {
     }
 
     func next() {
+        if page == .you { saveJevKey() }
         guard let n = Page(rawValue: page.rawValue + 1) else { return }
         withAnimation(Motion.state) { page = n }
     }
@@ -110,8 +113,23 @@ final class Welcome: ObservableObject {
         withAnimation(Motion.state) { page = p }
     }
 
+    /// Jev is optional and opt-in: only a key the user typed here turns it on.
+    func saveJevKey() {
+        let k = jevKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !k.isEmpty else { return }
+        Jev.saveKey(k)
+        jevKey = ""
+        objectWillChange.send()
+    }
+
+    func removeJevKey() {
+        Jev.saveKey("")
+        objectWillChange.send()
+    }
+
     /// Close the window; `tour` starts the notch tour next.
     func finish(tour: Bool) {
+        saveJevKey()
         UserDefaults.standard.set(true, forKey: Self.doneKey)
         if !tour { UserDefaults.standard.set(true, forKey: FirstRun.doneKey) }
         window?.orderOut(nil)
@@ -192,7 +210,8 @@ final class Welcome: ObservableObject {
     }
 
     func text(_ key: String) -> Binding<String> {
-        Binding(get: { if case .string(let s)? = self.value(key) { return s } else { return "" } },
+        Binding(get: { if Welcome.galleryDir != nil && key == "persona.name" { return "Alex" }   // screenshots: a sample name
+                       if case .string(let s)? = self.value(key) { return s } else { return "" } },
                 set: { self.set(key, .string($0.trimmingCharacters(in: .newlines))) })
     }
 
@@ -530,7 +549,33 @@ struct WelcomeView: View {
                 field("Where do you work?", "Company or product", "work.company")
                 field("What does it do?", "e.g. design tools for small teams", "work.about")
                 field("Jira and Confluence site", "yourteam.atlassian.net", "work.atlassianSite")
+                jevField
             }
+        }
+    }
+
+    /// Optional fact-checking with the user's own Jev key (typesafe.ai). Off unless they enter one here or with `wren-jev key`.
+    private var jevField: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Fact-checking with Jev (optional)").font(.hud(.footnote, .semibold)).foregroundColor(HUDInk.secondary)
+                Spacer()
+                if Jev.hasKey && Jev.enabled {
+                    Button("Remove key") { model.removeJevKey() }
+                        .buttonStyle(.plain).font(.hud(.footnote, .semibold)).foregroundColor(HUDInk.tertiary)
+                        .frame(minHeight: HUDSpace.hitMin)
+                        .accessibilityLabel("Remove the Jev key and turn Jev off")
+                }
+            }
+            SecureField(Jev.hasKey && Jev.enabled ? "On. Paste a new key to replace it" : "Paste your own Jev API key",
+                        text: $model.jevKey)
+                .onSubmit { model.saveJevKey() }
+                .textFieldStyle(.plain).font(.hud(.callout)).foregroundColor(HUDInk.primary)
+                .padding(.horizontal, HUDSpace.md).padding(.vertical, HUDSpace.sm)
+                .background(RoundedRectangle(cornerRadius: HUDRadius.sm).fill(Color.white.opacity(0.07)))
+                .accessibilityLabel("Jev API key, optional")
+            Text("Checks meeting insights and dictation before you see them. Only the text being checked goes to typesafe.ai. Saved to ~/.config/typesafe/key, readable only by you.")
+                .font(.hud(.footnote)).foregroundColor(HUDInk.tertiary).fixedSize(horizontal: false, vertical: true)
         }
     }
 

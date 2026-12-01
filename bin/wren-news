@@ -9,7 +9,7 @@ BBC World, Al Jazeera, The Hindu International, Guardian World, NPR World, DW Wo
 France 24, UN News, Foreign Policy, The Diplomat, Crisis Group.
 Same story from several outlets is clustered (word overlap first; for pairs the overlap test rejects but that share a
 name or some words, TypeSafe's Jev answers "same event?": it found twice as many true merges with no wrong ones on
-98 labelled pairs, see app/macapp/eval/news); corroborated stories rank higher; items older
+98 labelled pairs); corroborated stories rank higher; items older
 than 24 h are dropped. If the on-device model is running (llama-server on :8791) each
 cluster becomes one neutral line (≤ 18 words); a line that introduces a name or number not in
 the sources is rejected and the plain headline is used instead.
@@ -166,7 +166,7 @@ def _jev_available():
     try:
         r = subprocess.run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"],
                            capture_output=True, text=True, timeout=2)
-        if r.stdout.strip() in ("0", "false"):
+        if r.stdout.strip() not in ("1", "true"):   # opt-in: only after the user adds a key (wren-jev key)
             return None
         return open(os.path.expanduser("~/.config/typesafe/key")).read().strip() or None
     except Exception:

@@ -370,7 +370,7 @@ def _jev_noul(state, instructions, timeout=3.0):
     try:
         r = subprocess.run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"],
                            capture_output=True, text=True, timeout=2)
-        if r.stdout.strip() in ("0", "false"):
+        if r.stdout.strip() not in ("1", "true"):   # opt-in: only after the user adds a key (wren-jev key)
             return None
         key = open(os.path.expanduser("~/.config/typesafe/key")).read().strip()
         body = json.dumps({"model": os.environ.get("WREN_JEV_MODEL", "jev-1.14.0"), "state": state,

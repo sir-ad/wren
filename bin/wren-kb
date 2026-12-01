@@ -23,13 +23,13 @@ Source: ~/.wren/kb, a folder or a link to one (`ln -s ~/path/to/docs ~/.wren/kb`
 file under it. Never indexed: hidden files and folders, .env, node_modules, .git.
 BM25 over heading-level sections; title, keywords and headings count extra.
 
-Rerank (app/macapp/eval/kb): on 70 questions written by someone else from sections of this index, paraphrased
+Rerank: on 70 questions written by someone else from sections of this index, paraphrased
 so keywords don't match, BM25 put the right section first 17% of the time, Jev over BM25's top 60 43% (top 120: 46%),
 and it refused 24 of 26 questions the docs cannot answer while keeping 98% of the answerable ones whose section was in
 the candidates. About 0.6 s and $0.0004 per search. The ceiling is BM25's recall (61% within the top 60), not Jev.
 Only the question and section excerpts are sent. Jev off switch is the app's "Fact-check with Jev" menu item.
 
-Dense candidates (eval/kb, same 70+26 questions): right section first 63% and in the top 3 87% (dense top 20, then
+Dense candidates (same 70+26 questions): right section first 63% and in the top 3 87% (dense top 20, then
 Jev) against 41% / 59% for BM25 top 60 then Jev; cosine alone gets 60% / 81%, with no cloud call. The cosine of the best
 section also tells answerable from unanswerable (0.55: keeps 100% of answerable, refuses 92% of unanswerable, checked
 on a held-out half). Model: ~/.wren/embed/embeddinggemma-300M-Q8_0.gguf (329 MB, Gemma terms; or set
@@ -155,11 +155,11 @@ def _snippet(q, text):
 
 
 def _jev_key():
-    """The TypeSafe key, or None when Jev is switched off in the app or there is no key."""
+    """The TypeSafe key, or None unless the user switched Jev on and gave a key (it is off by default)."""
     try:
         r = subprocess.run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"],
                            capture_output=True, text=True, timeout=2)
-        if r.stdout.strip() in ("0", "false"):
+        if r.stdout.strip() not in ("1", "true"):   # opt-in: only after the user adds a key (wren-jev key)
             return None
         return open(os.path.expanduser("~/.config/typesafe/key")).read().strip() or None
     except Exception:
@@ -195,7 +195,7 @@ import wren_common as J  # noqa: E402
 EMBED_DIR, EMBED_MODEL, EMBED_PORT = J.EMBED_DIR, J.EMBED_MODEL, J.EMBED_PORT
 DENSE = os.path.join(HOME, ".wren", "kb-dense")      # + .json (keys) and .f32 (unit vectors)
 INLINE_MAX = 40          # more new/changed sections than this are embedded in the background, not during a query
-WEAK_AT, ANSWER_AT = 0.55, 0.62   # cosine: below WEAK_AT nothing answers (eval/kb), above ANSWER_AT it probably does
+WEAK_AT, ANSWER_AT = 0.55, 0.62   # cosine: below WEAK_AT nothing answers, above ANSWER_AT it probably does
 DenseUnavailable = J.DenseUnavailable
 _embed_up, _ensure_embed_server, _watch, _embed = J.embed_up, J.ensure_embed_server, J.embed_watch, J.embed
 

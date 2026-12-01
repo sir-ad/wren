@@ -8,8 +8,9 @@
 // • images: anything above can also look at a screenshot or camera frame (Box finds where).
 // It never writes text; generation stays with Claude / the local model.
 //
+// Opt-in. Off until the user adds their own key (Welcome → About you, or `wren-jev key` in Terminal); it's never assumed.
 // Key: ~/.config/typesafe/key (0600, outside ~/.wren so voice turns can't read it).
-// Data sent: the text (or image) being judged, nothing else. Off switch: menu "Use Jev checks".
+// Data sent: the text (or image) being judged, nothing else. Off switch: Settings → Intelligence.
 
 import Foundation
 
@@ -24,7 +25,7 @@ enum Jev {
     }
 
     static var enabled: Bool {
-        get { UserDefaults.standard.object(forKey: "jev.enabled") as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: "jev.enabled") as? Bool ?? false }   // opt-in
         set { UserDefaults.standard.set(newValue, forKey: "jev.enabled") }
     }
 
@@ -33,12 +34,34 @@ enum Jev {
     /// cases. Override for a trial with: defaults write io.github.sir-ad.wren jev.model jev-latest
     static var model: String { UserDefaults.standard.string(forKey: "jev.model") ?? "jev-1.14.0" }
 
-    private static let keyPath = NSString(string: "~/.config/typesafe/key").expandingTildeInPath
-    private static let apiKey: String? = {
+    static let keyPath = NSString(string: "~/.config/typesafe/key").expandingTildeInPath
+    /// Read when needed (a key the user adds or removes applies at once, with no relaunch).
+    private static var apiKey: String? {
         guard let s = try? String(contentsOfFile: keyPath, encoding: .utf8) else { return nil }
         let k = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return k.isEmpty ? nil : k
-    }()
+    }
+    static var hasKey: Bool { apiKey != nil }
+
+    /// The user's own key, entered by them: saved privately (folder 700, file 600) and Jev switched on.
+    /// An empty key removes it and switches Jev off.
+    static func saveKey(_ raw: String) {
+        let k = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fm = FileManager.default
+        if k.isEmpty {
+            try? fm.removeItem(atPath: keyPath)
+            enabled = false
+            wrenLog("jev: key removed, Jev off")
+            return
+        }
+        let dir = (keyPath as NSString).deletingLastPathComponent
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard fm.createFile(atPath: keyPath, contents: Data((k + "\n").utf8), attributes: [.posixPermissions: 0o600]) else {
+            wrenLog("jev: couldn't save the key"); return
+        }
+        enabled = true
+        wrenLog("jev: key added by the user, Jev on")
+    }
 
     static var isAvailable: Bool { enabled && apiKey != nil && !offline }
 
@@ -230,8 +253,7 @@ extension Jev {
 extension Jev {
     /// Shadow mode: for each turn that goes to Claude, Jev also guesses which lane the request belongs to, and
     /// the guess is written next to the turn's `trace:` line. Nothing acts on it. The aim is real accuracy data
-    /// (speech-recognition errors included) before any lane router is built. See eval/router/ for the offline
-    /// version (97.7% on 133 made-up phrases, which flatters it).
+    /// (speech-recognition errors included) before any lane router is built.
     ///
     /// Privacy: this sends the words of the question to TypeSafe, which questions to Claude never did before.
     /// Never sent: anything while a meeting is on, the screen is shared or locked, or text is selected; and only

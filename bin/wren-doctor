@@ -109,6 +109,11 @@ def checks():
         p = which(tool)
         out.append(check(tool, "%s (%s)" % (tool.capitalize(), why), p, p or "not installed",
                          "Optional. See https://github.com/steipete/Peekaboo", required=False, group="Optional"))
+    jev_key = os.path.isfile(os.path.expanduser("~/.config/typesafe/key"))
+    jev_on = run(["/usr/bin/defaults", "read", "io.github.sir-ad.wren", "jev.enabled"])[1] in ("1", "true")
+    out.append(check("jev", "Jev fact-checking (your own typesafe.ai key)", jev_on and jev_key,
+                     "on" if jev_on and jev_key else "off", "Optional. Add your key with `wren-jev key`.",
+                     required=False, group="Optional"))
     meetily = os.path.isdir("/Applications/meetily.app")
     out.append(check("meetily", "Meetily (meeting transcripts)", meetily, "installed" if meetily else "not installed",
                      "Optional. See https://github.com/Zackriya-Solutions/meeting-minutes", required=False, group="Optional"))

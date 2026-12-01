@@ -13,11 +13,10 @@ The short version: hold **Right ⌥**, ask *"What did we decide in the planning 
 | `launchd/` | Copies of the LaunchAgent plists in `~/Library/LaunchAgents` (edit the installed ones, then copy back) |
 | `runtime/` | The voice agent's workspace: `CLAUDE.md` (spoken-answer instructions), `.claude/settings.json` (its permissions), `voice-settings.json`, `wren-mcp.json`. The app runs Claude from `~/.wren/workspace`, which symlinks to these (see `runtime/README.md`) |
 | `CLAUDE.md`, `AGENTS.md`, `docs/` | Rules for coding agents working on Wren (start with `AGENTS.md`) |
-| `app/` | The menu bar app. Its own git repo, branch `wren-notch` |
+| `app/` | The menu bar and notch app (Swift) |
 | `saver/` | Wren Glow lock-screen saver (`build.sh` builds and installs it) |
 | `DESIGN.md` | The notch's design system: shape, light, type, character, motion, moments |
-| `vision/index.html` | The "Wren for Work" concept page (from `wren-vision`), bundled into the app: menu → Wren Vision… or `wren-vision` |
-| `packaging/` | `build.sh --all` builds `dist/Wren.app` (app + CLIs + workspace + saver + vision page), a `.pkg` and a `.dmg`; `install.sh` / `uninstall.sh` ship inside the app. See `packaging/INSTALL.md` |
+| `packaging/` | `build.sh --all` builds `dist/Wren.app` (app + CLIs + workspace + saver), a `.pkg` and a `.dmg`; `install.sh` / `uninstall.sh` ship inside the app. See `packaging/INSTALL.md` |
 
 Runtime state (cards, agenda, drafts, logs) lives in `~/.wren/` and is not committed.
 
@@ -35,7 +34,7 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.wren/` and is not commi
 
 `runtime/CLAUDE.md` tells Claude how to answer by voice; `runtime/.claude/settings.json` sets what it may do. The repo's root `CLAUDE.md` is for coding agents, not the voice agent.
 
-## Settings: everything in one place (2026-11-23)
+## Settings: everything in one place
 
 Every Wren setting now has one home. The same 43 settings can be changed from three places, and a change from any of them takes effect at once, with no relaunch.
 
@@ -152,7 +151,7 @@ Your script scrolls just under the camera, so you read while looking at the lens
 - **Verified end to end:** hold fn → speak → release types into TextEdit, including with the emoji picker open.
 
 ## Voice
-**Phase 1, "feels like WREN":**
+**What makes it feel like a person:**
 - **Voice:** "wren", a frozen blend of Kokoro's British males (65% George for authority, 35% Fable for warmth) at 1.08× speed, with dead air trimmed at the start, 150 ms between sentences and 60 ms at commas.
 - **Pronunciation:** `~/.wren/pronounce.txt` holds entries like "PRD = P R D", "Jira = Jeera" and team names. Ticket keys are spelled ("A B C 412").
 - **Instant acknowledgement:** "Right away.", "One moment.", "Checking.", "On it." or "Very good." plays within a quarter of a second when a cloud or tool answer starts. They're pre-rendered in the same voice and never repeated twice in a row.
@@ -227,7 +226,7 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
 
   Preferences is also excluded from capture. Use Menu → **Check Screen-Share Detection…** during a share to see what the guard detects.
 
-## Hands-free: "Hey Jarvis", your voice, attention, talking over Wren (v2, 2026-11-20)
+## Hands-free: the wake word, your voice, attention, talking over Wren
 
 - **One audio engine, echo-cancelled** (`AudioCore.swift`). Wren's voice and its ears share one `AVAudioEngine` with Apple's voice processing on, so macOS removes what Wren says (and any music or video playing) from what the mic hears. Measured on this Mac: Wren's own voice at the mic drops from −32 dBFS to −82 dBFS.
   - It's only on when sound comes from the speakers. On headphones (wired or Bluetooth) nothing leaks back, so the mic stays raw. Plugging headphones in or out rebuilds the engine.
@@ -287,7 +286,7 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
     For example: "Back-to-back until 15:30: 7 meetings in a row from 09:30. Water and a stretch now; I'll keep notes."
   - Preview: `Wren --nudge-check`.
 
-## Phases 2–4 (2026-11-20): fast web, the Stage, the Command Center, Lock screen 2.0
+## Fast web, the Stage, the Command Center and the lock screen
 
 - **Fast web: `bin/wren-web`.** This wraps [Jev Browser](https://github.com/jkudish/jev-browser) (`@jkudish/jev-browser` 0.8.13, MIT), installed under `~/.local/share/wren/jev-browser`. You give it a goal; Jev picks each click, type or select from the page's real elements and decides when the goal is met. One task is one tool call, instead of a screenshot → think → click loop per step.
   - Measured:
@@ -318,9 +317,7 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - New lines: a next-meeting countdown ("2 meetings left today · next at 15:00 · in 42 min", counts and times only), the battery level, and a reminder that the time and date work by voice while locked.
 - **While locked:** Wren answers only the time, date, maths and small talk, and only for your verified voice once you've trained it. Anything else gets "Unlock and I'll tell you." The Stage stays hidden.
 
-## UX audit, the Jev fast lane, Hinglish and Muse (2026-11-21)
-
-See [audits/UX-AUDIT.md](audits/UX-AUDIT.md) for the findings, evidence and status.
+## The web fast lane, Hinglish and Muse
 
 - **Jev web fast lane** (`WebLane.swift`).
   - A web task ("open the Taj Mahal Wikipedia page", "YouTube pe lofi dikhao", "open the Node.js releases page on GitHub") goes from your voice to the browser with no Claude turn driving it:
@@ -343,12 +340,12 @@ See [audits/UX-AUDIT.md](audits/UX-AUDIT.md) for the findings, evidence and stat
   - Anything not from a named source is marked "check".
   - The draft goes to Claude, which the panel says. It's never used in chats or private text.
   - `Wren --muse-check <draft.txt>` renders `muse.png`.
-- **Audit fixes:**
+- **Small things:**
   - the Stage advances per sentence, not per chunk, and remembers where you drag it;
   - "what can you do?" builds a tour on the Stage;
   - the menu is grouped into Voice, Ambient, Meetings, Autonomy & checks, Lock screen and Setup.
 
-## Autonomy and the rest of the roadmap (2026-11-21)
+## Autonomy
 
 - **Act without asking.** Voice turns run Claude Code with `--permission-mode auto`. A safety classifier approves routine actions (compound shell commands, reading the knowledge base, connector reads) and blocks risky ones; the project's deny list still applies.
   - Before, anything outside the allowlist was simply refused, because a voice turn has nowhere to show a prompt. Measured: the formerly refused `bin/wren-debrief list 2>&1 | head -5` now runs with no denials.
@@ -469,7 +466,7 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - **Timers** count down live.
   - **Verified:** a typed web question returned cited sources plus tappable next steps, and tapping one ran the follow-up.
 
-## Beyond the notch (Phase 2)
+## Beyond the notch
 
 - **Floating glass cards** (`Cards.swift`):
   - A rich answer (one with widgets) floats out top-right as a frosted-glass card when the notch folds away. It fades after 30 s unless you hover it or pin it.
@@ -492,15 +489,11 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - **⌥⌘H** hides everything instantly; press it again to bring it back.
 - **Layout checks:** `Wren --render-ui <dir>` writes PNGs of a card and the focus HUD without showing anything (frosted glass renders as a placeholder there).
 
-## Removed: lid taps, hand gestures, presence and screen touch (2026-11-20)
-
-The motion-sensor lid taps, camera hand gestures, camera presence and the screen-touch mirror were unreliable in daily use, so they were taken out of the app (menu items, startup and the source files). The camera is still used only to notice that a call has your camera on. The code is in git history (app, before this change) if any of it comes back.
-
 ## The resting notch on screens without a notch
 
 On a display with a hardware notch, Wren hides behind it at rest. On a display without one (an external monitor, or a MacBook in a scaled 16:10 mode such as 1680×1050), it now rests as a small black pill at the top centre showing its orb and your next meeting ("18:30 Standup"), plus radar and card counts. Click it to open the panel. During a call it becomes the slim meeting bar, and during a screen share it is hidden.
 
-## Radar: market and signals (Phase 4a)
+## Radar: market and signals
 - **`wren-radar scan`.** Every 2 h on weekdays (9–19), Claude reads your Teams chats and mail since the last scan, read-only with an explicit tool list, and keeps typed signals in four lanes:
   - **Market:** competitor mentions.
   - **Customers:** asks, escalations, risk.
@@ -520,7 +513,7 @@ On a display with a hardware notch, Wren hides behind it at rest. On a display w
   - **Voice:** "What's the market saying?", "How do we compare with Keka on attendance?" (Wren reads `radar.json` and `competitors.md`).
 - **Commands:** `wren-radar show | dismiss ID | snooze ID HOURS | seen`; log in `~/.wren/state/radar.log`.
 
-## Speed, accuracy and auto-recording (tuning pass)
+## Speed, accuracy and auto-recording
 - **Faster Claude turns.**
   - Voice turns use `runtime/voice-settings.json`. It turns off the synced plugins, denies unused claude.ai connectors (keeping Microsoft 365, Atlassian MCP, Peekaboo and screenpipe) and disables hooks; the global `nexus-prime` hooks were adding seconds and failing.
   - The next turn's CLI is started in advance and waits on stdin.
@@ -535,7 +528,7 @@ On a display with a hardware notch, Wren hides behind it at rest. On a display w
 - **Meetily auto-record** (menu: **Auto-record calls in Meetily**). Meetily 0.5 has no auto-record setting or URL scheme, so Wren presses Start Recording in Meetily's menu-bar menu through Accessibility. That happens 20 s into a detected call, launching Meetily quietly if needed. When the call ends, Wren presses Stop, but only for recordings it started.
 - **Checks:** `Wren --quality-check` and `Wren --warm-check` (the latter runs two tiny Claude turns).
 
-## Ambient intelligence (Phase 3)
+## Ambient intelligence
 - **World nuggets.** `wren-news fetch` reads 11 free feeds: BBC, Al Jazeera, The Hindu, Guardian, NPR, DW, France 24, UN News, Foreign Policy, The Diplomat and Crisis Group.
   - **Clustering.** The same story from several outlets becomes one item, and corroborated stories rank higher. Items older than 24 h are dropped.
   - **Rewrites.** When the on-device model is running, a corroborated story becomes one neutral line. A rewrite that adds a name or number not in the sources is thrown away, and the outlet's own headline is used instead. Single-source items always keep the headline.
@@ -673,7 +666,7 @@ If it happens again, compare the file size with `curl -sIL <url> | grep x-linked
 
 ## Atlassian connector note
 
-Wren uses the claude.ai **Atlassian MCP** connector (`claude_ai_Atlassian_MCP`). It answers with a notice that it runs on Atlassian's deprecated `/v1/mcp` endpoint, which is removed on **2027-03-01**. Before then, remove and re-add the Atlassian connector from Claude's connector directory, or recreate a custom one at `https://mcp.atlassian.com/v2/mcp`; if your organization manages connectors, ask your admin. The other connector (`claude_ai_Atlassian`) returns 403 here and is denied in `.claude/settings.json`, so Claude doesn't waste a turn on it. If you re-add the connector and its name changes, update the tool prefixes in `.claude/settings.json` and `ATL` in `lib/wren_common.py`.
+Wren uses the claude.ai **Atlassian MCP** connector (`claude_ai_Atlassian_MCP`). It answers with a notice that it runs on Atlassian's deprecated `/v1/mcp` endpoint, which is removed on **2027-03-01**. Before then, remove and re-add the Atlassian connector from Claude's connector directory, or recreate a custom one at `https://mcp.atlassian.com/v2/mcp`; if your organization manages connectors, ask your admin. The other connector (`claude_ai_Atlassian`) may be refused for some accounts; it's denied in `.claude/settings.json`, so Claude doesn't waste a turn on it. If you re-add the connector and its name changes, update the tool prefixes in `.claude/settings.json` and `ATL` in `lib/wren_common.py`.
 
 ## Network note (TLS-inspecting proxies)
 
@@ -735,7 +728,9 @@ rm -rf ~/.local/share/wren/{tts-venv,kokoro} ~/.wren/knowledge ~/.local/bin/wren
 brew uninstall whisper-cpp ffmpeg
 ```
 
-## Fact-checking with Jev (TypeSafe)
+## Fact-checking with Jev (optional, your own key)
+
+Jev is **off until you add your own key**: in the welcome window (About you → Fact-checking with Jev), or in Terminal with `wren-jev key` (`wren-jev off` removes it). Wren works fully without it; where Jev would check something, Wren falls back to its on-device rules.
 
 Jev (`api.typesafe.ai`, model `jev-latest`) answers typed questions with calibrated probabilities in about 0.5 s. It never writes text; Wren uses it to decide what *not* to show you. Code: `app/macapp/Sources/Wren/Jev.swift`. Key: `~/.config/typesafe/key` (0600, deliberately outside `~/.wren`, so voice turns can't read it). Menu toggle: **Fact-check with Jev (TypeSafe)**.
 
