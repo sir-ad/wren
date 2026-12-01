@@ -52,15 +52,13 @@ The app runs Claude from `~/.wren/workspace`, which symlinks to `runtime/`. An e
 
 ## How to work on a task
 
-1. **Orient.** Read the task, the plan it comes from (`plans/`), the feature's entry in `docs/FEATURES.md`, and the code you'll touch. Write the goal and what "done" means in one or two lines.
-2. **Plan when it's not trivial.** Anything over 3 files, any UI, or any safety path gets a short plan first (`docs/templates/PLAN.md`). Multi-session work keeps its plan in `plans/`.
+1. **Orient.** Read the task or issue, the feature's entry in `docs/FEATURES.md`, and the code you'll touch. Write the goal and what "done" means in one or two lines.
+2. **Plan when it's not trivial.** Anything over 3 files, any UI, or any safety path gets a short plan first: the goal, the files, how you'll check it. Put it in the pull request description.
 3. **Build in small steps.** Build and lint after each one. Don't stack untested changes.
 4. **Verify.** Run `scripts/check`. For UI, render the gallery and look at it (`docs/UI-UX-QUALITY.md`). For behaviour, run it for real.
 5. **Review your own diff** against `docs/REVIEW-CHECKLIST.md` before you commit.
 6. **Commit** one logical change at a time, with your own paths only.
-7. **Log it.** Append an entry to the active `plans/<version>-log.md` (`docs/templates/LOG-ENTRY.md`). Append only; never rewrite another entry.
-
-Full detail, including parallel threads, the build lock and "asks:", is in `docs/WORKFLOW.md`.
+7. **Report it** in the pull request: what changed, what you ran, and **Not verified:**. When several agents share one checkout, build under the lock (`/usr/bin/lockf -k /tmp/wren-build.lock`).
 
 ## Definition of done
 
@@ -68,7 +66,7 @@ Full detail, including parallel threads, the build lock and "asks:", is in `docs
 - [ ] `scripts/check` passes: no new design-lint violations, `Theme.swift` is fresh, tests pass, and every script compiles on 3.9.
 - [ ] UI: every state is designed (empty, one, many, long text, screen share, Reduce Motion), seen in a gallery render, and meets the accessibility contract.
 - [ ] The docs match the change. `DESIGN.md` covers new tokens, components and patterns (with a change-log line). `docs/GUIDE.md` covers user-visible behaviour. `runtime/CLAUDE.md` covers anything the voice agent must know. New settings go in the registry.
-- [ ] It's committed with your own paths only, and the log entry lists commits, results, **Not verified:** and **asks:**.
+- [ ] It's committed with your own paths only, and the pull request lists what you ran and **Not verified:**.
 
 ## Model policy
 
@@ -76,11 +74,11 @@ Full detail, including parallel threads, the build lock and "asks:", is in `docs
 |---|---|---|
 | Reviewing other models' work, architecture, plans | UI, motion and visual taste; refactors in big files; security-sensitive paths (memory, hooks, approvals, prompts); dictation, ML and latency work | Mechanical fixes with an exact recipe; Python and shell plumbing with a clear contract; docs, logs and checklists; search-and-report |
 
-Code written by a smaller model gets a review from a larger one before it's called done (see `plans/review-haiku-code.md` for what those reviews catch).
+Code written by a smaller model gets a review from a larger one before it's called done.
 
 ## Commit messages
 
-`<plan> <thread>: <what changed, in user-visible words>`, for example `v7 S2: one island state, real wings`. Work outside a versioned plan uses `<area>: <what>`, for example `docs: agent guide` or `radar: read voice settings from the workspace`. Explain why in the body when it isn't obvious. Never skip hooks (`--no-verify`).
+`<area>: <what changed, in user-visible words>`, for example `docs: agent guide` or `radar: read voice settings from the workspace`. Explain why in the body when it isn't obvious. Never skip hooks (`--no-verify`).
 
 ## Where everything is documented
 
@@ -93,8 +91,6 @@ Code written by a smaller model gets a review from a larger one before it's call
 | `DESIGN.md` | It's the design system: tokens, components, patterns and the accessibility contract. It's the spec, and it wins. |
 | `docs/SAFETY.md` | You touch memory, prompts, hooks, approvals, app control, or anything with untrusted text |
 | `docs/TESTING.md` | You need to prove something works |
-| `docs/WORKFLOW.md` | You run in parallel with other agents, or you plan, log or hand off work |
 | `docs/REVIEW-CHECKLIST.md` | Before every commit, and when you review someone else's work |
 | `docs/decisions/` | Before you reverse a structural decision |
 | `docs/GUIDE.md` | You need what a feature does for the user (`README.md` is the short front page) |
-| `plans/` | You need the current roadmap, plans and logs (the newest `v*-log.md` is the active one) |

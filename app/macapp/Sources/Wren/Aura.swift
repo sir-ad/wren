@@ -1,4 +1,4 @@
-// Aura — the thinking aura (plans/v6-island.md §4, D6): an Apple-Intelligence-style glow around the island
+// Aura — the thinking aura: an Apple-Intelligence-style glow around the island
 // while Wren is thinking or speaking.
 //
 // Four stacked strokes of one rotating AngularGradient along the island's outline:

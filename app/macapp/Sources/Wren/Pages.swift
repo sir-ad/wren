@@ -1,4 +1,4 @@
-// Pages — the expanded island's three pages (plans/v6-island.md §5, D5): Home · Agents · Shelf.
+// Pages — the expanded island's three pages: Home · Agents · Shelf.
 //
 // Home    NOW · NEXT · LAST and the ask field (Home.swift), with the cards below.
 // Agents  every session, grouped Needs you / Working / Done (Claude Code's agent view).

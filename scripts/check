@@ -44,7 +44,7 @@ py_check() {
     fi
     "$interp" -I -c 'import ast,sys; p=sys.argv[1]; ast.parse(open(p, encoding="utf-8").read(), p)' "$f" || bad=1
   done < <(
-    for f in bin/* lib/*.py tests/*.py app/macapp/eval/*/*.py; do
+    for f in bin/* lib/*.py tests/*.py; do
       [[ -f "$f" ]] || continue
       [[ "$f" == *.py ]] && { echo "$f"; continue; }
       head -1 "$f" | grep -q python && echo "$f"

@@ -53,4 +53,4 @@ These are the rules for code in this repo and in `app/`. When the code around yo
 
 ## Performance budgets
 
-These are the targets in `DESIGN.md` → Budgets: under 0.5% CPU with the notch closed and no audio, at most one timer wakeup per second at rest, at most two model loads a day, and under 1.2 GB resident with STT warm. The latency targets are in `ROADMAP-v2.md` §2. A change that moves one of these numbers says so in the log, with the before and after measurements.
+These are the targets in `DESIGN.md` → Budgets: under 0.5% CPU with the notch closed and no audio, at most one timer wakeup per second at rest, at most two model loads a day, and under 1.2 GB resident with STT warm. A change that moves one of these numbers says so in its pull request, with the before and after measurements.

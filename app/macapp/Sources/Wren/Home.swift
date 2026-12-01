@@ -1,4 +1,4 @@
-// Home — the expanded island's Home page (plans/v6-island.md §5): NOW · NEXT · LAST.
+// Home — the expanded island's Home page: NOW · NEXT · LAST.
 //
 // NOW   the top three agent sessions (S3's 44 pt cards: Needs you, then Working, then Done), or the live call /
 //       music when no agent is running. Tap a card to jump to that session's window.

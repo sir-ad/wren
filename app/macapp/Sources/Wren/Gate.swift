@@ -1,4 +1,4 @@
-// Gate — "sure before speaking" (plans/next-level.md §8). Decides what Wren does with a short or garbled
+// Gate — "sure before speaking". Decides what Wren does with a short or garbled
 // request *before* any spoken reply, so speech that wasn't meant for Wren never gets an answer out loud.
 //
 // Why: a spoken "Didn't catch that. Again?" leaves the floor open for a follow-up, the room's next sound is

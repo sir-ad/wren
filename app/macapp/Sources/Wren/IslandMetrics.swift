@@ -1,4 +1,4 @@
-// IslandMetrics — the island's sizes, radii and key-line, in one place (plans/v6-island.md §2).
+// IslandMetrics — the island's sizes, radii and key-line, in one place.
 //
 // NotchHUD and the wings/bubbles read these; don't inline the numbers elsewhere. Points, not pixels.
 // Shape system (Apple HIG, adapted):

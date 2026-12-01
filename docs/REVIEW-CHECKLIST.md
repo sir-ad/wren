@@ -43,9 +43,9 @@ Run through this on your own diff before every commit (`git diff --staged`). Use
 
 ## Report
 - [ ] `scripts/check` passed (`--build` if Swift changed).
-- [ ] The log entry has the commits, results with numbers, **Not verified:**, **asks:** and the next step.
+- [ ] The pull request has the results with numbers, **Not verified:** and the next step.
 
 ## When you review someone else's work
-- Read the plan and brief first, then the diff, then run it. Don't trust the log's "done". Check it.
+- Read the issue or description first, then the diff, then run it. Don't trust a "done". Check it.
 - Rank findings as **High** (a safety or data-loss bug, or a broken feature), **Medium** (a wrong behaviour, a violated budget or spec, a race) or **Low** (style, dead code, polish). Give each a `file:line`, the problem, and a concrete fix.
-- End with a fix-pass plan: ordered, one commit each, with the model for each (see `plans/review-haiku-code.md` for the shape).
+- End with a fix-pass plan: ordered, one commit each, with the model for each.

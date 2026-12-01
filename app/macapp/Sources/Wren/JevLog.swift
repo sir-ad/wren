@@ -7,8 +7,7 @@
 //   kind "turn": every Claude turn: the words heard (cut to 200 characters), the path taken, Jev's lane guess and its
 //                probability, whether the hint reached Claude, the tool names Claude used, and stage timings.
 //
-// Nothing here leaves the Mac. `eval/calibrate/calibrate.py` reads it: a summary, a labelling prompt, and a
-// tune-on-one-half, check-on-the-other threshold report. Off switch:
+// Nothing here leaves the Mac. It's the raw material for calibrating Jev's thresholds on your own turns. Off switch:
 //   defaults write io.github.sir-ad.wren jev.log -bool false
 // Nothing is recorded while the user is off the record (Privacy.isOff).
 

@@ -44,5 +44,5 @@ It must build with no new warnings in files you touched. Install only if your ta
 7. **Every control has an `accessibilityLabel`,** a hit area of at least 24 pt, and a keyboard path.
 8. **New UI gets gallery tiles** for every state, and you look at the render before you call it done.
 9. **Never** auto-approve, send or post anything. Never write `~/.claude/settings.json` or `~/.codex/config.toml`: print the snippet.
-10. **Done** means it builds, `../scripts/check --build` passes, it's committed with your own paths (`<plan> <thread>: <title>`), and there's an entry in the active `../plans/v*-log.md`.
+10. **Done** means it builds, `../scripts/check --build` passes, and it's committed with your own paths (`<area>: <what changed>`).
 11. **Stuck** after 2 failed builds on the same error? Stop and write it in the log. Don't spiral.

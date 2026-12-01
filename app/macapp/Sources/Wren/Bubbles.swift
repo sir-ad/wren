@@ -1,4 +1,4 @@
-// Bubbles — the second and third live things, detached from the island (plans/v6-island.md §2).
+// Bubbles — the second and third live things, detached from the island.
 //
 // Slots #2 and #3 of the island state appear as 24 pt circles 6 pt right of the island. They are drawn BEHIND the
 // island (Island's last `.background`), so they emerge from behind its right edge with `Motion.interactive` (start

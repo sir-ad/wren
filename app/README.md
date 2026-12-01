@@ -6,7 +6,6 @@ The Swift menu-bar and notch app at the heart of Wren. For installing and using 
 |---|---|
 | `macapp/Sources/Wren/` | The app (SwiftUI + AppKit, Swift 5.9 tools, macOS 14+). The file map is in [AGENTS.md](AGENTS.md). |
 | `macapp/build.sh`, `Makefile` | Build `macapp/Wren.app` (`make app`) or build and install it to `/Applications` (`make install`) |
-| `macapp/eval/` | Offline evaluation scripts for dictation, the router, Muse and knowledge-base search |
 | `talk`, `voice.py`, `setup.sh` | The original terminal voice loop from claude-voice (press Enter to talk). It still works on its own. |
 
 ## Build and look at it

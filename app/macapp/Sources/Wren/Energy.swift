@@ -1,4 +1,4 @@
-// Energy — what Wren costs while it waits (plans/next-level.md §8, "Idle is free"). Counts model loads,
+// Energy — what Wren costs while it waits. Counts model loads,
 // reads this process's CPU time and wakeups from the kernel, and shows them against the budget in
 // Settings → Files & Data. Nothing here polls: numbers are read when the section appears, plus one
 // 10-second sample you start by opening it.

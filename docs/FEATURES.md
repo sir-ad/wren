@@ -17,18 +17,17 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Voice turn, lanes and answers
 - **Code:** `main.swift` (turn wiring, grep), `Router.swift`, `LaneHint.swift`, `QuickAnswer.swift`, `FastActions.swift`, `VoiceIntent.swift`, `LocalBrain.swift`, `TypedBrain.swift`, `ClaudeRunner.swift`, `Speaker.swift`, `Persona.swift`, `Trace.swift`, `Spend.swift`; `bin/wren-tts`; `runtime/`.
-- **Read:** GUIDE "Intelligence", "Speed, accuracy and auto-recording", "Hands-free"; `plans/v5-router.md`; `docs/ROADMAP.md` §2 (latency budget); `docs/audits/OPTIMIZATION-AUDIT.md`.
+- **Read:** GUIDE "Intelligence", "Speed, accuracy and auto-recording", "Hands-free".
 - **Must stay true:**
   - The cheapest capable lane answers. Instant answers (maths, time, date, saved shortcuts) never call a model. On-device answers say `ESCALATE` rather than half-answer.
   - Voice intents act only above risk-scaled Jev thresholds: media, volume and dark mode 0.85; quit 0.95 (single target ≥ 0.8); lock, Wi-Fi off and close window 0.95. Numbers come from the words, in code. Anything else goes to Claude unchanged.
   - The warm `stream-json` session is reused. Anything that changes its flags, folder or permission mode must discard and re-warm it.
   - ` ```widget ` and ` ```stage ` blocks are stripped from speech while streaming. Speech starts at the first clause.
   - Measure before and after: first word and end-of-turn times from `Trace` lines in `~/.wren/wren.log`.
-- **Check:** `--warm-check`, `--intent-check`, `--quality-check`, the router eval in `macapp/eval/router/`.
 
 ## Hands-free: wake word, your voice, attention, talking over Wren
 - **Code:** `AudioCore.swift` (the **one** audio engine), `Listener.swift`, `WakeName.swift`, `Attention.swift`, `Silence.swift`, `Gate.swift`, `LiveCaptions.swift`, `WhisperServer.swift`; `bin/wren-listen`.
-- **Read:** GUIDE "Hands-free"; `docs/ROADMAP.md` Phase 1.
+- **Read:** GUIDE "Hands-free".
 - **Must stay true:**
   - One `AVAudioEngine` for voice and ears, echo-cancelled on speakers only. The output node exists before voice processing is switched on (else CoreAudio fails with -10875). Never add a second recorder: voice processing starves it.
   - Every wake, attention utterance and talk-over is scored you / other / unsure. Wren's own voice must never wake or interrupt it.
@@ -38,7 +37,7 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Dictation and writing assist
 - **Code:** `Dictation*.swift`, `DictationSpec.md`, `SpokenEdits.swift`, `Writing.swift`, `HotKeys.swift`; `~/.wren/vocabulary.txt`, `dictation-styles.json`.
-- **Read:** GUIDE "Dictation" and "Ambient intelligence" (writing assist); `plans/v5-dictation.md` (baselines, the v7 and v7r rounds).
+- **Read:** GUIDE "Dictation" and "Ambient intelligence" (writing assist).
 - **Must stay true:**
   - Key-up to text stays fast (v7: p50 95 ms; v7r: +35–45 ms for the boost). Report latency and term accuracy, before and after, on the eval set.
   - Polish never changes meaning, names, numbers or tone. If the Jev "same meaning?" score is below 0.5, your raw words are typed.
@@ -49,7 +48,7 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Muse (the ambient thinking canvas)
 - **Code:** `Muse.swift` (big: grep), `MuseCanvas.swift`, `MuseBloom.swift`; state in `~/.wren/muse/` (`threads.jsonl`, `signals.jsonl`, `kept.jsonl`).
-- **Read:** GUIDE "UX audit, the Jev fast lane, Hinglish and Muse"; `docs/audits/UX-AUDIT.md` sections "Muse" through "Muse: why it seemed broken"; `macapp/eval/muse/RESULTS.md`.
+- **Read:** GUIDE "Muse".
 - **Must stay true:**
   - The caret mark reads the caret **position** only, never the text while you type. The draft is read once on a pause, sent to Claude (and the panel says so), and **never stored**. Only theses, idea sets, usage kinds and kept ideas are kept. **Gap (audit F09):** the privacy check also sends the last 3,500 characters to Jev on every automatic pause, which the panel doesn't say.
   - Never runs in chats or on private text. The privacy check asks about a specific person's private details, not topics (cutoff 0.4). When it blocks a run the user asked for, the bloom says so and offers "Send anyway". A silent block is a bug.
@@ -57,7 +56,6 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
   - Ideas name a company, person, event, law, study or number, and a number appears only with a named source. Anything without a source is marked "check".
   - Every state has visible feedback: reading, thinking, failed (Try again), nothing sharp enough, can't read this app.
   - Haiku is the default (Sonnet invents more numbers at about 15× the cost). A prompt change is re-scored on the Muse eval before it ships.
-- **Check:** `--muse-check <draft.txt>` (renders `muse.png`), the eval in `macapp/eval/muse/`, live in TextEdit for the caret mark.
 
 ## Teleprompter
 - **Code:** `Teleprompter.swift`; `bin/wren-prompter`; script in `~/.wren/prompter/script.md` (mode 600).
@@ -71,7 +69,7 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Notch, island and live strips
 - **Code:** `NotchHUD.swift` (huge: grep), `Moment.swift` (ranking, `IslandState`), `IslandMetrics.swift`, `Home.swift`, `Pages.swift`, `Bubbles.swift`, `RightEar.swift`, `NotchRest.swift`, `Aura.swift`, `Peek.swift`, `Avatar.swift`, `LiveActivities.swift`, `NowPlayingArt.swift`, `LightCue.swift`, `EdgeGlow.swift`, `Sense.swift` (on-screen hints), `IslandGallery.swift`.
-- **Read:** `DESIGN.md` (whole); `plans/v6-island.md`, `plans/v7-overhaul.md` §2–3, the `v7r` entries in `plans/v7-log.md`; GUIDE "The notch", "Live strips", "Ambient behaviour".
+- **Read:** `DESIGN.md` (whole); GUIDE "The notch", "Live strips", "Ambient behaviour".
 - **Must stay true:**
   - Invisible at rest. Hover opens on intent (a flick up, or a still hover), never on a passing pointer, and the menu extras beside the notch stay clickable.
   - One live slot per ear, by `Moment.rank`. Wing labels never truncate. A slot ends the moment its thing ends.
@@ -81,7 +79,7 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Cards, widgets, the Stage, focus HUD, Command Center, drop shelf
 - **Code:** `Cards.swift`, `Widgets.swift`, `Stage.swift`, `UIRender.swift`, `FocusHUD.swift`, `CommandCenter.swift`, `DropShelf.swift`, `HUD.swift`; `bin/wren-card`, `bin/wren-show`, `bin/wren-chart.swift`.
-- **Read:** GUIDE "Widgets", "Phases 2–4", "Beyond the notch"; `DESIGN.md` → Components.
+- **Read:** GUIDE "Widgets", "Fast web, the Stage, the Command Center and the lock screen", "Beyond the notch"; `DESIGN.md` → Components.
 - **Must stay true:**
   - At most 3 floating cards; the oldest unpinned goes first. An empty card, widget or block isn't drawn.
   - Card links keep work hosts only (`host_ok`). Only `wren-debrief` creates draft cards.
@@ -103,7 +101,7 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Meetings: detection, live intelligence, pre-flight, debrief
 - **Code:** `Meeting.swift`, `MeetingIntel.swift`, `AutoMeet.swift`, `MeetilyRecorder.swift`, `LiveCaptions.swift`; `bin/wren-preflight` (LaunchAgent, every 60 s), `bin/wren-debrief`, `bin/wren-meetily`; `~/.wren/state/meeting.json`.
-- **Read:** GUIDE "Meetings", "Acme knowledge base and live meeting intelligence", "Meeting pre-flight", "Meeting debrief"; "Fact-checking with Jev" (transcript and insight cut-offs).
+- **Read:** GUIDE "Meetings", "Your knowledge base and live meeting intelligence", "Meeting pre-flight", "Meeting debrief"; "Fact-checking with Jev" (transcript and insight cut-offs).
 - **Must stay true:**
   - Detection is event-driven (CoreAudio, CoreMediaIO), for the known call apps only. Wren's own mic use never counts. A call ends 25 s after release, so mute doesn't end it.
   - The raw transcript file is deleted when the call ends, and only insights reach the day's memory log. **Not on the Mac only, today (audit F09):** each transcript chunk and the latest 6,000 characters per insight pass go to Jev (TypeSafe) while `jev.enabled` is on. Change that, or say so in the UI. Don't describe it as local.
@@ -115,27 +113,25 @@ If a change breaks one of these rules on purpose, it needs the user's OK and a l
 
 ## Knowledge, recall and memory
 - **Code:** `bin/wren-kb`, `bin/wren-recall`, `bin/wren-learn`, `bin/wren-dream` (nightly LaunchAgent), `Memory.swift`, `Recall.swift`; `~/.wren/knowledge/`, `~/.wren/memory/`.
-- **Read:** GUIDE "Team & product knowledge", "System actions and memory"; `plans/v5-memory.md`; `docs/SAFETY.md` (memory gate).
+- **Read:** GUIDE "Team & product knowledge", "System actions and memory"; `docs/SAFETY.md` (memory gate).
 - **Must stay true:**
   - Search says up front whether anything answers. A near miss is reported as "not covered", never passed off as an answer.
   - Every recall hit is cited (source, title, time).
   - Only `wren-learn` writes `knowledge/`. Memory takes the user's own words only, through the deterministic gate and the shared sensitive list, under a lock with atomic replace. Newest facts win the size budget. **Gaps (audit F04, F07):** `wren-do remember` bypasses the gate and lock, and the 03:30 dream reads "today" instead of the day that just ended, so it has never improved memory.
   - `.env` files are never read.
-- **Check:** the KB eval in `macapp/eval/kb/`; `tests/s1_safety_test.py` for memory and dream.
+- **Check:** `tests/s1_safety_test.py` for memory and dream.
 
 ## Radar, news, nuggets, nudges, briefing
 - **Code:** `bin/wren-radar`, `bin/wren-news`, `Radar.swift`, `Nuggets.swift`, `Nudges.swift`, `Briefing.swift`, `Ambient.swift`; `data/wisdom.json`.
-- **Read:** GUIDE "Radar", "Ambient intelligence", "Hands-free" → proactive nudges; `docs/audits/OPTIMIZATION-AUDIT.md` §9 (news clustering).
+- **Read:** GUIDE "Radar", "Ambient intelligence", "Hands-free" → proactive nudges.
 - **Must stay true:**
   - Radar reads read-only with an explicit tool list, keeps a source link and a verbatim quote per signal, holds work facts only (no mood, personality or judgements about people), and expires items after 14 days.
   - News is neutral, names the outlets and the age, and drops a rewrite that adds a name or number not in the sources.
   - Wisdom quotes are verbatim, with the book and section. Wren's own jokes are labelled as his.
   - Everything here spends the shared interruption budget. Nothing runs during calls, and work runs niced.
-- **Check:** `--nudge-check`, `--phase3-check`, `wren-radar show`, `wren-news show`, the news eval in `macapp/eval/news/`.
 
 ## Agents in the notch (your other coding agents)
 - **Code:** `bin/wren-agent` (Claude Code and Codex hooks), `AgentWatch.swift`, `AgentAsk.swift` (**the approval path: don't touch without an explicit task**); `~/.wren/state/agents.json`.
-- **Read:** `plans/review-haiku-code.md` (H3, M8–M10, M13), `plans/v7-overhaul.md` §3.2.
 - **Must stay true:**
   - The hook writes state first, within its time budget, and enriches later. `tests/s1_hook_bench.py` guards this.
   - Command lines are redacted before they reach `agents.json` or the screen. Wren's own internal `claude -p` runs never show up as agents.

@@ -165,8 +165,8 @@ final class DictationDictionary: @unchecked Sendable {
         return out + ns.substring(from: last)
     }
 
-    /// How Parakeet and Whisper both spell a few product names when they have never seen them (measured on the term eval,
-    /// plan v5-dictation.md). Used only when the term is in your dictionary; your own `wrong => Right` lines win.
+    /// How Parakeet and Whisper both spell a few product names when they have never seen them (measured on a
+    /// term set). Used only when the term is in your dictionary; your own `wrong => Right` lines win.
     /// Real words ("charges") are never here: the booster hears those acoustically, or you add an alias line yourself.
     static let builtinAliases: [String: [String]] = [
         "Jarvis": ["Jarvish", "Jervis", "Jarwis", "Javis", "Charvis"],

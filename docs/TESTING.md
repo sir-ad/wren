@@ -26,8 +26,7 @@ Flags: `--fast` skips the tests, and `--build` adds the Swift build.
 | Memory, dream, hooks, approvals | Add or extend a test in `tests/` (temporary `HOME`, no network, no real `claude`). Run `tests/s1_hook_bench.py` when you touch the hook (it has a time budget). |
 | Swift UI | Render the gallery and look at the PNG (`docs/UI-UX-QUALITY.md` §6). Add tiles for new states. |
 | Swift behaviour | Build, `make install` under the lock, relaunch `/Applications/Wren.app` by path, and exercise it. Watch `~/.wren/wren.log`. |
-| Dictation | `Wren --dictation-eval <manifest.tsv>` (term accuracy and latency). Compare with the numbers in `plans/v5-dictation.md`. |
-| Router, KB, news, Muse | Re-run the matching eval in `app/macapp/eval/` and put the before and after in the log. |
+| Dictation | `Wren --dictation-eval <manifest.tsv>` (term accuracy and latency). Compare before and after your change. |
 | `runtime/CLAUDE.md` or the voice permissions | Run a real turn from the workspace (below), and ask a question that exercises the rule you changed. |
 | Packaging | `packaging/build.sh` (app only), then check that `dist/Wren.app/Contents/Resources/wren/` holds the voice `CLAUDE.md`, not the coding guide. |
 | Latency or CPU | Measure before and after (`Trace` lines in `wren.log`, Activity Monitor, `--warm-check`). Give numbers, not adjectives. |
@@ -44,7 +43,7 @@ This runs the same prompt files and permissions the app uses (but not the app's 
 
 ## Reporting
 
-Every log entry and final report ends with:
+Every pull request and final report ends with:
 
 - **Verified:** what you ran or looked at, with numbers or file paths.
 - **Not verified:** what you couldn't check, and why (for example: "no real fn-hold dictation", "animations judged from static frames", "the user's own voice").

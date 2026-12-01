@@ -1,8 +1,7 @@
 # UI and UX quality
 
-`DESIGN.md` is the spec: tokens, character, surfaces, components, patterns, accessibility and budgets. This doc is the **process** that gets work up to it. When the two disagree, `DESIGN.md` wins. Fix this doc, or raise it under "asks:".
+`DESIGN.md` is the spec: tokens, character, surfaces, components, patterns, accessibility and budgets. This doc is the **process** that gets work up to it. When the two disagree, `DESIGN.md` wins. Fix this doc, or raise it in the pull request.
 
-The user's verdict that started v7 was that "the UI isn't good enough". Plain, untested and unseen UI is what we're fixing. Every surface should feel calm, precise and alive only when something is happening.
 
 ## 1. Before you draw anything
 
@@ -60,7 +59,7 @@ You can't judge UI from code. After each meaningful change:
 2. Render the gallery: `app/macapp/Wren.app/Contents/MacOS/Wren --island-gallery --png ~/.wren/gallery/<task>-after.png --scale 2`.
 3. **Open the PNG and look at it.** Check alignment, spacing rhythm, contrast, truncation, every state tile, and the 1× legibility of small marks.
 4. Iterate until it's right. Keep a `-before.png` for comparison.
-5. Put the final render's path in your log entry.
+5. Attach the final render to your pull request.
 
 New components get a tile in `IslandGallery.swift`, for every state in section 3. Motion can only be judged from frames, so list animations under **Not verified** unless you watched them live.
 
@@ -78,12 +77,12 @@ For a full audit, run the `design:accessibility-review` skill, or `impeccable` i
 ## 8. Ship
 
 - [ ] `scripts/check` passes, so there are no new design-lint violations. If you fixed baselined ones, run `bin/wren-design-lint --update-baseline` (the baseline only shrinks).
-- [ ] `DESIGN.md` is updated for new tokens, components or patterns, with a change-log line (`- **YYYY-MM-DD · <plan>.** …`).
-- [ ] The log entry has the gallery path, a before and after, and what wasn't seen moving.
+- [ ] `DESIGN.md` is updated for new tokens, components or patterns, with a change-log line (`- **YYYY-MM-DD.** …`).
+- [ ] The pull request has the render, a before and after, and what wasn't seen moving.
 
 ## Anti-patterns we've already paid for
 
-These come from `plans/review-haiku-code.md` and the audits. Don't reintroduce them.
+These come from past reviews. Don't reintroduce them.
 
 - `Moment.now` (or any sorting or file read) inside a view body or a 40 Hz pointer poll.
 - A permanent `TimelineView` at 15 fps for a 0.6 pt bob.
@@ -91,4 +90,4 @@ These come from `plans/review-haiku-code.md` and the audits. Don't reintroduce t
 - A centred stroke used as an "inner" key-line. Draw inner strokes inside the shape.
 - Rows that sort by last-event time, so the layout jumps on every tool call. Sort by stable keys.
 - Invisible views that still take clicks (use `.allowsHitTesting(false)`).
-- "Done" in the log when the feature was never rendered or wired.
+- "Done" when the feature was never rendered or wired.

@@ -1,6 +1,6 @@
-// Model router (v5): one place that says which lane a request should take.
+// Model router: one place that says which lane a request should take.
 //
-// Lanes, cheapest first (see wren/plans/v5-router.md):
+// Lanes, cheapest first:
 //   instant  → saved recipe, fast action, maths/time (no model)        [decided in main.swift's runTurn, before the router]
 //   jev      → on-device Jev / Apple model                              [existing: Router.route → .local]
 //   sonnet   → Claude Sonnet, default voice answer                      [existing default]

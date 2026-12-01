@@ -1,5 +1,5 @@
 // IslandGallery — a normal, capturable window that renders every island component in every state
-// (plans/v7-overhaul.md §3.1). The real notch panel is excluded from screen capture; this window is not.
+//. The real notch panel is excluded from screen capture; this window is not.
 //
 //   Wren --island-gallery                      open the window (resizable, scrolls)
 //   Wren --island-gallery --png <file> [--scale 2]

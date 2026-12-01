@@ -1,6 +1,6 @@
 // RightEar — the one thing worth saying on the right of the open rest header, or nothing.
 //
-// It replaces the clock (macOS already shows the time). The ranking lives in Moment.swift (plans/v6-island.md §6);
+// It replaces the clock (macOS already shows the time). The ranking lives in Moment.swift;
 // `RightEar.pick` is the first slot that has ear text:
 //   1. an agent needs you              → amber dot + project (click: jump to its terminal)
 //   2. a meeting starts within 10 min  → countdown "6m" + first attendee's initials (click: open the call link)

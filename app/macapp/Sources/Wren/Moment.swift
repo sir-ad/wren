@@ -1,4 +1,4 @@
-// Moment — what matters on the island right now (plans/v6-island.md §6).
+// Moment — what matters on the island right now.
 //
 // One ranked list. The right ear, the compact wings and the detached bubbles all read it, so they can't
 // disagree. Most urgent first:

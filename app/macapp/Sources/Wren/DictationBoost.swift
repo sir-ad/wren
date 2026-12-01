@@ -6,7 +6,7 @@
 // audio, scores each vocabulary term against it frame by frame, and replaces a decoded word only when the term fits the
 // sound better than the word does and the spelling is close enough (`VocabularyBoostingSession.rescore`).
 //
-// Cost: one extra CTC pass over the phrase, measured in plan v5-dictation.md. It runs on the phrase while the key is
+// Cost: one extra CTC pass over the phrase. It runs on the phrase while the key is
 // still held (DictationStream), so key-up only pays for the last phrase. The vocabulary is the dictionary
 // (DictationDictionary.boostEntries: vocabulary.txt, team.md, glossary.md, today's attendees, `wrong => Right` aliases);
 // the session is rebuilt in the background when one of those files changes, and the old one keeps serving meanwhile.
@@ -74,7 +74,7 @@ final class DictationBoost: @unchecked Sendable {
         return try await VocabularyBoostingSession(vocabulary: CustomVocabularyContext(terms: terms), ctcModels: models, thresholds: thresholds)
     }
 
-    /// Which of the rescorer's replacements to keep. Measured on the term eval (plan v5-dictation.md): turning a word Parakeet
+    /// Which of the rescorer's replacements to keep. Measured on the term eval: turning a word Parakeet
     /// heard as a non-word ("Sorab") into a name has a score margin of 3 or more; turning ordinary words into a name ("three"
     /// → Leo, "mark ship" → Ruby, "swatted" → Ivy) is mostly under 3 or a loose spelling. So:
     ///  · a span containing a word that is itself one of your names stays as heard ("Ryan will" is not "Ryan Moore");

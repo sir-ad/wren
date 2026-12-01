@@ -36,8 +36,6 @@ What runs where, how one voice turn flows, and where state lives. For what each 
 | Design system | `DESIGN.md` → `bin/wren-design-tokens` → `Theme.swift` | Tokens are generated. The lint (`bin/wren-design-lint`) holds the line. |
 | Screen saver | `saver/` | Wren Glow (`saver/build.sh`). |
 | Packaging | `packaging/` | `build.sh --all` builds `dist/Wren.app`, a `.pkg` and a `.dmg`. `install.sh --dev <checkout>` links a dev machine to a checkout. |
-| Evals | `app/macapp/eval/` | KB, news, Muse, router and calibration sets. |
-| Plans and logs | `plans/` | Versioned plans (`v4`…`v7`) with append-only logs. |
 
 ## One voice turn
 
@@ -48,7 +46,7 @@ What runs where, how one voice turn flows, and where state lives. For what each 
 5. **Act.** Claude calls the `wren-*` CLIs (`wren-do`, `wren-act`, `wren-card`, `wren-kb`, `wren-recall`…), the connectors, or Peekaboo. Anything outward-facing becomes a draft for the user to approve.
 6. **Answer.** Speech streams to `Speaker` (Kokoro). A trailing ` ```widget ` or ` ```stage ` block is drawn in the notch and never spoken. `Trace` logs time and tokens per turn to `~/.wren/wren.log`.
 
-The latency targets for each step are in `ROADMAP.md` §2.
+The latency budgets are in `DESIGN.md` → Budgets.
 
 ## State (`~/.wren/`, never committed)
 
