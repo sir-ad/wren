@@ -1,4 +1,4 @@
-"""Off the record: one reader for ~/.jarvis/state/private-until, so every writer honours it the same way.
+"""Off the record: one reader for ~/.wren/state/private-until, so every writer honours it the same way.
 
 The app writes the file when the user says "off the record" (epoch seconds, until when) and removes it on "back on".
 Swift reads it through `Privacy.isOff` (Privacy.swift); Python scripts read it here, and both agree: a number in the
@@ -16,7 +16,7 @@ import time
 
 
 def private_path(home=None):
-    return os.path.join(home or os.path.expanduser("~"), ".jarvis", "state", "private-until")
+    return os.path.join(home or os.path.expanduser("~"), ".wren", "state", "private-until")
 
 
 def private_until(home=None, now=None):

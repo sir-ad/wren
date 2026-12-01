@@ -1,9 +1,9 @@
 #!/bin/bash
-# scripts/install-hooks — install the pre-commit gate in both repos (jarvis and claude-voice).
+# scripts/install-hooks — install the pre-commit gate in both repos (wren and app).
 # Safe to run twice. Won't replace a hook it didn't write.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
-MARK="# jarvis-managed hook"
+MARK="# wren-managed hook"
 
 install_hook() {  # install_hook <repo dir>
   local git_dir hook
@@ -22,4 +22,4 @@ EOF
 }
 
 install_hook "$ROOT"
-install_hook "$ROOT/claude-voice"
+install_hook "$ROOT/app"

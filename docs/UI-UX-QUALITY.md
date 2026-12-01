@@ -13,8 +13,8 @@ The user's verdict that started v7 was that "the UI isn't good enough". Plain, u
 
 ## 2. Build it from tokens
 
-- Every number comes from a token: `IslandMetrics`, `Typo`, `Motion`, `HUDColor`, `HUDInk`, `HUDSpace` or `HUDRadius`. If a token is missing, add it to `DESIGN.md`, then run `bin/jarvis-design-tokens`.
-- **One accent at a time.** Hue means state: amber means it needs you, mint means done, coral means listening or error, ion means Jarvis or thinking, violet means memory. Don't decorate with colour.
+- Every number comes from a token: `IslandMetrics`, `Typo`, `Motion`, `HUDColor`, `HUDInk`, `HUDSpace` or `HUDRadius`. If a token is missing, add it to `DESIGN.md`, then run `bin/wren-design-tokens`.
+- **One accent at a time.** Hue means state: amber means it needs you, mint means done, coral means listening or error, ion means Wren or thinking, violet means memory. Don't decorate with colour.
 - Type is SF Pro Rounded on the `Typo` scale. Nothing is under 10 pt or below 0.5 ink. Numbers use `.monospacedDigit()` and `.contentTransition(.numericText())`.
 - Glass only comes from the one `Glass` component. Don't stack glows, use gradient text or fake translucency.
 - Lead every open state with the hero row.
@@ -57,7 +57,7 @@ The **spoken** answers have their own rules in `runtime/CLAUDE.md`: lead with th
 You can't judge UI from code. After each meaningful change:
 
 1. Build (`scripts/check --build`).
-2. Render the gallery: `claude-voice/macapp/ClaudeVoice.app/Contents/MacOS/ClaudeVoice --island-gallery --png ~/.jarvis/gallery/<task>-after.png --scale 2`.
+2. Render the gallery: `app/macapp/Wren.app/Contents/MacOS/Wren --island-gallery --png ~/.wren/gallery/<task>-after.png --scale 2`.
 3. **Open the PNG and look at it.** Check alignment, spacing rhythm, contrast, truncation, every state tile, and the 1× legibility of small marks.
 4. Iterate until it's right. Keep a `-before.png` for comparison.
 5. Put the final render's path in your log entry.
@@ -67,7 +67,7 @@ New components get a tile in `IslandGallery.swift`, for every state in section 3
 ## 7. Accessibility contract (from `DESIGN.md`)
 
 - [ ] Every control has an `accessibilityLabel`, and icon-only buttons name the action. `.help` isn't a label.
-- [ ] Text ink is at least 0.5 on black. Accent text is at least 5.5:1 (`bin/jarvis-design-tokens --contrast`).
+- [ ] Text ink is at least 0.5 on black. Accent text is at least 5.5:1 (`bin/wren-design-tokens --contrast`).
 - [ ] Hit areas are at least 24 pt (`HUDSpace.hitMin`).
 - [ ] There's a keyboard path for every notch action: open, move, act (⏎), edit (E), skip (⌫), close (⎋). Focus is visible.
 - [ ] Sound is never the only signal.
@@ -77,7 +77,7 @@ For a full audit, run the `design:accessibility-review` skill, or `impeccable` i
 
 ## 8. Ship
 
-- [ ] `scripts/check` passes, so there are no new design-lint violations. If you fixed baselined ones, run `bin/jarvis-design-lint --update-baseline` (the baseline only shrinks).
+- [ ] `scripts/check` passes, so there are no new design-lint violations. If you fixed baselined ones, run `bin/wren-design-lint --update-baseline` (the baseline only shrinks).
 - [ ] `DESIGN.md` is updated for new tokens, components or patterns, with a change-log line (`- **YYYY-MM-DD · <plan>.** …`).
 - [ ] The log entry has the gallery path, a before and after, and what wasn't seen moving.
 

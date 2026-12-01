@@ -1,0 +1,27 @@
+#!/bin/zsh
+# screenpipe with Wren privacy limits (see ~/Projects/wren/README.md)
+# launchd sends stdout and stderr to the agent log. Keep it under 1 MB: no ANSI colour, and at launch
+# an oversized log moves to .1 and this process reopens a fresh one (audit F33: 3.1 MB, never rotated).
+LOG="$HOME/.screenpipe/wren-agent.log"
+export NO_COLOR=1 RUST_LOG_STYLE=never
+if [[ -f "$LOG" && "$(stat -f %z "$LOG")" -gt 1048576 ]]; then
+  mv -f "$LOG" "$LOG.1"
+  exec >>"$LOG" 2>&1
+fi
+# Sites never to record: one domain per line in ~/.wren/screenpipe-block.txt (subdomains included), e.g. your
+# company's intranet or HR system. Lines starting with # are ignored.
+BLOCK=()
+if [[ -f "$HOME/.wren/screenpipe-block.txt" ]]; then
+  while IFS= read -r d; do
+    d="${d%%#*}"; d="${d//[[:space:]]/}"
+    [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] && BLOCK+=(--url-block "$d:subdomains")
+  done < "$HOME/.wren/screenpipe-block.txt"
+fi
+exec "$HOME/.local/bin/screenpipe" record \
+  --disable-telemetry \
+  --use-pii-removal true --pii-backend local \
+  "${BLOCK[@]}" \
+  --ignored-windows "1Password::" --ignored-windows "Keychain Access::" \
+  --ignored-windows "Passwords::" --ignored-windows "System Settings::" \
+  --retention-days 14 --retention-mode all \
+  "$@"

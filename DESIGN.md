@@ -1,14 +1,14 @@
 ---
 version: alpha
-name: Jarvis
+name: Wren
 description: >-
   A calm holographic heads-up display that lives in the MacBook notch. Light on
   dark glass, one accent at a time taken from the sun, and a reactor with eyes.
-  Tokens below generate claude-voice/macapp/Sources/ClaudeVoice/Theme.swift via
-  bin/jarvis-design-tokens. Sizes are macOS points (written px for the spec).
+  Tokens below generate app/macapp/Sources/Wren/Theme.swift via
+  bin/wren-design-tokens. Sizes are macOS points (written px for the spec).
 
 colors:
-  # The spec requires a primary. For Jarvis it's the day accent, ion.
+  # The spec requires a primary. For Wren it's the day accent, ion.
   primary: "{colors.ion}"
   ion: "#6BD6FF"          # day accent, focus, approve
   mint: "#73E69E"         # dictation
@@ -98,7 +98,7 @@ spacing:
 
 motion:
   # Responsive family: springs, interruptible. Defined once, in `enum Motion`
-  # (NotchHUD.swift). bin/jarvis-design-tokens checks the code matches.
+  # (NotchHUD.swift). bin/wren-design-tokens checks the code matches.
   open:
     duration: 420ms
     timingFunction: "spring(response: 0.42, dampingFraction: 0.80)"
@@ -199,35 +199,35 @@ components:
     typography: "{typography.body}"
 ---
 
-# Jarvis: design
+# Wren: design
 
-The notch is Jarvis's only face. It's a calm companion that lives in the dark notch, shares the light of your day, notices, greets, and steps back. It isn't a toy and it isn't a dashboard.
+The notch is Wren's only face. It's a calm companion that lives in the dark notch, shares the light of your day, notices, greets, and steps back. It isn't a toy and it isn't a dashboard.
 
-**How to read this file.** The YAML above is normative: it generates `Theme.swift` (`HUDColor`, `HUDInk`, `HUDType`, `HUDRadius`, `HUDSpace`). The prose says when and why. Prose names tokens, not hex. If you need a value that isn't a token, add the token here first, run `bin/jarvis-design-tokens`, then use it. `bin/jarvis-design-lint` keeps every session on this one system.
+**How to read this file.** The YAML above is normative: it generates `Theme.swift` (`HUDColor`, `HUDInk`, `HUDType`, `HUDRadius`, `HUDSpace`). The prose says when and why. Prose names tokens, not hex. If you need a value that isn't a token, add the token here first, run `bin/wren-design-tokens`, then use it. `bin/wren-design-lint` keeps every session on this one system.
 
 ## Overview
 
 ### Mode
-**Operate**, inside a pinned world: the user asked for a "super advanced Jarvis", a holographic heads-up display (HUD). Every use stays quick and certain. Personality shows where it's earned: waking, greeting, finishing.
+**Operate**, inside a pinned world: the user asked for a "super advanced Wren", a holographic heads-up display (HUD). Every use stays quick and certain. Personality shows where it's earned: waking, greeting, finishing.
 
 ### Principles
 - **Calm companion.** It notices, greets and steps back. It is never a toy and never a dashboard.
 - **Light on dark glass.** The identity is light (the reactor, the accent hairline, the core's glow). Glass is only the dark backdrop the light sits on and never carries the identity.
 - **One accent at a time**, taken from where the sun is (see Colors).
-- **Sure before speaking.** Jarvis acts only when it's confident you meant it. Noise is dropped silently and logged with the reason. Silence is a feature.
-- **Clear the queue.** Anything Jarvis makes for you to approve must be cheaper to clear than to ignore. The approval queue is under 3 at end of day.
+- **Sure before speaking.** Wren acts only when it's confident you meant it. Noise is dropped silently and logged with the reason. Silence is a feature.
+- **Clear the queue.** Anything Wren makes for you to approve must be cheaper to clear than to ignore. The approval queue is under 3 at end of day.
 - **Idle is free.** At rest nothing animates, nothing polls, nothing loads. See Budgets.
 
 ### HUD language (pinned by the brief)
 - **Reactor.** This is the identity.
   - Parts: a luminous core holding the eyes, a 10-segment ring, a hairline inner ring, and 48 outer ticks.
   - The ticks become a live radial spectrum while audio flows.
-  - Two counter-rotating arcs orbit while Jarvis works.
+  - Two counter-rotating arcs orbit while Wren works.
   - When the panel opens, the rings draw in over `motion.ring-draw-in` (0.7 s).
   - Sizes: 24 pt in the compact strip, 52 pt in the hero row (40 pt when the hero row is quiet).
 - **Hero row.** Every open state leads with it: reactor, then title (your question, a greeting, "In a call"), then a status line in the accent with tabular figures. See Components → HeroRow.
-- **Trace.** While Jarvis works, every step this turn is listed: finished steps are ticked, and the current one has a ring and a shimmer. See Components → Trace.
-- **Wordmark.** "JARVIS", `typography.brand.wordmark` (bold 10.5 pt, 3.2 pt tracking), in the accent, in the left ear when open. A live clock sits in the right ear at rest. The wordmark is the only all-caps text in the product.
+- **Trace.** While Wren works, every step this turn is listed: finished steps are ticked, and the current one has a ring and a shimmer. See Components → Trace.
+- **Wordmark.** "WREN", `typography.brand.wordmark` (bold 10.5 pt, 3.2 pt tracking), in the accent, in the left ear when open. A live clock sits in the right ear at rest. The wordmark is the only all-caps text in the product.
 - **Rule.** `HUDRule`: a hairline divider with a short accent tick at its left.
 - **Power-on.** One scan line (`ScanSweep`) sweeps down when the panel opens. This is the authored moment.
 - **Light on dark glass.** The accent hairline sits at 22%, and the core emits a soft glow. Glass is only the dark backdrop the light sits on (see Elevation & Depth); it never carries the identity.
@@ -255,22 +255,22 @@ The reactor's core has two eyes and nothing else (`Eyes` in `NotchHUD.swift`).
 
 ## Surfaces
 
-Every pixel Jarvis draws belongs to one of these. A new surface needs a row here first, and the count goes down, not up. Target set from plan §5.4 (six surfaces).
+Every pixel Wren draws belongs to one of these. A new surface needs a row here first, and the count goes down, not up. Target set from plan §5.4 (six surfaces).
 
 | Surface | Job | When it appears | How it leaves | Priority |
 |---|---|---|---|---|
 | **Notch** (with cards and the queue) | Glance, intent, approvals | Always present; opens on hover intent (dwell + direction), drag, hotkey or voice | Pointer leaves, ⎋, or the turn ends; cards close or pin | 1 |
-| **Room** (⌥⌘K) | Work with Jarvis: conversation, Stage, today, radar, memory | You open it | ⎋ or ⌥⌘K | 2 |
+| **Room** (⌥⌘K) | Work with Wren: conversation, Stage, today, radar, memory | You open it | ⎋ or ⌥⌘K | 2 |
 | **At the caret** (Muse, writing pill) | Help where you're typing | A writing pause in a text field | You type again, or after 10 s unless hovered | 3 |
 | **Teleprompter** | Read a script on camera | You open it | You close it; always hidden from shares | 4 |
-| **Ambient** (edge glow, lock screen) | Presence without words | Edge glow during listening; Jarvis Glow as the screen saver | With the state that caused it | 5 |
+| **Ambient** (edge glow, lock screen) | Presence without words | Edge glow during listening; Wren Glow as the screen saver | With the state that caused it | 5 |
 | **Settings** | Configure | You open it | You close it | — |
 
 **Transition (today → target).** The Focus HUD (⌥⌘J) folds into the Room (⌥⌘J becomes an alias). The standalone Stage window becomes the Room's centre, or a card when the Room is closed. Permissions is a sheet of Settings. Captions belong to the notch. Until each move lands, the old surface follows this file's rules.
 
 ### Lock screen (Ambient)
-- macOS doesn't let apps draw on the lock screen. **Jarvis Glow** is a screen saver that becomes the lock screen when "Require password after screen saver" is set to Immediately.
-- **Content:** a slow aurora in the phase colours, a large thin clock (`HUDType.displayLarge`), the date, the quote of the day and Jarvis asleep.
+- macOS doesn't let apps draw on the lock screen. **Wren Glow** is a screen saver that becomes the lock screen when "Require password after screen saver" is set to Immediately.
+- **Content:** a slow aurora in the phase colours, a large thin clock (`HUDType.displayLarge`), the date, the quote of the day and Wren asleep.
 - **Privacy:** at most a count ("3 meetings left · next at 15:00"). Never titles or names, because anyone can see a lock screen.
 
 ## Colors
@@ -292,7 +292,7 @@ One accent at a time, taken from where the sun is at your location. Tokens: `HUD
 
 ### Contrast (WCAG 2.x, on black)
 
-Computed by `bin/jarvis-design-tokens --contrast`. AA needs 4.5:1 for text, 3:1 for large text and UI.
+Computed by `bin/wren-design-tokens --contrast`. AA needs 4.5:1 for text, 3:1 for large text and UI.
 
 | Token | Ratio | At 0.85 opacity (status line) | Verdict |
 |---|---|---|---|
@@ -378,7 +378,7 @@ Depth is light over dark, not shadow.
   - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro Rounded: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 10 semibold caps, tracking 0.4, at 45 %. Chip and card fills are white at 6 / 10 / 16 % (`fill1/2/3`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
   - **v7r refinements:** a wing never shows an ellipsis (the right wing takes the project's first word or the title's first word when ≤ 7 characters, else the count, else only the icon: `Moment.wingLabel`). The greeting is Home's; Agents and Shelf get a one-line `Typo.title` header ("Agents · 4") with the eyes mark, matched to the Home hero (`PageHeader`, `matchedGeometryEffect`). The rule under the header is a full-width hairline at `fill1` (no accent tick). The closed notch stays bare; eyes **peek** in the left wing only for a mood moment (agent done ^ ^ 1.2 s, needs you amber with a double blink, a click that closed the sheet), then go; Reduce Motion fades. `NowPlaying` carries `artwork` and `dominant`; the album mark shows the 20 pt cover (radius 4) with a blur-10, 35 % glow in the cover's colour. Quote, answer and chip text use `Typo.quote/answer/meta`.
   - **One island state:** `NotchModel.island` (`IslandState`: ranked slots, tint, bubbles, wing widths) is recomputed when an input changes (and once a minute), never from a view body or the pointer poll. Slot #1 is the wings (left 28–40, right 28–56, each snug to its content; unequal wings shift the island so the gap stays on the hardware notch), slots #2 and #3 are bubbles that emerge from behind the island's right edge. The key-line is a 1 pt inner border at 35 % that crossfades between colours and draws nothing when there is no tint.
-  - **See it before you ship it:** `ClaudeVoice --island-gallery` opens a normal window with every component in every state; `--island-gallery --png <file>` renders it to a PNG without a window.
+  - **See it before you ship it:** `Wren --island-gallery` opens a normal window with every component in every state; `--island-gallery --png <file>` renders it to a PNG without a window.
   - Hover feedback: ease-out 0.12 s (`motion.hover`). Acknowledge "stop" and "not now" in under 150 ms.
 - **Ambient family** (authored, once per occasion): rings draw in over 0.7 s, the scan sweep takes 0.75 s, moments hold for 7 s.
 - **Reduce Motion:** `Motion.reduce` swaps every spring for a fade of 0.12–0.15 s. The eyes stop following the pointer and stop blinking. The scan sweep doesn't run.
@@ -393,12 +393,12 @@ Depth is light over dark, not shadow.
 - Earcons are synthesised sine tones with a soft octave: listen (740 → 1110 Hz), done (988 → 1319 Hz), pop (880 Hz), error (392 → 294 Hz).
 
 ### UI copy
-- **Sentence case** everywhere: titles, buttons, menu items, settings. **Never ALL CAPS** and never `.uppercased()` on displayed text (the lint enforces it). The wordmark "JARVIS" is the one exception.
+- **Sentence case** everywhere: titles, buttons, menu items, settings. **Never ALL CAPS** and never `.uppercased()` on displayed text (the lint enforces it). The wordmark "WREN" is the one exception.
 - **Buttons name the outcome** with a verb: "Send to Tara", "Keep", "Join". Not "OK" or "Submit".
 - **Say what will happen** before anything leaves the Mac: "Sends in Teams to Tara Jones".
 - **Numbers and times:** 24-hour clock ("15:00"), tabular figures, durations as "34 min" or "1 h 12 min", relative time for recency ("3 min ago"), counts as digits ("3 held"). A space between value and unit. A middle dot `·` separates facts in a line.
 - **Names:** people by first name in glanceable lines, full name where something is sent. Never in a share, on a non-built-in display, or on the lock screen.
-- **Truth over flourish.** News lines are neutral and carry outlets and age. Quotes are verbatim with book and section. Findings carry citations. Jarvis's own jokes are labelled as his.
+- **Truth over flourish.** News lines are neutral and carry outlets and age. Quotes are verbatim with book and section. Findings carry citations. Wren's own jokes are labelled as his.
 - **People are not data points.** Stakeholder context covers roles, ownership and open work, with the source shown. There's no sentiment, personality or scoring.
 - **Empty, loading and error copy:** see Patterns.
 
@@ -426,7 +426,7 @@ Anatomy: reactor (52 pt, 40 quiet) · title (`HUDType.title`, `HUDInk.primary`, 
 | empty | greeting for the time of day plus what's next |
 | quiet | answers: question steps back to `callout` / `HUDInk.tertiary`, 1 line, 40 pt reactor |
 
-A11y: the row reads as one element: "Jarvis, <state>: <title>". Do lead every open state with it. Don't put buttons in the hero row.
+A11y: the row reads as one element: "Wren, <state>: <title>". Do lead every open state with it. Don't put buttons in the hero row.
 
 ### Trace (`TraceList`, `HUD.swift`)
 Anatomy: per step a marker (tick when done, ring + dot when current), an SF Symbol, and text (`body`).
@@ -577,19 +577,19 @@ Slot #1 is the wings; slots #2 and #3 are detached 24 pt bubbles with a count ba
 ### Error
 - Say what happened and what to do next, in one line, in the butler's voice: "Couldn't reach Teams. I'll retry when you're back online."
 - Use the attention colour and the error earcon (only if sound is on). Never a modal, never a stack trace, never blame.
-- Corrections show: when you correct Jarvis ("no, Friday"), the reply says what changed ("Moved to Friday.").
+- Corrections show: when you correct Wren ("no, Friday"), the reply says what changed ("Moved to Friday.").
 
 ### Empty
-- One quiet line in `HUDInk.tertiary` that says what would be here and how it gets here: "No drafts waiting." "Nothing held. Jarvis will hold nuggets while you focus."
+- One quiet line in `HUDInk.tertiary` that says what would be here and how it gets here: "No drafts waiting." "Nothing held. Wren will hold nuggets while you focus."
 - An empty card, widget or block is not drawn at all.
 
 ### Memory receipt
-- When Jarvis stores something, the notch says so for 3 s: "Remembered: you prefer Haiku for radar." "Forget that" undoes it.
+- When Wren stores something, the notch says so for 3 s: "Remembered: you prefer Haiku for radar." "Forget that" undoes it.
 - The Room's Memory panel lists everything, each item deletable and dated. Deleting a day's log also deletes what was learned from it.
 - **Private mode** ("off the record"): nothing is written to memory, logs or radar until "back on"; the reactor shows it.
 
 ### Undo
-- Every reversible action Jarvis takes offers Undo next to the result for at least 8 s, and acknowledges when the undo took effect.
+- Every reversible action Wren takes offers Undo next to the result for at least 8 s, and acknowledges when the undo took effect.
 
 ### Moments
 Each at most once per occasion, never in a call or a share, held for `motion.moment-hold` (7 s); hover holds.
@@ -628,7 +628,7 @@ A contract, not a goal. A component that breaks it isn't done.
 
 ## Lint
 
-`bin/jarvis-design-lint` checks the Swift sources against this file. Today's violations are recorded in `bin/jarvis-design-lint.baseline.json`, so it fails only on new ones.
+`bin/wren-design-lint` checks the Swift sources against this file. Today's violations are recorded in `bin/wren-design-lint.baseline.json`, so it fails only on new ones.
 
 | Rule | Fails on |
 |---|---|
@@ -638,9 +638,9 @@ A contract, not a goal. A component that breaks it isn't done.
 | `icon-button-label` | an icon-only `Button` without `accessibilityLabel` |
 | `theme-stale` | `Theme.swift` out of date with this file's tokens |
 
-- `bin/jarvis-design-tokens` regenerates `Theme.swift`; `--check` fails if it's stale or `enum Motion` drifted from `motion`; `--contrast` prints the contrast table.
-- `bin/jarvis-design-lint --update-baseline` re-records the baseline after you fix things (it only ever shrinks in review).
-- Pre-commit hook (not installed by default): see the comment at the top of `bin/jarvis-design-lint`.
+- `bin/wren-design-tokens` regenerates `Theme.swift`; `--check` fails if it's stale or `enum Motion` drifted from `motion`; `--contrast` prints the contrast table.
+- `bin/wren-design-lint --update-baseline` re-records the baseline after you fix things (it only ever shrinks in review).
+- Pre-commit hook (not installed by default): see the comment at the top of `bin/wren-design-lint`.
 
 ## Do's and Don'ts
 
@@ -666,5 +666,5 @@ A contract, not a goal. A component that breaks it isn't done.
 - **2026-11-25 · v7r.** Wing labels never truncate; one-line page headers; hairline rule; eyes peek at rest; album art in the wing; `Typo.answer/quote` and size constants (`titleSize`…); HeroRow/QuoteView/Chip/ReplyText off literal sizes. Lint baseline refreshed.
 - **2026-11-24 · v7 S2.** `Typo`, `IslandInk`, `IslandColor`, `fill1/2/3`, `rowHeight`, `pad`, `radius(outer:pad:)` added to `IslandMetrics`; `AnyTransition.contentIn` renamed `.islandIn`; `Motion.content` is `.smooth` on macOS 14; `stagger`, `hoverExit`, `dropClose` wired. One `IslandState` replaces every `Moment.now` call in a view body or the pointer poll. Real wings, an animated inner key-line, bubbles that emerge from behind the island, Home with NOW/NEXT/LAST on S3's cards, page dots in the header. Island Gallery added. Live-slot table replaced by the Moment ranking.
 - **2026-11-24 · v6 D0.** Motion tokens replaced per plans/v6-island.md §3 (`open` 0.42/0.80, `close` 0.45/1.0, new `interactive`, `content`, `stagger`, `hoverExit`, `dropClose`, `AnyTransition.contentIn`). Island sizes and radii moved to `IslandMetrics.swift`.
-- **2026-11-23 · v2.** Adopted Google Labs' DESIGN.md format: tokens in YAML front matter generating `Theme.swift` (`HUDColor`, `HUDInk`, `HUDType`, `HUDRadius`, `HUDSpace`); `enum Motion` documented as the motion token. Added Character, Surfaces (target six), component specs with states, Patterns (approval queue, confirmation, error, empty, memory receipt, undo, live slots), UI copy rules, the accessibility contract, budgets, `bin/jarvis-design-lint` with a baseline, and the contrast table. Type scale replaces "11–14.5 pt" (29 sizes in code) with eight steps, nothing under 10 pt. Night dimming gets a 0.5 floor after the contrast check found 3.8:1. All v1 identity rules, glass rules, moments and "Never" items carried over.
+- **2026-11-23 · v2.** Adopted Google Labs' DESIGN.md format: tokens in YAML front matter generating `Theme.swift` (`HUDColor`, `HUDInk`, `HUDType`, `HUDRadius`, `HUDSpace`); `enum Motion` documented as the motion token. Added Character, Surfaces (target six), component specs with states, Patterns (approval queue, confirmation, error, empty, memory receipt, undo, live slots), UI copy rules, the accessibility contract, budgets, `bin/wren-design-lint` with a baseline, and the contrast table. Type scale replaces "11–14.5 pt" (29 sizes in code) with eight steps, nothing under 10 pt. Night dimming gets a 0.5 floor after the contrast check found 3.8:1. All v1 identity rules, glass rules, moments and "Never" items carried over.
 - **2026-11-23 · v1.x.** Glass rules (one `Glass` component, always scrimmed, solid reading surfaces) and ambient-information rules (Phase 3).

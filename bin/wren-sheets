@@ -1,0 +1,163 @@
+#!/usr/bin/python3 -I
+"""Summarise the spreadsheets on this Mac for Wren's team/product knowledge.
+
+  wren-sheets [--days 180] [--max 60] [ROOT ...]
+
+Prints, per .xlsx/.csv file: path, modified date, sheet names, row counts, header row
+and up to 3 sample rows. Columns that look personal or sensitive (salary, CTC, phone,
+email, address, PAN, Aadhaar, bank, DOB, ...) are masked as ‹hidden›, and whole sheets
+that look like payroll registers are reduced to their headers. Reads files only; never
+writes. Pure standard library (xlsx is a zip of XML).
+"""
+import csv
+import os
+import re
+import sys
+import time
+import zipfile
+import xml.etree.ElementTree as ET
+
+HOME = os.path.expanduser("~")
+DEFAULT_ROOTS = [os.path.join(HOME, d) for d in ("Documents", "Desktop", "Downloads")]
+CLOUD = os.path.join(HOME, "Library", "CloudStorage")
+SKIP_DIRS = {"node_modules", ".git", "Library", ".Trash", "site-packages", "__pycache__", "venv", ".venv"}
+SENSITIVE = re.compile(
+    r"salary|ctc|gross|net ?pay|basic|hra|allowance|bonus|incentive|compensation|payout|"
+    r"phone|mobile|contact ?no|e-?mail|address|pin ?code|\bpan\b|aadha?ar|passport|"
+    r"bank|account ?(no|number)|ifsc|\buan\b|esic|\bpf\b|dob|date of birth|birth|"
+    r"gender|marital|religion|blood|medical|password|token|secret|rating|appraisal",
+    re.I)
+NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+RID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+
+def roots(argv):
+    if argv:
+        return argv
+    r = list(DEFAULT_ROOTS)
+    if os.path.isdir(CLOUD):
+        r += [os.path.join(CLOUD, d) for d in os.listdir(CLOUD)]
+    return r
+
+
+def find(rootlist, days, limit):
+    cutoff = time.time() - days * 86400
+    hits = []
+    for root in rootlist:
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+            if dirpath.count(os.sep) - root.count(os.sep) > 5:
+                dirs[:] = []
+            for f in files:
+                if f.startswith("~$") or not f.lower().endswith((".xlsx", ".xlsm", ".csv")):
+                    continue
+                p = os.path.join(dirpath, f)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                # Skip cloud placeholders (not downloaded) and anything huge.
+                if st.st_mtime < cutoff or st.st_size > 25_000_000 or getattr(st, "st_blocks", 1) == 0:
+                    continue
+                hits.append((st.st_mtime, p))
+    hits.sort(reverse=True)
+    return hits[:limit]
+
+
+def col_index(ref):
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group(0):
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def xlsx_sheets(path, max_rows=4):
+    with zipfile.ZipFile(path) as z:
+        names = set(z.namelist())
+        shared = []
+        if "xl/sharedStrings.xml" in names:
+            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", NS):
+                shared.append("".join(t.text or "" for t in si.iter(f"{{{NS['m']}}}t")))
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+        target = {r.get("Id"): r.get("Target") for r in rels}
+        for sh in wb.findall("m:sheets/m:sheet", NS):
+            t = target.get(sh.get(RID), "")
+            t = t.lstrip("/") if t.startswith("/") else "xl/" + t
+            if t not in names:
+                continue
+            rows, total = [], 0
+            for _, el in ET.iterparse(z.open(t)):
+                if el.tag != f"{{{NS['m']}}}row":
+                    continue
+                total += 1
+                if len(rows) < max_rows:
+                    vals = {}
+                    for c in el.findall("m:c", NS):
+                        v = c.find("m:v", NS)
+                        txt = v.text if v is not None else "".join(x.text or "" for x in c.iter(f"{{{NS['m']}}}t"))
+                        if c.get("t") == "s" and txt and txt.isdigit() and int(txt) < len(shared):
+                            txt = shared[int(txt)]
+                        vals[col_index(c.get("r", "A1"))] = (txt or "").strip()
+                    if vals:
+                        rows.append([vals.get(i, "") for i in range(max(vals) + 1)][:20])
+                el.clear()
+            yield sh.get("name"), total, rows
+
+
+def csv_sheet(path, max_rows=4):
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        rows, total = [], 0
+        for row in csv.reader(f):
+            total += 1
+            if len(rows) < max_rows:
+                rows.append([c.strip() for c in row][:20])
+    yield os.path.basename(path), total, rows
+
+
+def clip(v):
+    v = re.sub(r"\s+", " ", v)
+    return v[:40] + "…" if len(v) > 40 else v
+
+
+def render(path, mtime):
+    out = [f"## {path.replace(HOME, '~')}  (modified {time.strftime('%Y-%m-%d', time.localtime(mtime))})"]
+    sheets = xlsx_sheets(path) if path.lower().endswith((".xlsx", ".xlsm")) else csv_sheet(path)
+    for i, (name, total, rows) in enumerate(sheets):
+        if i >= 8:
+            out.append("- …more sheets")
+            break
+        if not rows:
+            out.append(f"- sheet '{name}': empty")
+            continue
+        header = rows[0]
+        masked = [bool(SENSITIVE.search(h)) for h in header]
+        out.append(f"- sheet '{name}': {total} rows; columns: " + " | ".join(clip(h) or "·" for h in header))
+        if sum(masked) >= 3:  # payroll/HR register: headers only
+            out.append("  (looks like a personal-data register; sample rows withheld)")
+            continue
+        for r in rows[1:]:
+            cells = ["‹hidden›" if (j < len(masked) and masked[j]) or "@" in c or re.fullmatch(r"[+\d][\d\s-]{8,}", c)
+                     else clip(c) for j, c in enumerate(r)]
+            out.append("  · " + " | ".join(cells))
+    return "\n".join(out)
+
+
+def main():
+    args = sys.argv[1:]
+    days, limit = 180, 60
+    if "--days" in args:
+        i = args.index("--days"); days = int(args[i + 1]); del args[i:i + 2]
+    if "--max" in args:
+        i = args.index("--max"); limit = int(args[i + 1]); del args[i:i + 2]
+    files = find(roots(args), days, limit)
+    print(f"# Spreadsheets modified in the last {days} days ({len(files)} shown)\n")
+    for mtime, p in files:
+        try:
+            print(render(p, mtime) + "\n")
+        except Exception as e:
+            print(f"## {p.replace(HOME, '~')}\n- unreadable: {type(e).__name__}\n")
+
+
+if __name__ == "__main__":
+    main()

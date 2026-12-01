@@ -1,24 +1,24 @@
 #!/bin/bash
-# Install Jarvis for the current user. Ships inside Jarvis.app/Contents/Resources/.
+# Install Wren for the current user. Ships inside Wren.app/Contents/Resources/.
 #
 #   install.sh                 full install: app, workspace, CLIs, deps, models, saver, LaunchAgents
-#   install.sh --dev PATH      point the CLIs and the app at a source checkout (e.g. ~/Projects/jarvis)
+#   install.sh --dev PATH      point the CLIs and the app at a source checkout (e.g. ~/Projects/wren)
 #                              instead of copying the bundled workspace
-#   --app-dir DIR              where Jarvis.app goes (default /Applications, else ~/Applications)
+#   --app-dir DIR              where Wren.app goes (default /Applications, else ~/Applications)
 #   --skip-app                 the app is already in place (used by the .pkg)
 #   --no-deps                  don't touch Homebrew or the Python voice environment
 #   --no-models                don't download speech / voice models
 #   --no-launchd               don't install the LaunchAgents
-#   --no-saver                 don't install the Jarvis Glow screen saver
-#   --no-open                  don't launch Jarvis at the end
+#   --no-saver                 don't install the Wren Glow screen saver
+#   --no-open                  don't launch Wren at the end
 #   --yes                      don't ask questions
 #
-# Safe to run again: every step checks what's there first. Your data in ~/.jarvis is never touched.
+# Safe to run again: every step checks what's there first. Your data in ~/.wren is never touched.
 set -euo pipefail
 
 SELF="$(cd "$(dirname "$0")" && pwd)"
-SRC_APP="$(cd "$SELF/../.." && pwd)"            # …/Jarvis.app
-[[ -d "$SRC_APP/Contents/MacOS" ]] || { echo "Run this from inside Jarvis.app/Contents/Resources." >&2; exit 1; }
+SRC_APP="$(cd "$SELF/../.." && pwd)"            # …/Wren.app
+[[ -d "$SRC_APP/Contents/MacOS" ]] || { echo "Run this from inside Wren.app/Contents/Resources." >&2; exit 1; }
 
 APP_DIR=""; SKIP_APP=0; DEV=""; DEPS=1; MODELS=1; LAUNCHD=1; SAVER=1; OPEN=1; YES=0
 while (( $# )); do
@@ -47,9 +47,9 @@ info() { printf '  %s%s%s\n' "$DIM" "$*" "$OFF"; }
 ask()  { (( YES )) && return 0; read -r -p "  $1 [Y/n] " a; [[ -z "$a" || "$a" =~ ^[Yy] ]]; }
 WARNINGS=()
 
-[[ "$(uname -s)" == Darwin ]] || { echo "Jarvis needs macOS." >&2; exit 1; }
+[[ "$(uname -s)" == Darwin ]] || { echo "Wren needs macOS." >&2; exit 1; }
 MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
-(( MACOS_MAJOR >= 13 )) || { echo "Jarvis needs macOS 13 or later." >&2; exit 1; }
+(( MACOS_MAJOR >= 13 )) || { echo "Wren needs macOS 13 or later." >&2; exit 1; }
 [[ "$(uname -m)" == arm64 ]] || warn "Built for Apple Silicon; lid taps and on-device models need an M-series Mac."
 [[ $EUID -ne 0 ]] || { echo "Run as your normal user, not root (the .pkg handles that for you)." >&2; exit 1; }
 
@@ -58,13 +58,13 @@ BREW="$(command -v brew || true)"
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 
 LOCAL_BIN="$HOME/.local/bin"
-SHARE="$HOME/.local/share/jarvis"
-SUPPORT="$HOME/Library/Application Support/Jarvis"
-MODELS_DIR="$HOME/Library/Application Support/ClaudeVoice/models"
+SHARE="$HOME/.local/share/wren"
+SUPPORT="$HOME/Library/Application Support/Wren"
+MODELS_DIR="$HOME/Library/Application Support/Wren/models"
 BUNDLE_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$SRC_APP/Contents/Info.plist")
 VERSION=$(cat "$SELF/VERSION" 2>/dev/null || echo dev)
 
-echo "${BOLD}Jarvis $VERSION${OFF} — installing for $(id -un)"
+echo "${BOLD}Wren $VERSION${OFF} — installing for $(id -un)"
 
 # ------------------------------------------------------------------ 1. the app
 step "App"
@@ -75,11 +75,11 @@ else
     if [[ -w /Applications ]]; then APP_DIR=/Applications; else APP_DIR="$HOME/Applications"; fi
   fi
   mkdir -p "$APP_DIR"
-  APP="$APP_DIR/Jarvis.app"
+  APP="$APP_DIR/Wren.app"
   if [[ "$SRC_APP" == "$APP" ]]; then
     ok "already in $APP_DIR"
   else
-    pkill -f "$APP/Contents/MacOS/ClaudeVoice" 2>/dev/null && { info "quit the running Jarvis"; sleep 1; } || true
+    pkill -f "$APP/Contents/MacOS/Wren" 2>/dev/null && { info "quit the running Wren"; sleep 1; } || true
     rm -rf "$APP"
     ditto "$SRC_APP" "$APP"
     xattr -dr com.apple.quarantine "$APP" 2>/dev/null || true
@@ -88,29 +88,32 @@ else
 fi
 RES="$APP/Contents/Resources"
 
-# The old standalone build shares Jarvis's bundle id; two copies confuse macOS permissions.
-for old in /Applications/ClaudeVoice.app "$HOME/Applications/ClaudeVoice.app"; do
+# The old standalone build shares Wren's bundle id; two copies confuse macOS permissions.
+for old in /Applications/Wren.app "$HOME/Applications/Wren.app"; do
   [[ -d "$old" ]] || continue
-  if [[ -t 0 ]] && (( ! YES )) && ask "Move the old $old to the Trash (Jarvis.app replaces it)?"; then
-    pkill -x ClaudeVoice 2>/dev/null || true
+  if [[ -t 0 ]] && (( ! YES )) && ask "Move the old $old to the Trash (Wren.app replaces it)?"; then
+    pkill -x Wren 2>/dev/null || true
     osascript -e "tell application \"Finder\" to delete POSIX file \"$old\"" >/dev/null 2>&1 \
       && ok "moved $old to the Trash" || warn "couldn't move $old; remove it yourself"
   else
-    warn "$old is still installed and shares Jarvis's permissions; quit it and move it to the Trash"
+    warn "$old is still installed and shares Wren's permissions; quit it and move it to the Trash"
   fi
 done
 
 # ------------------------------------------------------------------ 2. workspace
 step "Workspace"
 if [[ -n "$DEV" ]]; then
-  [[ -f "$DEV/runtime/CLAUDE.md" && -d "$DEV/bin" ]] || { echo "$DEV doesn't look like a Jarvis checkout." >&2; exit 1; }
+  [[ -f "$DEV/runtime/CLAUDE.md" && -d "$DEV/bin" ]] || { echo "$DEV doesn't look like a Wren checkout." >&2; exit 1; }
   # Voice Claude runs from a folder OUTSIDE the checkout: Claude Code also loads every parent CLAUDE.md,
   # and the checkout's root CLAUDE.md is the coding guide. Symlinks keep edits to runtime/ live.
-  WS="$HOME/.jarvis/workspace"
+  WS="$HOME/.wren/workspace"
   mkdir -p "$WS/.claude"
-  for f in CLAUDE.md voice-settings.json jarvis-mcp.json .claude/settings.json; do
+  for f in CLAUDE.md voice-settings.json .claude/settings.json; do
     ln -sfn "$DEV/runtime/$f" "$WS/$f"
   done
+  # The MCP config names absolute paths, so it's a filled-in copy rather than a link.
+  rm -f "$WS/wren-mcp.json"
+  sed "s#__WREN_HOME__#${HOME}#g" "$DEV/runtime/wren-mcp.json" > "$WS/wren-mcp.json"
   ln -sfn "$DEV/bin" "$WS/bin"
   ln -sfn "$DEV/lib" "$WS/lib"
   ln -sfn "$DEV/launchd" "$WS/launchd"
@@ -120,9 +123,9 @@ else
   WS="$SUPPORT/workspace"
   mkdir -p "$WS"
   # Keep the user's own local overrides across upgrades.
-  rsync -a --delete --exclude '.claude/settings.local.json' "$RES/jarvis/" "$WS/"
-  grep -rlI --null -F "__JARVIS_HOME__" "$WS" | while IFS= read -r -d '' f; do
-    LC_ALL=C sed -i '' "s#__JARVIS_HOME__#${HOME}#g" "$f"
+  rsync -a --delete --exclude '.claude/settings.local.json' "$RES/wren/" "$WS/"
+  grep -rlI --null -F "__WREN_HOME__" "$WS" | while IFS= read -r -d '' f; do
+    LC_ALL=C sed -i '' "s#__WREN_HOME__#${HOME}#g" "$f"
   done
   chmod 755 "$WS"/bin/*
   ok "copied to $WS"
@@ -132,24 +135,24 @@ fi
 step "Command-line tools"
 link() {  # link TARGET LINKNAME — back up a real file that's in the way
   local target="$1" name="$2"
-  if [[ -e "$name" && ! -L "$name" ]]; then mv "$name" "$name.pre-jarvis.bak"; info "backed up $name"; fi
+  if [[ -e "$name" && ! -L "$name" ]]; then mv "$name" "$name.pre-wren.bak"; info "backed up $name"; fi
   ln -sfn "$target" "$name"
 }
 mkdir -p "$LOCAL_BIN" "$SHARE"
 n=0
 for f in "$WS"/bin/*; do link "$f" "$LOCAL_BIN/$(basename "$f")"; n=$((n+1)); done
-link "$WS/lib/jarvis_common.py" "$SHARE/jarvis_common.py"
-cat > "$SHARE/jarvis-vision" <<EOF
+link "$WS/lib/wren_common.py" "$SHARE/wren_common.py"
+cat > "$SHARE/wren-vision" <<EOF
 #!/bin/zsh
-# Open the "Jarvis for Work" vision page bundled in Jarvis.app.
+# Open the "Wren for Work" vision page bundled in Wren.app.
 exec open "$RES/vision/index.html"
 EOF
-chmod 755 "$SHARE/jarvis-vision"; link "$SHARE/jarvis-vision" "$LOCAL_BIN/jarvis-vision"
-ok "$n tools + jarvis-vision linked into $LOCAL_BIN"
+chmod 755 "$SHARE/wren-vision"; link "$SHARE/wren-vision" "$LOCAL_BIN/wren-vision"
+ok "$n tools + wren-vision linked into $LOCAL_BIN"
 case ":$PATH:" in *":$LOCAL_BIN:"*) ;; *) warn "add $LOCAL_BIN to your PATH (e.g. in ~/.zshrc)";; esac
-mkdir -p "$HOME/.jarvis"/{memory,knowledge,state,preflight,models}
-chmod 700 "$HOME/.jarvis"
-ok "~/.jarvis ready (private, 700)"
+mkdir -p "$HOME/.wren"/{memory,knowledge,state,preflight,models}
+chmod 700 "$HOME/.wren"
+ok "~/.wren ready (private, 700)"
 
 # ------------------------------------------------------------------ 4. dependencies
 if (( DEPS )); then
@@ -196,8 +199,8 @@ if (( DEPS )); then
   fi
 
   command -v claude >/dev/null && ok "Claude Code CLI: $(command -v claude)" \
-    || warn "Claude Code CLI not found: install it (https://claude.com/claude-code) and sign in; Jarvis answers through it"
-  command -v peekaboo >/dev/null && ok "Peekaboo present" || warn "optional: Peekaboo (lets Jarvis see and operate the screen)"
+    || warn "Claude Code CLI not found: install it (https://claude.com/claude-code) and sign in; Wren answers through it"
+  command -v peekaboo >/dev/null && ok "Peekaboo present" || warn "optional: Peekaboo (lets Wren see and operate the screen)"
   [[ -d /Applications/meetily.app ]] && ok "Meetily present" || warn "optional: Meetily (meeting transcripts)"
 fi
 
@@ -224,25 +227,25 @@ if (( MODELS )); then
         "$SHARE/models/wespeaker-resnet34-LM.onnx"                                        # 27 MB, voiceprint
   fetch "https://github.com/livekit/livekit-wakeword/releases/download/v2.1.0/hey_jarvis.onnx" \
         "$SHARE/models/hey_jarvis.onnx"                                                   # 7 MB, "Hey Jarvis"
-  info "on-device brain (optional): drop a Qwen GGUF in ~/.jarvis/models, or let Meetily download its summary model"
+  info "on-device brain (optional): drop a Qwen GGUF in ~/.wren/models, or let Meetily download its summary model"
   if command -v npm >/dev/null; then
-    info "Jev Browser (fast web for jarvis-web)"
+    info "Jev Browser (fast web for wren-web)"
     mkdir -p "$SHARE/jev-browser" && ( cd "$SHARE/jev-browser" && { [[ -f package.json ]] || npm init -y >/dev/null; } \
       && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --no-audit --no-fund @jkudish/jev-browser@0.8.13 >/dev/null ) \
-      && ok "jev-browser" || warn "jev-browser didn't install; jarvis-web will be unavailable"
+      && ok "jev-browser" || warn "jev-browser didn't install; wren-web will be unavailable"
   else
-    warn "npm not found: skipping Jev Browser (jarvis-web). brew install node, then re-run."
+    warn "npm not found: skipping Jev Browser (wren-web). brew install node, then re-run."
   fi
 fi
 
 # ------------------------------------------------------------------ 6. screen saver
 if (( SAVER )); then
-  step "Jarvis Glow screen saver"
-  DEST="$HOME/Library/Screen Savers/JarvisGlow.saver"
+  step "Wren Glow screen saver"
+  DEST="$HOME/Library/Screen Savers/WrenGlow.saver"
   SNAP="$DEST/Contents/Resources/snapshot.json"; TMP_SNAP=""
   [[ -f "$SNAP" ]] && { TMP_SNAP="$(mktemp)"; cp "$SNAP" "$TMP_SNAP"; }
   mkdir -p "$HOME/Library/Screen Savers"
-  rm -rf "$DEST"; ditto "$RES/JarvisGlow.saver" "$DEST"
+  rm -rf "$DEST"; ditto "$RES/WrenGlow.saver" "$DEST"
   [[ -n "$TMP_SNAP" ]] && { mv "$TMP_SNAP" "$SNAP"; }
   ok "installed (choose it in System Settings → Screen Saver)"
 fi
@@ -253,10 +256,10 @@ if (( LAUNCHD )); then
   LA="$HOME/Library/LaunchAgents"; mkdir -p "$LA"
   for plist in "$WS"/launchd/*.plist; do
     label="$(basename "$plist" .plist)"
-    if [[ "$label" == com.jarvis.screenpipe && ! -d "$HOME/Applications/JarvisScreenpipe.app" ]]; then
+    if [[ "$label" == io.github.sir-ad.wren.screenpipe && ! -d "$HOME/Applications/WrenScreenpipe.app" ]]; then
       info "skipping $label (screenpipe isn't installed)"; continue
     fi
-    sed "s#__JARVIS_HOME__#${HOME}#g" "$plist" > "$LA/$label.plist"
+    sed "s#__WREN_HOME__#${HOME}#g" "$plist" > "$LA/$label.plist"
     plutil -lint -s "$LA/$label.plist" || { warn "$label.plist is invalid"; continue; }
     # bootout returns before the job is gone; bootstrapping too soon fails with "5: Input/output error".
     launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -267,14 +270,14 @@ if (( LAUNCHD )); then
     done
     (( loaded )) && ok "$label loaded" || warn "couldn't load $label: launchctl bootstrap gui/$(id -u) $LA/$label.plist"
   done
-  mkdir -p "$HOME/.jarvis/preflight"
+  mkdir -p "$HOME/.wren/preflight"
 fi
 
 # ------------------------------------------------------------------ 8. point the app at the workspace
 step "Settings"
 cur="$(defaults read "$BUNDLE_ID" projectDir 2>/dev/null || true)"
 if [[ -n "$DEV" || -z "$cur" || ! -d "$cur" || "$cur" == "$HOME" ]]; then
-  defaults write "$BUNDLE_ID" projectDir -string "$WS"; ok "Jarvis works from $WS"
+  defaults write "$BUNDLE_ID" projectDir -string "$WS"; ok "Wren works from $WS"
 else
   ok "keeping your project folder $cur (change it from the menu)"
 fi
@@ -282,16 +285,16 @@ fi
   && defaults write "$BUNDLE_ID" whisperModel -string "$MODELS_DIR/ggml-base.en.bin" || true
 
 # ------------------------------------------------------------------ done
-(( OPEN )) && { open "$APP" && ok "Jarvis launched"; } || true
+(( OPEN )) && { open "$APP" && ok "Wren launched"; } || true
 
 cat <<EOF
 
-${BOLD}Jarvis is installed.${OFF} First run, once:
+${BOLD}Wren is installed.${OFF} First run, once:
   1. Allow ${BOLD}Microphone${OFF} and ${BOLD}Accessibility${OFF} when asked
      (System Settings → Privacy & Security → Accessibility → add $APP).
   2. System Settings → Keyboard → "Press 🌐 key to" → ${BOLD}Do Nothing${OFF} (fn dictation).
   3. Hold ${BOLD}Right ⌥${OFF} and ask something, or say "Hey Jarvis".
-  Menu → ${BOLD}Jarvis Vision…${OFF} (or ${BOLD}jarvis-vision${OFF}) opens the concept page.
+  Menu → ${BOLD}Wren Vision…${OFF} (or ${BOLD}wren-vision${OFF}) opens the concept page.
   Uninstall: $RES/uninstall.sh
 EOF
 if (( ${#WARNINGS[@]} )); then

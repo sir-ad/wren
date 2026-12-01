@@ -1,14 +1,14 @@
 #!/bin/bash
-# Build ClaudeVoice.app (menu-bar push-to-talk for Claude Code)
+# Build Wren.app (menu-bar push-to-talk for Claude Code)
 set -euo pipefail
 cd "$(dirname "$0")"
 
 swift build -c release
 
-APP=ClaudeVoice.app
+APP=Wren.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp .build/release/ClaudeVoice "$APP/Contents/MacOS/ClaudeVoice"
+cp .build/release/Wren "$APP/Contents/MacOS/Wren"
 cp Info.plist "$APP/Contents/Info.plist"
 # Ad-hoc signatures default to a cdhash requirement, so every rebuild looked like a new app
 # to macOS and silently lost its Accessibility grant (dictation stopped typing). Pin the

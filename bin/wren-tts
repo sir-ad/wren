@@ -1,0 +1,130 @@
+#!/usr/bin/python3 -I
+"""Wren neural voice: Kokoro-82M (Apache-2.0) via kokoro-onnx, fully local.
+
+Long-lived worker started by Wren. Reads one JSON request per line on stdin:
+  {"text": "...", "out": "/path/file.wav", "voice": "af_heart", "speed": 1.0, "pause": 0.3}
+and answers one JSON line on stdout: {"ok": true} or {"ok": false, "error": "..."}.
+`pause` appends that many seconds of silence (breathing room between sentences).
+
+  wren-tts --say "Hello there"      # quick listen test (plays with afplay)
+  wren-tts --voices                 # list voice names
+"""
+
+# Runs inside Wren's voice environment (Kokoro, openWakeWord, ONNX Runtime). Started by /usr/bin/python3, it re-launches
+# itself with the venv's Python, so the script works from an installed workspace or straight from a checkout.
+import os as _os, sys as _sys  # noqa: E401
+_VENV = _os.path.expanduser("~/.local/share/wren/tts-venv")
+if _os.path.realpath(_sys.prefix) != _os.path.realpath(_VENV):
+    _py = _os.path.join(_VENV, "bin", "python")
+    if not _os.access(_py, _os.X_OK):
+        _sys.exit("Wren's voice environment is missing (%s). Run ./install again." % _VENV)
+    _os.execv(_py, [_py, "-I", _os.path.abspath(__file__)] + _sys.argv[1:])
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+HOME = os.path.expanduser("~")
+MODEL_DIR = os.path.join(HOME, ".local/share/wren/kokoro")
+MODEL = os.path.join(MODEL_DIR, "kokoro-v1.0.int8.onnx")
+VOICES = os.path.join(MODEL_DIR, "voices-v1.0.bin")
+DEFAULT_VOICE = os.environ.get("WREN_VOICE", "wren")
+IDLE_EXIT = 600      # seconds without a request → exit (the app restarts it when you next talk)
+THREADS = 4          # cap CPU threads: speech stays faster than real time without pinning every core
+
+os.umask(0o077)
+
+
+def load():
+    import numpy as np  # noqa: F401  (kokoro needs it; fail early if missing)
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = THREADS
+    opts.inter_op_num_threads = 1
+    opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    session = ort.InferenceSession(MODEL, sess_options=opts, providers=["CPUExecutionProvider"])
+    return Kokoro.from_session(session, VOICES)
+
+
+# The Wren voice: a frozen blend of Kokoro's British males. George gives authority,
+# Fable warmth. Speed slightly above 1 sounds competent; tight pauses keep it crisp.
+BLEND = {"bm_george": 0.65, "bm_fable": 0.35}
+WREN_SPEED = 1.08
+_blend_cache = {}
+
+
+def voice_vector(k, voice):
+    import numpy as np
+    if voice != "wren":
+        return voice
+    if "wren" not in _blend_cache:
+        _blend_cache["wren"] = sum(w * k.get_voice_style(v) for v, w in BLEND.items()).astype(np.float32)
+    return _blend_cache["wren"]
+
+
+def synth(k, text, out, voice, speed, pause):
+    import numpy as np
+    import soundfile as sf
+    voices = k.get_voices()
+    if voice != "wren" and voice not in voices:
+        voice = DEFAULT_VOICE if DEFAULT_VOICE in voices else "af_heart"
+    lang = "en-gb" if voice.startswith("b") or voice == "wren" else "en-us"
+    spd = WREN_SPEED * float(speed) if voice == "wren" else float(speed)
+    samples, rate = k.create(text, voice=voice_vector(k, voice), speed=spd, lang=lang,
+                             trim=True, sentence_pause=0.15, clause_pause=0.06)
+    # Trim any leftover leading silence (dead air before the first word feels slow).
+    thr = 0.01 * float(np.max(np.abs(samples)) or 1)
+    idx = np.argmax(np.abs(samples) > thr) if np.any(np.abs(samples) > thr) else 0
+    samples = samples[max(0, idx - int(rate * 0.02)):]
+    if pause > 0:
+        samples = np.concatenate([samples, np.zeros(int(rate * min(pause, 2.0)), dtype=samples.dtype)])
+    sf.write(out, samples, rate)
+
+
+def serve():
+    import select
+    k = load()
+    print(json.dumps({"ok": True, "ready": True}), flush=True)
+    while True:
+        ready, _, _ = select.select([sys.stdin], [], [], IDLE_EXIT)
+        if not ready:
+            return  # idle: free the model's memory
+        line = sys.stdin.readline()
+        if not line:
+            return  # app closed the pipe
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+            text = str(req.get("text", "")).strip()[:1200]
+            out = str(req["out"])
+            if not text or not out.endswith(".wav"):
+                raise ValueError("bad request")
+            synth(k, text, out, str(req.get("voice") or DEFAULT_VOICE),
+                  float(req.get("speed", 1.0)), float(req.get("pause", 0)))
+            print(json.dumps({"ok": True}), flush=True)
+        except Exception as e:  # keep serving; the app falls back to the system voice
+            print(json.dumps({"ok": False, "error": str(e)[:200]}), flush=True)
+
+
+def main():
+    args = sys.argv[1:]
+    if args[:1] == ["--voices"]:
+        print("\n".join(sorted(load().get_voices())))
+    elif args[:1] == ["--say"]:
+        text = " ".join(args[1:]) or "Hi, I'm Wren. Your next meeting starts in ten minutes."
+        voice = os.environ.get("WREN_VOICE", DEFAULT_VOICE)
+        fd, out = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        synth(load(), text, out, voice, 1.0, 0)
+        subprocess.run(["/usr/bin/afplay", out])
+        os.unlink(out)
+    else:
+        serve()
+
+
+if __name__ == "__main__":
+    main()

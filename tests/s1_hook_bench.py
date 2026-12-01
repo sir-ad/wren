@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Time `jarvis-agent hook` end to end (interpreter start included) on a temporary HOME.
+"""Time `wren-agent hook` end to end (interpreter start included) on a temporary HOME.
 
     python3 tests/s1_hook_bench.py [N=200]
 
@@ -8,11 +8,11 @@ fails (exit 1) when wall p95 >= 60 ms (a busy machine inflates it; the CPU line 
 """
 import json, os, resource, statistics, subprocess, sys, tempfile, time
 
-AGENT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "jarvis-agent")
+AGENT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "bin", "wren-agent")
 
 
 def main(n):
-    home = tempfile.mkdtemp(prefix="jarvis-bench-")
+    home = tempfile.mkdtemp(prefix="wren-bench-")
     env = {"HOME": home, "PATH": "/usr/bin:/bin"}
     os.makedirs(os.path.join(home, ".claude", "projects"), exist_ok=True)
     transcript = os.path.join(home, ".claude", "projects", "t.jsonl")
@@ -39,7 +39,7 @@ def main(n):
         times.append((time.perf_counter() - t) * 1000)
         r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
         cpus.append((r1.ru_utime + r1.ru_stime - r0.ru_utime - r0.ru_stime) * 1000)
-        with open(os.path.join(home, ".jarvis", "state", "agents.json")) as f:
+        with open(os.path.join(home, ".wren", "state", "agents.json")) as f:
             rows = {e["session_id"]: e for e in json.load(f)}
         if sid not in rows or rows[sid].get("ts", 0) < int(time.time()) - 5:
             bad += 1

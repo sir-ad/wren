@@ -30,7 +30,7 @@ run() {  # run <label> <cmd…>: quiet on success, show output on failure
   if out="$("$@" 2>&1)"; then pass "$label"; else fail "$label"; printf '%s\n' "$out" | tail -40 | sed 's/^/      /'; fi
 }
 
-echo "Jarvis checks ($ROOT)"
+echo "Wren checks ($ROOT)"
 
 # ---- Python: every script must parse on /usr/bin/python3 (3.9), except the ones pinned to the TTS venv.
 py_check() {
@@ -44,7 +44,7 @@ py_check() {
     fi
     "$interp" -I -c 'import ast,sys; p=sys.argv[1]; ast.parse(open(p, encoding="utf-8").read(), p)' "$f" || bad=1
   done < <(
-    for f in bin/* lib/*.py tests/*.py claude-voice/macapp/eval/*/*.py; do
+    for f in bin/* lib/*.py tests/*.py app/macapp/eval/*/*.py; do
       [[ -f "$f" ]] || continue
       [[ "$f" == *.py ]] && { echo "$f"; continue; }
       head -1 "$f" | grep -q python && echo "$f"
@@ -57,7 +57,7 @@ run "Python parses on 3.9" py_check
 # ---- Shell syntax.
 sh_check() {
   local bad=0 f first
-  for f in bin/* scripts/* scripts/hooks/* packaging/*.sh packaging/*.command saver/build.sh claude-voice/macapp/build.sh; do
+  for f in bin/* scripts/* scripts/hooks/* packaging/*.sh packaging/*.command saver/build.sh app/macapp/build.sh; do
     [[ -f "$f" ]] || continue
     first="$(head -1 "$f")"
     case "$first" in
@@ -71,12 +71,12 @@ run "Shell syntax" sh_check
 
 # ---- Node.
 if command -v node >/dev/null; then
-  run "Node syntax (jarvis-web)" node --check bin/jarvis-web
+  run "Node syntax (wren-web)" node --check bin/wren-web
 fi
 
 # ---- Design system and generated code.
-run "Theme.swift matches DESIGN.md" bin/jarvis-design-tokens --check
-run "Design lint (no new violations)" bin/jarvis-design-lint
+run "Theme.swift matches DESIGN.md" bin/wren-design-tokens --check
+run "Design lint (no new violations)" bin/wren-design-lint
 run "Sensitive list synced into Memory.swift" /usr/bin/python3 -I lib/sync-sensitive.py --check
 
 # ---- Tests.
@@ -90,10 +90,10 @@ fi
 
 # ---- Swift build.
 if (( BUILD )); then
-  log="$(mktemp -t jarvis-build)"
-  if (cd claude-voice && /usr/bin/lockf -k /tmp/claude-voice-build.lock make app) >"$log" 2>&1; then
+  log="$(mktemp -t wren-build)"
+  if (cd app && /usr/bin/lockf -k /tmp/wren-build.lock make app) >"$log" 2>&1; then
     pass "Swift build"
-    changed="$(cd claude-voice && { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | grep '\.swift$' | xargs -n1 basename 2>/dev/null | sort -u)"
+    changed="$(cd app && { git diff --name-only HEAD; git ls-files --others --exclude-standard; } | grep '\.swift$' | xargs -n1 basename 2>/dev/null | sort -u)"
     warn=""
     if [[ -n "$changed" ]]; then
       warn="$(grep 'warning:' "$log" | grep -F -f <(sed 's|^|/|' <<<"$changed") | sort -u)"

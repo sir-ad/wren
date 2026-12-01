@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""S2 meeting/knowledge tests: the `jarvis-kb search --json` shape that MeetingIntel.kbContext parses (F03).
+"""S2 meeting/knowledge tests: the `wren-kb search --json` shape that MeetingIntel.kbContext parses (F03).
 A temporary HOME holds a tiny knowledge base, so the real index is never read or rebuilt. No network, no Jev,
 no embedding server (the temp HOME has no model, so search falls back to BM25).
 
     python3 tests/s2_meeting_test.py
 
 The Swift side (parse, cosine floor, de-duplication) is `MeetingIntel.kbParseSelfTest()`, run by
-`ClaudeVoice --meeting-check`.
+`Wren --meeting-check`.
 """
 import importlib.machinery, importlib.util, json, os, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
-KB = os.path.join(ROOT, "bin", "jarvis-kb")
+KB = os.path.join(ROOT, "bin", "wren-kb")
 KEYS = {"file", "title", "heading", "snippet", "cos", "jev"}
 TOP = {"results", "answerable", "best", "source", "reranked"}
 
@@ -34,8 +34,8 @@ def load_kb(home):
     old = os.environ.get("HOME")
     os.environ["HOME"] = home
     try:
-        loader = importlib.machinery.SourceFileLoader("jarvis_kb", KB)
-        spec = importlib.util.spec_from_loader("jarvis_kb", loader)
+        loader = importlib.machinery.SourceFileLoader("wren_kb", KB)
+        spec = importlib.util.spec_from_loader("wren_kb", loader)
         mod = importlib.util.module_from_spec(spec)
         loader.exec_module(mod)
         return mod
@@ -51,7 +51,7 @@ class FormatJsonCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.kb = load_kb(tempfile.mkdtemp(prefix="jarvis-s2-"))
+        cls.kb = load_kb(tempfile.mkdtemp(prefix="wren-s2-"))
 
     def res(self, score, **extra):
         r = {"file": "docs/a.md", "title": "T", "heading": "H", "score": score, "snippet": "snip", "cand_rank": 1}
@@ -98,8 +98,8 @@ class CliCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.home = tempfile.mkdtemp(prefix="jarvis-s2-")
-        docs = os.path.join(cls.home, ".jarvis", "help-kb", "docusauras", "docs")
+        cls.home = tempfile.mkdtemp(prefix="wren-s2-")
+        docs = os.path.join(cls.home, ".wren", "kb", "docs")
         os.makedirs(docs)
         with open(os.path.join(docs, "regularization.md"), "w") as f:
             f.write(DOC)
@@ -136,7 +136,7 @@ class CliCase(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)["results"], [])
 
     def test_missing_kb_still_prints_json(self):
-        empty = tempfile.mkdtemp(prefix="jarvis-s2-")
+        empty = tempfile.mkdtemp(prefix="wren-s2-")
         r = subprocess.run(["/usr/bin/python3", KB, "search", "x", "--json", "--no-rerank"], capture_output=True, text=True,
                            env={"HOME": empty, "PATH": "/usr/bin:/bin"}, timeout=60)
         self.assertEqual(r.returncode, 1)

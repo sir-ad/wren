@@ -5,7 +5,7 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$(realpath "$0")")/../.." && pwd)"
 
 staged="$(git diff --cached --name-only)"
-if grep -qE '(jarvis-dream|jarvis-agent|jarvis-do|sensitive\.txt|Memory\.swift|AgentWatch\.swift|^tests/)' <<<"$staged"; then
+if grep -qE '(wren-dream|wren-agent|wren-do|sensitive\.txt|Memory\.swift|AgentWatch\.swift|^tests/)' <<<"$staged"; then
   exec "$ROOT/scripts/check"
 fi
 exec "$ROOT/scripts/check" --fast

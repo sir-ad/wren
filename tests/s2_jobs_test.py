@@ -8,18 +8,18 @@ import datetime, importlib.machinery, importlib.util, io, json, os, subprocess, 
 from contextlib import redirect_stderr, redirect_stdout
 
 ROOT = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..")
-RADAR = os.path.join(ROOT, "bin", "jarvis-radar")
-COMMON = os.path.join(ROOT, "lib", "jarvis_common.py")
-PREFLIGHT = os.path.join(ROOT, "bin", "jarvis-preflight")
-DEBRIEF = os.path.join(ROOT, "bin", "jarvis-debrief")
-LEARN = os.path.join(ROOT, "bin", "jarvis-learn")
+RADAR = os.path.join(ROOT, "bin", "wren-radar")
+COMMON = os.path.join(ROOT, "lib", "wren_common.py")
+PREFLIGHT = os.path.join(ROOT, "bin", "wren-preflight")
+DEBRIEF = os.path.join(ROOT, "bin", "wren-debrief")
+LEARN = os.path.join(ROOT, "bin", "wren-learn")
 
 
 def load_module(path, name, home):
-    """Import a script with HOME pointing at `home`. jarvis_common is reloaded too, so the scripts see the temp HOME."""
+    """Import a script with HOME pointing at `home`. wren_common is reloaded too, so the scripts see the temp HOME."""
     old = os.environ.get("HOME")
     os.environ["HOME"] = home
-    sys.modules.pop("jarvis_common", None)
+    sys.modules.pop("wren_common", None)
     sys.path.insert(0, os.path.join(ROOT, "lib"))
     try:
         loader = importlib.machinery.SourceFileLoader(name, path)
@@ -82,8 +82,8 @@ class RadarBackoffCase(unittest.TestCase):
     """Audit F01: a failing scan or pulse must not be re-spawned by the minute tick."""
 
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
-        self.r = load_module(RADAR, "jarvis_radar_t", self.home)
+        self.home = tempfile.mkdtemp(prefix="wren-s2-")
+        self.r = load_module(RADAR, "wren_radar_t", self.home)
         self.clock = WEDNESDAY_10AM
         self.r.now = lambda: self.clock
         self.r.user_active = lambda: True
@@ -154,18 +154,18 @@ class RadarBackoffCase(unittest.TestCase):
 
 
 class RunClaudeCase(unittest.TestCase):
-    """jarvis_common.run_claude against a fake claude: flags, error classes, health and cost files."""
+    """wren_common.run_claude against a fake claude: flags, error classes, health and cost files."""
 
     TOOLS = ["mcp__claude_ai_Microsoft_365__outlook_calendar_search", "WebSearch"]
 
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
-        self.c = load_module(COMMON, "jarvis_common_t", self.home)
+        self.home = tempfile.mkdtemp(prefix="wren-s2-")
+        self.c = load_module(COMMON, "wren_common_t", self.home)
         install_fake_claude(self.home, "ok")
-        self.health = os.path.join(self.home, ".jarvis", "state", "claude-health.json")
-        self.cost = os.path.join(self.home, ".jarvis", "state", "claude-cost.jsonl")
-        os.makedirs(os.path.join(self.home, ".jarvis", "workspace"))
-        self.settings = os.path.join(self.home, ".jarvis", "workspace", "voice-settings.json")
+        self.health = os.path.join(self.home, ".wren", "state", "claude-health.json")
+        self.cost = os.path.join(self.home, ".wren", "state", "claude-cost.jsonl")
+        os.makedirs(os.path.join(self.home, ".wren", "workspace"))
+        self.settings = os.path.join(self.home, ".wren", "workspace", "voice-settings.json")
         with open(self.settings, "w") as f:
             f.write("{}")
 
@@ -192,13 +192,13 @@ class RunClaudeCase(unittest.TestCase):
         self.assertIn("--no-session-persistence", self.argv())
         self.assertEqual(self.flag("--model"), "haiku")
         self.assertEqual(os.path.realpath(read_file(self.home, "cwd.txt").strip()),
-                         os.path.realpath(os.path.join(self.home, ".jarvis", "work")))
-        self.assertIn("JARVIS_INTERNAL=1", read_file(self.home, "env.txt"))
+                         os.path.realpath(os.path.join(self.home, ".wren", "work")))
+        self.assertIn("WREN_INTERNAL=1", read_file(self.home, "env.txt"))
         self.assertNotIn("CLAUDE_CODE_PROMPT_CACHE_TTL", read_file(self.home, "env.txt"))
         h = json.load(open(self.health))
         self.assertTrue(h["jobs"]["prep"]["last_ok"])
         self.assertIsNone(h["jobs"]["prep"]["error_class"])
-        row = json.loads(read_file(self.home, ".jarvis/state/claude-cost.jsonl"))
+        row = json.loads(read_file(self.home, ".wren/state/claude-cost.jsonl"))
         self.assertEqual({k: row[k] for k in ("job", "model", "in", "cw", "cr", "out", "usd", "turns")},
                          {"job": "prep", "model": "haiku", "in": 12, "cw": 3400, "cr": 560, "out": 88,
                           "usd": 0.0421, "turns": 3})
@@ -260,7 +260,7 @@ class RunClaudeCase(unittest.TestCase):
         h = self.expect_failure("budget", "other")
         self.assertIsNone(h.get("blocked_until"))
         self.assertIsNone(self.c.claude_blocked("scan"))
-        self.assertEqual(json.loads(read_file(self.home, ".jarvis/state/claude-cost.jsonl"))["usd"], 0.41)
+        self.assertEqual(json.loads(read_file(self.home, ".wren/state/claude-cost.jsonl"))["usd"], 0.41)
 
     def test_a_connector_warning_does_not_block_every_job(self):
         h = self.expect_failure("warn", "other")
@@ -317,7 +317,7 @@ class RunClaudeCase(unittest.TestCase):
 
 def block_claude(home, job="agenda", error_class="auth", minutes=30):
     until = (datetime.datetime.now().astimezone() + datetime.timedelta(minutes=minutes)).isoformat(timespec="seconds")
-    path = os.path.join(home, ".jarvis", "state", "claude-health.json")
+    path = os.path.join(home, ".wren", "state", "claude-health.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as f:
         json.dump({"error_class": error_class, "blocked_until": until,
@@ -335,8 +335,8 @@ class PreflightOutageCase(unittest.TestCase):
     """Audit F02: with the login expired, a day of minute ticks costs one spawn and one log line per backoff window."""
 
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
-        self.p = load_module(PREFLIGHT, "jarvis_preflight_t", self.home)
+        self.home = tempfile.mkdtemp(prefix="wren-s2-")
+        self.p = load_module(PREFLIGHT, "wren_preflight_t", self.home)
         install_fake_claude(self.home, "auth")
         self.clock = datetime.datetime(2026, 12, 2, 10, 0).astimezone()
         self.p.now_local = lambda: self.clock
@@ -349,7 +349,7 @@ class PreflightOutageCase(unittest.TestCase):
 
     def log_lines(self):
         try:
-            return read_file(self.home, ".jarvis/preflight/preflight.log").strip().split("\n")
+            return read_file(self.home, ".wren/preflight/preflight.log").strip().split("\n")
         except OSError:
             return []
 
@@ -421,8 +421,8 @@ class PreflightOutageCase(unittest.TestCase):
         meeting = {"id": "evt-2", "title": "Design review", "start": (end - datetime.timedelta(minutes=30)).isoformat(),
                    "end": end.isoformat()}
         self.p.write_json(self.p.DEBRIEFED, {"evt-2": {"tries": 3, "last_try": self.clock.isoformat()}})
-        os.makedirs(os.path.join(self.home, ".jarvis", "state"))
-        with open(os.path.join(self.home, ".jarvis", "state", "claude-health.json"), "w") as f:
+        os.makedirs(os.path.join(self.home, ".wren", "state"))
+        with open(os.path.join(self.home, ".wren", "state", "claude-health.json"), "w") as f:
             json.dump({"jobs": {"debrief": {"error_class": "limit"}}}, f)
         self.p.debrief_after_meetings([meeting], self.clock)
         self.assertIn("Claude failed (limit)", self.log_lines()[-1])
@@ -447,11 +447,11 @@ def read_json_file(path):
 
 class OtherJobsOutageCase(unittest.TestCase):
     def setUp(self):
-        self.home = tempfile.mkdtemp(prefix="jarvis-s2-")
+        self.home = tempfile.mkdtemp(prefix="wren-s2-")
         install_fake_claude(self.home, "auth")
 
     def test_radar_due_is_quiet_while_claude_is_blocked(self):
-        r = load_module(RADAR, "jarvis_radar_t2", self.home)
+        r = load_module(RADAR, "wren_radar_t2", self.home)
         r.now = lambda: WEDNESDAY_10AM
         r.user_active = lambda: True
         self.assertEqual(r.due(), "pulse")
@@ -459,7 +459,7 @@ class OtherJobsOutageCase(unittest.TestCase):
         self.assertEqual(r.due(), "")
 
     def test_radar_show_admits_a_stale_scan(self):
-        r = load_module(RADAR, "jarvis_radar_t3", self.home)
+        r = load_module(RADAR, "wren_radar_t3", self.home)
         r.write_json(r.RADAR, {"items": [], "last_scan": (datetime.datetime.now().astimezone()
                                                            - datetime.timedelta(days=3)).isoformat()})
         buf = io.StringIO()
@@ -468,20 +468,20 @@ class OtherJobsOutageCase(unittest.TestCase):
         self.assertEqual(buf.getvalue().strip(), "Radar is clear, but the last scan was 3 days ago.")
 
     def test_debrief_main_logs_one_line_and_returns_1_instead_of_a_traceback(self):
-        d = load_module(DEBRIEF, "jarvis_debrief_t", self.home)
+        d = load_module(DEBRIEF, "wren_debrief_t", self.home)
         def boom(argv):
             raise d.J.ClaudeError("claude error: Failed to authenticate", "auth")
         d.run_cli = boom
-        sys.argv = ["jarvis-debrief", "approve", "x"]
+        sys.argv = ["wren-debrief", "approve", "x"]
         with redirect_stderr(io.StringIO()) as err:
             self.assertEqual(d.main(), 1)
-        self.assertEqual(err.getvalue().strip(), "jarvis-debrief: claude error: Failed to authenticate")
-        log = read_file(self.home, ".jarvis/jarvis.log").strip().split("\n")
+        self.assertEqual(err.getvalue().strip(), "wren-debrief: claude error: Failed to authenticate")
+        log = read_file(self.home, ".wren/wren.log").strip().split("\n")
         self.assertEqual(len(log), 1)
         self.assertIn("debrief approve failed: claude error: Failed to authenticate", log[0])
 
     def test_debrief_run_skips_without_spawning_while_blocked(self):
-        d = load_module(DEBRIEF, "jarvis_debrief_t2", self.home)
+        d = load_module(DEBRIEF, "wren_debrief_t2", self.home)
         d.notes_for = lambda m: "NOTES"
         block_claude(self.home, job="debrief")
         meeting = {"id": "evt-9", "title": "X", "start": "2026-12-02T09:00:00+00:00", "end": "2026-12-02T09:30:00+00:00"}
@@ -489,7 +489,7 @@ class OtherJobsOutageCase(unittest.TestCase):
         self.assertEqual(calls(self.home), 0)
 
     def test_learn_run_skips_quietly_while_blocked(self):
-        l = load_module(LEARN, "jarvis_learn_t", self.home)
+        l = load_module(LEARN, "wren_learn_t", self.home)
         l.due = lambda: True
         block_claude(self.home, job="learn")
         l.run()

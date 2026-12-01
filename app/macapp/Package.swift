@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "ClaudeVoice",
+    name: "Wren",
     // macOS 14: FluidAudio (Parakeet speech recognition on the Neural Engine) needs it.
     platforms: [.macOS(.v14)],
     dependencies: [
@@ -10,9 +10,9 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.4"),
     ],
     targets: [
-        .executableTarget(name: "ClaudeVoice",
+        .executableTarget(name: "Wren",
                           dependencies: [.product(name: "FluidAudio", package: "FluidAudio")],
-                          path: "Sources/ClaudeVoice",
+                          path: "Sources/Wren",
                           exclude: ["DictationSpec.md"])
     ]
 )

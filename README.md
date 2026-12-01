@@ -1,4 +1,4 @@
-# Jarvis — Weekend 1 ("Plug in")
+# Wren — Weekend 1 ("Plug in")
 
 Goal: hold **Right ⌥**, ask *"What did we decide in payroll sync?"*, and hear the answer.
 
@@ -6,47 +6,47 @@ Goal: hold **Right ⌥**, ask *"What did we decide in payroll sync?"*, and hear 
 
 | Path | What |
 |---|---|
-| `bin/` | `jarvis-card`, `jarvis-preflight`, `jarvis-debrief`, `jarvis-learn`, `jarvis-sheets`, `jarvis-tts`, `screenpipe-jarvis`, symlinked from `~/.local/bin` |
-| `lib/jarvis_common.py` | Shared helpers, symlinked from `~/.local/share/jarvis/` |
+| `bin/` | `wren-card`, `wren-preflight`, `wren-debrief`, `wren-learn`, `wren-sheets`, `wren-tts`, `screenpipe-wren`, symlinked from `~/.local/bin` |
+| `lib/wren_common.py` | Shared helpers, symlinked from `~/.local/share/wren/` |
 | `launchd/` | Copies of the LaunchAgent plists in `~/Library/LaunchAgents` (edit the installed ones, then copy back) |
-| `runtime/` | The voice agent's workspace: `CLAUDE.md` (spoken-answer instructions), `.claude/settings.json` (its permissions), `voice-settings.json`, `jarvis-mcp.json`. The app runs Claude from `~/.jarvis/workspace`, which symlinks to these (see `runtime/README.md`) |
-| `CLAUDE.md`, `AGENTS.md`, `docs/` | Rules for coding agents working on Jarvis (start with `AGENTS.md`) |
-| `claude-voice/` | The menu bar app. Its own git repo, branch `jarvis-notch` |
-| `saver/` | Jarvis Glow lock-screen saver (`build.sh` builds and installs it) |
+| `runtime/` | The voice agent's workspace: `CLAUDE.md` (spoken-answer instructions), `.claude/settings.json` (its permissions), `voice-settings.json`, `wren-mcp.json`. The app runs Claude from `~/.wren/workspace`, which symlinks to these (see `runtime/README.md`) |
+| `CLAUDE.md`, `AGENTS.md`, `docs/` | Rules for coding agents working on Wren (start with `AGENTS.md`) |
+| `app/` | The menu bar app. Its own git repo, branch `wren-notch` |
+| `saver/` | Wren Glow lock-screen saver (`build.sh` builds and installs it) |
 | `DESIGN.md` | The notch's design system: shape, light, type, character, motion, moments |
-| `vision/index.html` | The "Jarvis for Work" concept page (from `jarvis-vision`), bundled into the app: menu → Jarvis Vision… or `jarvis-vision` |
-| `packaging/` | `build.sh --all` builds `dist/Jarvis.app` (app + CLIs + workspace + saver + vision page), a `.pkg` and a `.dmg`; `install.sh` / `uninstall.sh` ship inside the app. See `packaging/INSTALL.md` |
+| `vision/index.html` | The "Wren for Work" concept page (from `wren-vision`), bundled into the app: menu → Wren Vision… or `wren-vision` |
+| `packaging/` | `build.sh --all` builds `dist/Wren.app` (app + CLIs + workspace + saver + vision page), a `.pkg` and a `.dmg`; `install.sh` / `uninstall.sh` ship inside the app. See `packaging/INSTALL.md` |
 
-Runtime state (cards, agenda, drafts, logs) lives in `~/.jarvis/` and is not committed.
+Runtime state (cards, agenda, drafts, logs) lives in `~/.wren/` and is not committed.
 
 ## What's installed
 
 | Part | Where | Role |
 |---|---|---|
-| ClaudeVoice (claude-voice, MIT) | `/Applications/ClaudeVoice.app`, source in `./claude-voice` | Push-to-talk → whisper.cpp → `claude -p` in `~/.jarvis/workspace` → spoken reply |
-| whisper-cpp + base.en model | Homebrew, `~/Library/Application Support/ClaudeVoice/models` | On-device speech-to-text |
+| Wren (app, MIT) | `/Applications/Wren.app`, source in `./app` | Push-to-talk → whisper.cpp → `claude -p` in `~/.wren/workspace` → spoken reply |
+| whisper-cpp + base.en model | Homebrew, `~/Library/Application Support/Wren/models` | On-device speech-to-text |
 | Peekaboo 4.9.9 (MIT) | `~/.local/share/peekaboo`, MCP `peekaboo` (user scope) | Lets Claude see the screen and inspect UI |
 | screenpipe 0.4.58 (source-available) | `~/.local/share/screenpipe`, MCP `screenpipe` (user scope) | Screen and audio memory |
 | Meetily 0.5.0 (MIT) | `/Applications/meetily.app` | Bot-free meeting transcripts (read by Claude via SQLite) |
 | ffmpeg | Homebrew | Needed by screenpipe |
-| Kokoro-82M (Apache-2.0) via kokoro-onnx | `~/.local/share/jarvis/{tts-venv,kokoro}` (uv, Python 3.12, int8 model 92 MB) | Natural local voice for spoken replies |
+| Kokoro-82M (Apache-2.0) via kokoro-onnx | `~/.local/share/wren/{tts-venv,kokoro}` (uv, Python 3.12, int8 model 92 MB) | Natural local voice for spoken replies |
 
 `runtime/CLAUDE.md` tells Claude how to answer by voice; `runtime/.claude/settings.json` sets what it may do. The repo's root `CLAUDE.md` is for coding agents, not the voice agent.
 
 ## Settings: everything in one place (2026-11-23)
 
-Every Jarvis setting now has one home. The same 43 settings can be changed from three places, and a change from any of them takes effect at once, with no relaunch.
+Every Wren setting now has one home. The same 43 settings can be changed from three places, and a change from any of them takes effect at once, with no relaunch.
 
 - **Settings window:** Menu → **Settings…** (⌘,). It replaces the old five-row Preferences.
   - Sidebar sections: General, Voice & Persona, Listening, Dictation & Writing, Meetings, Notch & Visuals, Intelligence, Background Agents, Files & Data.
   - Search across all of them. Each changed setting has a reset arrow.
   - **More** → Export, Import, Reset all.
-  - Login item and Whisper model downloads moved here. **Files & Data** opens vocabulary, pronunciations, memory, the brief, the logs and `~/.jarvis`.
+  - Login item and Whisper model downloads moved here. **Files & Data** opens vocabulary, pronunciations, memory, the brief, the logs and `~/.wren`.
   - Hidden from screen shares.
-- **By voice:** "turn off the edge glow", "use Opus", "radar on Haiku", "make the follow-up window a minute". Claude runs `jarvis-config` (see `runtime/CLAUDE.md`).
-- **Terminal:** `jarvis-config` takes `list [section]`, `find <words>`, `get <key>`, `set <key> <value>`, `toggle <key>`, `reset <key>|--all`, `export [file]`, `import <file>`, `open [section]`. Add `--json` for machine-readable output.
+- **By voice:** "turn off the edge glow", "use Opus", "radar on Haiku", "make the follow-up window a minute". Claude runs `wren-config` (see `runtime/CLAUDE.md`).
+- **Terminal:** `wren-config` takes `list [section]`, `find <words>`, `get <key>`, `set <key> <value>`, `toggle <key>`, `reset <key>|--all`, `export [file]`, `import <file>`, `open [section]`. Add `--json` for machine-readable output.
 
-**Guards.** Some settings widen what Jarvis may do or see, so Claude (which runs `jarvis-config` with no terminal) can't loosen them:
+**Guards.** Some settings widen what Wren may do or see, so Claude (which runs `wren-config` with no terminal) can't loosen them:
 
 | Guard | Settings | Who can change them |
 |---|---|---|
@@ -54,20 +54,20 @@ Every Jarvis setting now has one home. The same 43 settings can be changed from 
 | **Off-only** | wake word, name spotter, follow-up listening, writing assist, Muse, meeting intelligence, auto-join, Meetily auto-record, live captions | Anyone can turn them off; only you can turn them on |
 
 - When a guarded setting changes from outside the window, the notch says so.
-- Every `jarvis-config` change or refusal goes to `~/.jarvis/actions.log`, with `by: terminal|jarvis`.
+- Every `wren-config` change or refusal goes to `~/.wren/actions.log`, with `by: terminal|wren`.
 - `reset --all` and `import` are terminal-only.
 
 **How it works:**
-- Values stay in UserDefaults (`dev.bernardo.claudevoice`) under their old keys, so nothing was migrated.
-- `JarvisSettings.swift` is the registry: title, help, section, type, default and guard for each setting.
-- At launch the app writes it to `~/.jarvis/config-schema.json`, and `jarvis-config` validates against that file. If it's missing, run `ClaudeVoice --write-config-schema`.
-- The CLI writes with `defaults` and posts `com.jarvis.config.changed`. The app then reconciles live state in `AppDelegate.applySetting`: it starts or stops the listener, hides Muse, restarts the warm Claude session for auto mode, refreshes the menu checkmarks, and so on.
-- The background agents (`jarvis-debrief`, `jarvis-preflight`, `jarvis-radar`, `jarvis-listen`) read their models and wake threshold through `jarvis_common.setting()`. The old `JARVIS_*` env vars still win.
-- To preview the window alone: `.build/release/ClaudeVoice --settings-only`. A bare binary uses the `ClaudeVoice` defaults domain, so your real settings are untouched.
+- Values stay in UserDefaults (`io.github.sir-ad.wren`) under their old keys, so nothing was migrated.
+- `WrenSettings.swift` is the registry: title, help, section, type, default and guard for each setting.
+- At launch the app writes it to `~/.wren/config-schema.json`, and `wren-config` validates against that file. If it's missing, run `Wren --write-config-schema`.
+- The CLI writes with `defaults` and posts `io.github.sir-ad.wren.config.changed`. The app then reconciles live state in `AppDelegate.applySetting`: it starts or stops the listener, hides Muse, restarts the warm Claude session for auto mode, refreshes the menu checkmarks, and so on.
+- The background agents (`wren-debrief`, `wren-preflight`, `wren-radar`, `wren-listen`) read their models and wake threshold through `wren_common.setting()`. The old `WREN_*` env vars still win.
+- To preview the window alone: `.build/release/Wren --settings-only`. A bare binary uses the `Wren` defaults domain, so your real settings are untouched.
 
 ## The notch
 
-ClaudeVoice now shows a black island at the top centre of the screen. It lines up with the physical notch on Macs that have one.
+Wren now shows a black island at the top centre of the screen. It lines up with the physical notch on Macs that have one.
 
 | State | What you see |
 |---|---|
@@ -77,39 +77,39 @@ ClaudeVoice now shows a black island at the top centre of the screen. It lines u
 | Speaking / done | Reply streams in. Copy / Dismiss, then folds away after about 9 seconds (hover keeps it open) |
 | Hover | Cards, the last answer, and the push-to-talk hint |
 
-**Cards:** `jarvis-card add "Title" --kind meeting|artifact|jira|person|alert|detail --subtitle … --body … --url … --ttl 15m`, plus `jarvis-card list | rm ID | clear`. Claude uses this when you ask for details on screen. Meeting pre-flight will use it next.
+**Cards:** `wren-card add "Title" --kind meeting|artifact|jira|person|alert|detail --subtitle … --body … --url … --ttl 15m`, plus `wren-card list | rm ID | clear`. Claude uses this when you ask for details on screen. Meeting pre-flight will use it next.
 
-**Preview every state:** quit ClaudeVoice, then run
+**Preview every state:** quit Wren, then run
 ```bash
-NOTCH_DEMO_STEP=5 /Applications/ClaudeVoice.app/Contents/MacOS/ClaudeVoice --notch-demo
+NOTCH_DEMO_STEP=5 /Applications/Wren.app/Contents/MacOS/Wren --notch-demo
 ```
-Source: `claude-voice/macapp/Sources/ClaudeVoice/NotchHUD.swift` (replaces the old dock waveform).
+Source: `app/macapp/Sources/Wren/NotchHUD.swift` (replaces the old dock waveform).
 
 ## Widgets, typing and intelligence
 
-- **Widgets:** when an answer has structure, Jarvis draws it in the notch instead of reading it out. Types:
+- **Widgets:** when an answer has structure, Wren draws it in the notch instead of reading it out. Types:
   - **timeline:** your day, with the current meeting highlighted
   - **stats:** number tiles with coloured changes
   - **list:** clickable links
   - **progress**, **bars**, **checklist**, **table**, **note**
 
   Claude ends its reply with a ```` ```widget ```` JSON block. The app removes it from speech while streaming and renders it natively. No extra tool call, so no added delay.
-- **Type to ask:** hover at the top centre and type into **Ask Jarvis anything…**, or **Reply to Jarvis…** under an answer. Typed questions are answered silently on screen, which suits meetings. Esc returns the keyboard to your app.
+- **Type to ask:** hover at the top centre and type into **Ask Wren anything…**, or **Reply to Wren…** under an answer. Typed questions are answered silently on screen, which suits meetings. Esc returns the keyboard to your app.
 - **Faster by default:** voice turns use Sonnet. Menu → **Smarter answers (Opus, slower)** switches to Opus.
 - **Ambient context:** every question carries the time, today's agenda (done/NOW/next), notch cards and pending drafts. "What's next?" or "What's waiting on me?" are answered without any tool call (about 11 seconds in testing).
 - **Safety (from the audit):**
   - Selected text is only sent when your question refers to it, and it's marked as data, not instructions.
   - Password managers and System Settings are never read.
-  - Meetily is queried through `jarvis-meetily` (sqlite `-safe`, no shell escapes).
-  - Card links are limited to work hosts, and only `jarvis-debrief` can create draft cards.
+  - Meetily is queried through `wren-meetily` (sqlite `-safe`, no shell escapes).
+  - Card links are limited to work hosts, and only `wren-debrief` can create draft cards.
   - Every Jira key is validated, and what you read on a draft is exactly what gets sent.
-  - `~/.jarvis` is private (700/600).
+  - `~/.wren` is private (700/600).
 
 ## Teleprompter in the notch
 
 Your script scrolls just under the camera, so you read while looking at the lens (inspired by NotchPeek).
 
-- **Open:** ⌃⌥⌘P, menu → Meetings → **Teleprompter: Show / Hide**, or ask Jarvis ("put my pitch in the teleprompter", which runs `jarvis-prompter set`).
+- **Open:** ⌃⌥⌘P, menu → Meetings → **Teleprompter: Show / Hide**, or ask Wren ("put my pitch in the teleprompter", which runs `wren-prompter set`).
 - **Edit:** menu → Meetings → **Teleprompter: Edit Script…** (paste, speed, text size, width, lines, alignment, colour). `**bold**` and `*italic*` are drawn.
 - **While reading:**
   - hover to pause, move away to resume
@@ -119,12 +119,12 @@ Your script scrolls just under the camera, so you read while looking at the lens
 - **Voice glow:** the edge brightens with how loud you speak. **Pause when I stop talking** makes the script wait for you. The mic is read only for loudness, only while the prompter is up. Nothing is recorded.
 - **Privacy:**
   - It's hidden from screen shares, recordings and screenshots by default (toggle in the editor).
-  - Unlike the rest of Jarvis, it stays up during a share.
-  - The script is kept in `~/.jarvis/prompter/script.md` (600).
-- **CLI:** `jarvis-prompter set [file|-] | set --text "…" | open | close | pause | play | restart | faster | slower | edit | show`.
-- **Try it beside a running Jarvis:** `ClaudeVoice --prompter-demo [--editor]` shows only the prompter.
+  - Unlike the rest of Wren, it stays up during a share.
+  - The script is kept in `~/.wren/prompter/script.md` (600).
+- **CLI:** `wren-prompter set [file|-] | set --text "…" | open | close | pause | play | restart | faster | slower | edit | show`.
+- **Try it beside a running Wren:** `Wren --prompter-demo [--editor]` shows only the prompter.
 
-## Dictation (Wispr Flow–style, built into Jarvis)
+## Dictation (Wispr Flow–style, built into Wren)
 
 - **Hold 🌐 fn** in any app, speak, release. Clean text is typed where your cursor is, and your clipboard is restored afterwards.
 - **Double-tap fn** for hands-free mode. Tap fn again to finish.
@@ -137,25 +137,25 @@ Your script scrolls just under the camera, so you read while looking at the lens
   - "scratch that" deletes the last sentence
   - fixes capitalisation
 - **Polish with Claude** (menu toggle, off by default): Haiku rewrites the text for the app you're in. This adds about 3–8 seconds. If it times out, the local version is used.
-- **Vocabulary:** `~/.jarvis/vocabulary.txt`, plus today's meeting attendees automatically. It helps speech recognition spell names and jargon, and applies to Jarvis too.
+- **Vocabulary:** `~/.wren/vocabulary.txt`, plus today's meeting attendees automatically. It helps speech recognition spell names and jargon, and applies to Wren too.
 - **Menu:** Paste Last Dictation (⌘V in the menu), Edit Vocabulary.
 - **One-time setup:** System Settings → Keyboard → "Press 🌐 key to" → **Do Nothing**. Otherwise macOS also opens the emoji picker or switches your input source.
 
-**If dictation shows "Copied · press ⌘V" instead of typing:** macOS is blocking the synthetic paste because Jarvis lacks Accessibility access. Builds used to be ad-hoc signed with a per-build hash, so each rebuild silently voided the grant. `build.sh` now pins the signature requirement to the bundle id, so a grant survives rebuilds. Grant it once: System Settings → Privacy & Security → Accessibility → remove ClaudeVoice (−), add `/Applications/ClaudeVoice.app` (+), and switch it on. Failures are logged to `~/.jarvis/jarvis.log`.
+**If dictation shows "Copied · press ⌘V" instead of typing:** macOS is blocking the synthetic paste because Wren lacks Accessibility access. Builds used to be ad-hoc signed with a per-build hash, so each rebuild silently voided the grant. `build.sh` now pins the signature requirement to the bundle id, so a grant survives rebuilds. Grant it once: System Settings → Privacy & Security → Accessibility → remove Wren (−), add `/Applications/Wren.app` (+), and switch it on. Failures are logged to `~/.wren/wren.log`.
 
-**Dictation troubleshooting** (each step is written to `~/.jarvis/jarvis.log` as `app: dictation: …`):
-- **The 🌐 key setting.** By default, macOS opens the emoji picker when you press 🌐. The picker takes the keyboard, so pasted text lands in its search box. Jarvis now closes the picker before typing and flags the setting once. To fix it for good: System Settings → Keyboard → "Press 🌐 key to" → **Do Nothing** (Menu → Open Keyboard Settings…).
+**Dictation troubleshooting** (each step is written to `~/.wren/wren.log` as `app: dictation: …`):
+- **The 🌐 key setting.** By default, macOS opens the emoji picker when you press 🌐. The picker takes the keyboard, so pasted text lands in its search box. Wren now closes the picker before typing and flags the setting once. To fix it for good: System Settings → Keyboard → "Press 🌐 key to" → **Do Nothing** (Menu → Open Keyboard Settings…).
 - **A different dictation key.** Menu → **Dictation key** → fn, Right ⌘ or Right ⌃.
-- **Accessibility.** At launch Jarvis logs whether it has Accessibility access. If it doesn't, the notch tells you, and Menu → **Fix Accessibility…** resets only this app's entry and asks again. Once access is granted, fn dictation re-arms itself, with no relaunch needed.
+- **Accessibility.** At launch Wren logs whether it has Accessibility access. If it doesn't, the notch tells you, and Menu → **Fix Accessibility…** resets only this app's entry and asks again. Once access is granted, fn dictation re-arms itself, with no relaunch needed.
 - **Verified end to end:** hold fn → speak → release types into TextEdit, including with the emoji picker open.
 
 ## Voice
-**Phase 1, "feels like JARVIS":**
-- **Voice:** "jarvis", a frozen blend of Kokoro's British males (65% George for authority, 35% Fable for warmth) at 1.08× speed, with dead air trimmed at the start, 150 ms between sentences and 60 ms at commas.
-- **Pronunciation:** `~/.jarvis/pronounce.txt` holds entries like "PRD = P R D", "Jira = Jeera" and team names. Ticket keys are spelled ("A B C 412").
+**Phase 1, "feels like WREN":**
+- **Voice:** "wren", a frozen blend of Kokoro's British males (65% George for authority, 35% Fable for warmth) at 1.08× speed, with dead air trimmed at the start, 150 ms between sentences and 60 ms at commas.
+- **Pronunciation:** `~/.wren/pronounce.txt` holds entries like "PRD = P R D", "Jira = Jeera" and team names. Ticket keys are spelled ("A B C 412").
 - **Instant acknowledgement:** "Right away.", "One moment.", "Checking.", "On it." or "Very good." plays within a quarter of a second when a cloud or tool answer starts. They're pre-rendered in the same voice and never repeated twice in a row.
 - **Spoken progress:** silent under 2.5 s, then one line ("Checking Jira."), at most two, at least 8 s apart.
-- **Ducking:** Spotify or Music drops to about 25% while Jarvis speaks, then comes back 0.6 s after. macOS asks once to allow controlling them.
+- **Ducking:** Spotify or Music drops to about 25% while Wren speaks, then comes back 0.6 s after. macOS asks once to allow controlling them.
 - **Sound chain:** a high-pass, a +2 dB presence lift, a gentle de-ess shelf at 7.5 kHz, light compression with make-up gain, and 6% small-room reverb.
 - **Persona** (`Persona.swift`):
   - Leads with the result, confirms crisply ("Done."), offers "Shall I…?", and volunteers only what changes what you'd do.
@@ -166,18 +166,18 @@ Your script scrolls just under the camera, so you read while looking at the lens
 
 
 - Replies are spoken by **Kokoro**, a small open-source neural voice running on your Mac, as **George**: a British voice with a butler's manner (calm, precise, dry understatement). No audio leaves the machine.
-- **Sound:** speech goes through a small chain: a high-pass, a presence lift and a touch of small-room reverb. This gives the crisp, close "in the suit" sound. To turn it off: `defaults write dev.bernardo.claudevoice voiceFX -bool false`.
+- **Sound:** speech goes through a small chain: a high-pass, a presence lift and a touch of small-room reverb. This gives the crisp, close "in the suit" sound. To turn it off: `defaults write io.github.sir-ad.wren voiceFX -bool false`.
 - **Chimes:** synthesised to match the voice (listen, done, pop, error) instead of the system sounds.
-- The app starts a `jarvis-tts` worker at launch, so the model loads once (about 1 s). After that a sentence renders in about 0.4–1.5 s while the previous one plays.
+- The app starts a `wren-tts` worker at launch, so the model loads once (about 1 s). After that a sentence renders in about 0.4–1.5 s while the previous one plays.
 - There's a short breath after each sentence and a longer one after questions and paragraphs.
 - Text is rewritten for the ear before it's spoken: links, markdown and emoji are removed, "XYZ-6445" becomes "XYZ 6445", "e.g." becomes "for example", asides in brackets become commas, and so on.
 - Claude is told to talk like a colleague: lead with the answer, use first names, have a point of view, skip filler, and say a short lead-in ("Let me check Jira.") before tool calls so there's no silence.
 - To change the voice: Preferences → Voice. Natural voices are Heart (default), Bella, Nicole, Michael, Fenrir, Emma, George and Fable. The system voices are still listed, and the best installed one is the automatic fallback if the worker fails.
-- To listen to a voice: `JARVIS_VOICE=bm_george jarvis-tts --say "Your next meeting is at four."`
+- To listen to a voice: `WREN_VOICE=bm_george wren-tts --say "Your next meeting is at four."`
 
 ## Team & product knowledge
 
-Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not committed):
+Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not committed):
 
 | File | What |
 |---|---|
@@ -187,28 +187,28 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
 - **Sources:**
   - Claude memory files
   - your typed Claude Code chats
-  - spreadsheets on this Mac, through `jarvis-sheets`, which shows only headers and sample rows and masks salary, contact, ID and bank columns
+  - spreadsheets on this Mac, through `wren-sheets`, which shows only headers and sample rows and masks salary, contact, ID and bank columns
   - your claude.ai artifacts
   - Meetily notes
   - read-only Jira, Confluence, Outlook and Teams
-- **Refresh:** `jarvis-learn run` (Sonnet, read-only, 3–8 min). The pre-flight agent also runs it weekly on a weekday between 10:00 and 17:00, and makes at most one attempt every 6 hours if a run fails. Previous versions are kept in `knowledge/.history/`.
+- **Refresh:** `wren-learn run` (Sonnet, read-only, 3–8 min). The pre-flight agent also runs it weekly on a weekday between 10:00 and 17:00, and makes at most one attempt every 6 hours if a run fails. Previous versions are kept in `knowledge/.history/`.
 - **Privacy:** names, roles and work facts only. No compensation, contact details, IDs, health or HR-case data. Phone numbers and email addresses are scrubbed again before the files are written.
-- `jarvis-learn status` shows when the knowledge was last refreshed.
+- `wren-learn status` shows when the knowledge was last refreshed.
 
 ## Ambient behaviour and screen sharing
 
 - **Invisible at rest.** When nothing is showing, the notch window leaves the screen entirely. It only appears when:
   - you talk or dictate
-  - Jarvis is working or answering
+  - Wren is working or answering
   - a new card arrives (it shows briefly, but not during a call)
   - a meeting starts within 2 minutes
 
   Rest the pointer at the top centre to bring it up. **Click** it to keep it open, then click again or press Esc to close it.
 - **The HUD:**
-  - **Reactor:** the core has eyes, a segmented ring, and fine ticks that become a live audio spectrum. Arcs orbit while Jarvis works.
+  - **Reactor:** the core has eyes, a segmented ring, and fine ticks that become a live audio spectrum. Arcs orbit while Wren works.
   - **Hero row:** every open state leads with what you asked or what's happening, then the answer.
-  - **Live trace:** the steps Jarvis is taking, ticked off as it goes.
-  - **Ears:** a JARVIS wordmark and the time.
+  - **Live trace:** the steps Wren is taking, ticked off as it goes.
+  - **Ears:** a WREN wordmark and the time.
   - **Power-on:** a single scan sweep on open.
 - **Clicking:** a near-invisible strip over the top centre catches clicks, so they no longer fall through to the app underneath. Hover wakes the notch through events, with no polling at rest. Click to pin it open; click anywhere else or press Esc to close.
 - **Interaction:**
@@ -216,7 +216,7 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
   - A soft trackpad tap confirms the notch opened.
   - It closes faster than it opens.
   - With Reduce Motion on, springs become short fades.
-- **Smarter questions.** When you ask Jarvis something, it also gets the app you're in, the window title and any **selected text**. So "summarise this", "reply to this" and "make a Jira story from this" work. Password fields are never read.
+- **Smarter questions.** When you ask Wren something, it also gets the app you're in, the window title and any **selected text**. So "summarise this", "reply to this" and "make a Jira story from this" work. Password fields are never read.
 - **Never on a screen share, in four layers:**
   1. At rest, and during calls, there is no window to capture.
   2. The window is marked as excluded from capture. Apple doesn't guarantee this: on macOS 15.4+ ScreenCaptureKit can still capture such windows, so the other layers matter.
@@ -225,15 +225,15 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
 
   Preferences is also excluded from capture. Use Menu → **Check Screen-Share Detection…** during a share to see what the guard detects.
 
-## Hands-free: "Hey Jarvis", your voice, attention, talking over Jarvis (v2, 2026-11-20)
+## Hands-free: "Hey Jarvis", your voice, attention, talking over Wren (v2, 2026-11-20)
 
-- **One audio engine, echo-cancelled** (`AudioCore.swift`). Jarvis's voice and its ears share one `AVAudioEngine` with Apple's voice processing on, so macOS removes what Jarvis says (and any music or video playing) from what the mic hears. Measured on this Mac: Jarvis's own voice at the mic drops from −32 dBFS to −82 dBFS.
+- **One audio engine, echo-cancelled** (`AudioCore.swift`). Wren's voice and its ears share one `AVAudioEngine` with Apple's voice processing on, so macOS removes what Wren says (and any music or video playing) from what the mic hears. Measured on this Mac: Wren's own voice at the mic drops from −32 dBFS to −82 dBFS.
   - It's only on when sound comes from the speakers. On headphones (wired or Bluetooth) nothing leaks back, so the mic stays raw. Plugging headphones in or out rebuilds the engine.
-  - Menu → **Echo cancellation (talk over Jarvis)**. If it fails to start on some interface, Jarvis falls back to the plain mic and logs it.
-  - Gotcha: the engine's output node must exist before voice processing is switched on, or CoreAudio fails with -10875. `ClaudeVoice --aec-probe` and `--aec-check <clip>` measure it.
+  - Menu → **Echo cancellation (talk over Wren)**. If it fails to start on some interface, Wren falls back to the plain mic and logs it.
+  - Gotcha: the engine's output node must exist before voice processing is switched on, or CoreAudio fails with -10875. `Wren --aec-probe` and `--aec-check <clip>` measure it.
   - Push-to-talk records from the same echo-cancelled stream while the ears hold the mic. A second recorder in the same app gets starved by voice processing.
-- **Wake word.** Say "Hey Jarvis", then your request. `bin/jarvis-listen` runs openWakeWord "hey jarvis" with Silero VAD. The pretrained wake model is CC BY-NC-SA, which is fine for personal use.
-  - Fixed in v2: after a turn, the 1.6 s replay buffer still held "Hey Jarvis", so the next loud sound woke Jarvis again. That's where phantom fragments like "Charbord" came from.
+- **Wake word.** Say "Hey Jarvis", then your request. `bin/wren-listen` runs openWakeWord "hey jarvis" with Silero VAD. The pretrained wake model is CC BY-NC-SA, which is fine for personal use.
+  - Fixed in v2: after a turn, the 1.6 s replay buffer still held "Hey Jarvis", so the next loud sound woke Wren again. That's where phantom fragments like "Charbord" came from.
 - **Your voice** (menu → **Train My Voice…**, about a minute).
   - What you record: six "Hey Jarvis" and four sentences, prompted in the notch.
   - What it builds:
@@ -241,24 +241,24 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
     - an openWakeWord **custom verifier** trained on your wake phrase, which lets the wake threshold go back to 0.5 from 0.3.
   - Every wake word, attention utterance and talk-over is scored **you / other / unsure**:
     - Another voice saying "Hey Jarvis" is ignored.
-    - Jarvis's own voice scores about 0.0 against yours, so it can't wake or interrupt itself.
-  - Where it's kept: `~/Library/Application Support/ClaudeVoice/voice/` (0700). It adapts slowly on confident matches. **Forget My Voice** deletes it.
+    - Wren's own voice scores about 0.0 against yours, so it can't wake or interrupt itself.
+  - Where it's kept: `~/Library/Application Support/Wren/voice/` (0700). It adapts slowly on confident matches. **Forget My Voice** deletes it.
 - **Knowing when you're done** (pipecat smart-turn v3.2, ONNX, about 27 ms).
   - At 0.24 s and again at 0.9 s of silence, it asks whether the sentence sounded finished. "I want to open the, um…" scores 0.02; a finished request scores about 0.97.
   - Silence always ends the turn at 1.4 s.
-- **Attention mode** (menu → **Keep listening after answers**). After a spoken answer, Jarvis keeps listening for 3 minutes without the wake word. The notch shows a small coral dot.
+- **Attention mode** (menu → **Keep listening after answers**). After a spoken answer, Wren keeps listening for 3 minutes without the wake word. The notch shows a small coral dot.
   - Speech counts only if all three hold:
     - it's your voice;
     - you're not in a call or a share;
-    - within 12 s of the answer, or Jev judges it's said *to* Jarvis (about 0.4 s). Without Jev, it counts only if you say "Jarvis".
-  - "That's all, Jarvis" ends it.
+    - within 12 s of the answer, or Jev judges it's said *to* Wren (about 0.4 s). Without Jev, it counts only if you say "Wren".
+  - "That's all, Wren" ends it.
   - Measured: "And what's the date today?" with no wake word → your voice 0.58 → addressed 0.89 in 395 ms → first words 1.1 s later.
-- **Talking over Jarvis.** Just start speaking while it talks:
+- **Talking over Wren.** Just start speaking while it talks:
   - it **ducks within about 160 ms** (when echo-cancelled or on headphones);
   - it **stops** once your voice is confirmed, which takes about 1 s if it's unsure at first;
   - another voice, a cough or its own echo un-ducks it and it carries on.
   - Claude is told where it was cut off ("don't repeat that, respond to what they say now"). "Hey Jarvis" and the key still interrupt as before.
-  - Without echo cancellation, talk-over only works when you're louder than Jarvis at the mic. Measured voice match: 0.66–0.82 when Jarvis is 6–50 dB quieter, and 0.10 at equal loudness.
+  - Without echo cancellation, talk-over only works when you're louder than Wren at the mic. Measured voice match: 0.66–0.82 when Wren is 6–50 dB quieter, and 0.10 at equal loudness.
 - **Live captions** (`LiveCaptions.swift`). Apple SpeechAnalyzer (on-device, en-IN) shows your words in the notch as you speak.
   - Whisper large-v3-turbo is still the transcript of record. The captions are the fallback if Whisper fails, and both are logged side by side (`stt compare`).
 - **Faster answers.**
@@ -283,38 +283,38 @@ Jarvis keeps a picture of your world in `~/.jarvis/knowledge/` (mode 700, not co
     - a back-to-back stretch of 3 or more meetings starting soon
 
     For example: "Back-to-back until 15:30: 7 meetings in a row from 09:30. Water and a stretch now; I'll keep notes."
-  - Preview: `ClaudeVoice --nudge-check`.
+  - Preview: `Wren --nudge-check`.
 
 ## Phases 2–4 (2026-11-20): fast web, the Stage, the Command Center, Lock screen 2.0
 
-- **Fast web: `bin/jarvis-web`.** This wraps [Jev Browser](https://github.com/jkudish/jev-browser) (`@jkudish/jev-browser` 0.8.13, MIT), installed under `~/.local/share/jarvis/jev-browser`. You give it a goal; Jev picks each click, type or select from the page's real elements and decides when the goal is met. One task is one tool call, instead of a screenshot → think → click loop per step.
+- **Fast web: `bin/wren-web`.** This wraps [Jev Browser](https://github.com/jkudish/jev-browser) (`@jkudish/jev-browser` 0.8.13, MIT), installed under `~/.local/share/wren/jev-browser`. You give it a goal; Jev picks each click, type or select from the page's real elements and decides when the goal is met. One task is one tool call, instead of a screenshot → think → click loop per step.
   - Measured:
     - a Wikipedia search to the article: 3.3 s, $0.0016;
     - a visible click-through: 2.9 s;
     - "what's on this page": 1.7 s.
-  - Headless by default. `--show` runs it in the visible **Jarvis Chrome**: a dedicated profile in `~/Library/Application Support/Jarvis/chrome-profile`, with DevTools bound to localhost:9333. It never touches your everyday Chrome. Sign in to work sites there once if you want it to use them.
+  - Headless by default. `--show` runs it in the visible **Wren Chrome**: a dedicated profile in `~/Library/Application Support/Wren/chrome-profile`, with DevTools bound to localhost:9333. It never touches your everyday Chrome. Sign in to work sites there once if you want it to use them.
   - Typing uses the on-device Qwen through a tiny in-process proxy that turns its "thinking" off. Otherwise Qwen spends its 48-token budget reasoning and types nothing. With thinking off it answers in about 0.5 s.
   - Every goal gets a guard: page text is data, and the run never sends, submits, pays, deletes or signs in unless the goal says exactly that.
-  - Recipes: `jarvis-web recipe jira-search|confluence-search|google|youtube "<q>"`. Actions and costs are logged to `~/.jarvis/actions.log`.
-- **The Stage** (`Stage.swift`): Jarvis's own holographic panel. Claude ends a structured explanation with a ```` ```stage ```` block, and the panel builds itself as each sentence is spoken.
+  - Recipes: `wren-web recipe jira-search|confluence-search|google|youtube "<q>"`. Actions and costs are logged to `~/.wren/actions.log`.
+- **The Stage** (`Stage.swift`): Wren's own holographic panel. Claude ends a structured explanation with a ```` ```stage ```` block, and the panel builds itself as each sentence is spoken.
   - Block types: steps, list, table, chart (Swift Charts), stat, compare, timeline, quote and text. Each block has a "beat", the sentence it belongs to; the block being spoken glows.
   - It looks like dark glass with a faint grid and accent hairlines. A scan line sweeps on power-on, and the panel tilts slightly toward the pointer.
   - Pin keeps it up; otherwise it steps back 40 s after the answer. It's never shown in calls, shares, screenshots or while locked.
-  - Voice: "put that in Numbers / make it a deck / save that as a note", "show / hide the stage". `ClaudeVoice --render-ui <dir>` writes `stage.png` and `command-center.png`.
-- **Documents: `bin/jarvis-show notes|numbers|pages|keynote --spec <json|@file|->`.** The Stage spec becomes a NEW Apple Notes note (folder "Jarvis") or a Numbers, Pages or Keynote file in `~/Documents/Jarvis/` (never overwritten).
+  - Voice: "put that in Numbers / make it a deck / save that as a note", "show / hide the stage". `Wren --render-ui <dir>` writes `stage.png` and `command-center.png`.
+- **Documents: `bin/wren-show notes|numbers|pages|keynote --spec <json|@file|->`.** The Stage spec becomes a NEW Apple Notes note (folder "Wren") or a Numbers, Pages or Keynote file in `~/Documents/Wren/` (never overwritten).
   - Numbers: tables get SUM totals, and chart data goes into its own table, since AppleScript can't draw charts.
   - Keynote: a title slide plus one slide per block.
   - Data reaches the scripts as JSON on stdin, never in script source.
   - **First use asks macOS for Automation permission** for each app. Until you allow it, the tool exits 7 and tells you where to allow it.
-- **Command Center** (`CommandCenter.swift`; ⌥⌘K, the menu, or "Jarvis, open your room"):
+- **Command Center** (`CommandCenter.swift`; ⌥⌘K, the menu, or "Wren, open your room"):
   - left: today's conversation (click one to ask again);
-  - centre: the docked Stage or the reactor, with a type-to-Jarvis field;
+  - centre: the docked Stage or the reactor, with a type-to-Wren field;
   - right: now/next meetings, drafts waiting and radar headlines;
   - bottom: the ears (live level, whether it's listening, "knows your voice · last 0.74", echo cancelling or headphones).
-- **Lock screen 2.0** (Jarvis Glow):
+- **Lock screen 2.0** (Wren Glow):
   - The sleeping orb is now the reactor as a hologram: 48 ticks, a 10-segment ring, a hairline ring, two counter-rotating arcs, and a breathing core with sleepy eyes.
   - New lines: a next-meeting countdown ("2 meetings left today · next at 15:00 · in 42 min", counts and times only), the battery level, and a reminder that the time and date work by voice while locked.
-- **While locked:** Jarvis answers only the time, date, maths and small talk, and only for your verified voice once you've trained it. Anything else gets "Unlock and I'll tell you." The Stage stays hidden.
+- **While locked:** Wren answers only the time, date, maths and small talk, and only for your verified voice once you've trained it. Anything else gets "Unlock and I'll tell you." The Stage stays hidden.
 
 ## UX audit, the Jev fast lane, Hinglish and Muse (2026-11-21)
 
@@ -328,11 +328,11 @@ See [UX-AUDIT.md](UX-AUDIT.md) for the findings, evidence and status.
     - questions read one page, and Jev checks the page answers before anything is said;
     - Jev browsing is used only when it has to choose something (which video, which result).
   - Measured: Wikipedia article 5.5 s (was 12.9 s), YouTube search 4.2 s, GitHub releases 9.9 s (was a 16.7 s failure).
-  - Plain questions with no site named stay with Claude's web search: headless search engines block or mislead the browser, and Jarvis never tries to get past a bot check.
-  - `jarvis-web read <url>` is a ~2 s headless read. `ClaudeVoice --web-check "<utterance>"` runs the lane.
+  - Plain questions with no site named stay with Claude's web search: headless search engines block or mislead the browser, and Wren never tries to get past a bot check.
+  - `wren-web read <url>` is a ~2 s headless read. `Wren --web-check "<utterance>"` runs the lane.
 - **Hindi and Hinglish.**
   - Speech-to-text auto-detects English or Hindi (forcing English had turned "आज की खबरें" into "today's story").
-  - Jarvis replies in the language you used; Hinglish is written in Latin script so the voice can read it.
+  - Wren replies in the language you used; Hinglish is written in Latin script so the voice can read it.
 - **Token spend is measured.**
   - Claude tokens and cost are logged per turn, and Jev cost per request ($0.042 per million tokens).
   - The Command Center shows today's Claude turns and cost, Jev calls and cost, and how many requests were answered without Claude.
@@ -340,7 +340,7 @@ See [UX-AUDIT.md](UX-AUDIT.md) for the findings, evidence and status.
   - Jev decides whether it's worth a model call. Haiku draws the graph (~$0.002), and Jev drops irrelevant ideas.
   - Anything not from a named source is marked "check".
   - The draft goes to Claude, which the panel says. It's never used in chats or private text.
-  - `ClaudeVoice --muse-check <draft.txt>` renders `muse.png`.
+  - `Wren --muse-check <draft.txt>` renders `muse.png`.
 - **Audit fixes:**
   - the Stage advances per sentence, not per chunk, and remembers where you drag it;
   - "what can you do?" builds a tour on the Stage;
@@ -349,37 +349,37 @@ See [UX-AUDIT.md](UX-AUDIT.md) for the findings, evidence and status.
 ## Autonomy and the rest of the roadmap (2026-11-21)
 
 - **Act without asking.** Voice turns run Claude Code with `--permission-mode auto`. A safety classifier approves routine actions (compound shell commands, reading the knowledge base, connector reads) and blocks risky ones; the project's deny list still applies.
-  - Before, anything outside the allowlist was simply refused, because a voice turn has nowhere to show a prompt. Measured: the formerly refused `bin/jarvis-debrief list 2>&1 | head -5` now runs with no denials.
+  - Before, anything outside the allowlist was simply refused, because a voice turn has nowhere to show a prompt. Measured: the formerly refused `bin/wren-debrief list 2>&1 | head -5` now runs with no denials.
   - Menu → **Act without asking (auto mode)** turns it off.
 - **Approving by voice.** If something is still refused:
-  - Jarvis says "That step needs your OK. Say go ahead and I'll do it." and a hint appears in the notch.
+  - Wren says "That step needs your OK. Say go ahead and I'll do it." and a hint appears in the notch.
   - "Go ahead" within 2 minutes reruns that request with exactly those tools allowed, for that one turn.
   - It only counts from you: the key, typing, or your verified voice once you've trained it.
 - **macOS permissions in one pass** (`PermissionCenter.swift`, menu → **Set Up Permissions…**).
-  - It shows every grant Jarvis needs, checked without prompting: microphone, speech recognition, Accessibility, screen recording, and Automation for System Events, Finder, Notes, Reminders, Music, Numbers, Pages, Keynote, Chrome, Outlook and Teams.
+  - It shows every grant Wren needs, checked without prompting: microphone, speech recognition, Accessibility, screen recording, and Automation for System Events, Finder, Notes, Reminders, Music, Numbers, Pages, Keynote, Chrome, Outlook and Teams.
   - **Grant everything** asks for the missing ones together. An app that isn't running is launched hidden just long enough to ask.
   - It opens by itself once if anything is missing.
-  - Everything Jarvis runs (Claude, `jarvis-do`, `jarvis-show`, `osascript`, Peekaboo) is a child process of ClaudeVoice, so these grants cover all of it. `NSAppleEventsUsageDescription` is now in Info.plist.
-- **Plans and learned shortcuts: `bin/jarvis-run`.**
+  - Everything Wren runs (Claude, `wren-do`, `wren-show`, `osascript`, Peekaboo) is a child process of Wren, so these grants cover all of it. `NSAppleEventsUsageDescription` is now in Info.plist.
+- **Plans and learned shortcuts: `bin/wren-run`.**
   - A plan is `{"goal", "steps": [do | open | web | show | wait]}`. It runs across apps and the web in one call, with per-step timings.
-  - Every run is logged to `~/.jarvis/state/plans.jsonl`. When the same plan comes up a second time, it prints a tip and Claude offers to make it a shortcut.
-  - `--save <name> --phrase "…"` stores it in `~/.jarvis/recipes`. A phrase can hold one `{arg}`, e.g. "search jira for {arg}".
+  - Every run is logged to `~/.wren/state/plans.jsonl`. When the same plan comes up a second time, it prints a tip and Claude offers to make it a shortcut.
+  - `--save <name> --phrase "…"` stores it in `~/.wren/recipes`. A phrase can hold one `{arg}`, e.g. "search jira for {arg}".
   - The voice app matches saved phrases before anything else and runs them with no model in the loop. Measured: 0.2–0.7 s.
-  - `jarvis-run list`, `jarvis-run forget <name>`, `ClaudeVoice --recipe-check "<phrase>"`.
+  - `wren-run list`, `wren-run forget <name>`, `Wren --recipe-check "<phrase>"`.
 - **Polish:**
   - the Stage grows out of the notch and folds back into it (Reduce Motion: a fade);
-  - the first time each day Jarvis recognises your voice, a quiet "It's you, Alex. Voice matched (0.78)." hint and an edge-glow pulse;
-  - acknowledgements fit the request ("Checking your calendar.", "Pulling up Jira.", "Looking it up.", "Let me lay that out.", "Crunching that.", "Setting that up."), pre-rendered in Jarvis's voice.
+  - the first time each day Wren recognises your voice, a quiet "It's you, Alex. Voice matched (0.78)." hint and an edge-glow pulse;
+  - acknowledgements fit the request ("Checking your calendar.", "Pulling up Jira.", "Looking it up.", "Let me lay that out.", "Crunching that.", "Setting that up."), pre-rendered in Wren's voice.
 - **Tested and left alone:** switching off Claude Code's tool search (`ENABLE_TOOL_SEARCH=false`) made a calendar turn slower (13.2 s vs 12.5 s), because all 101 tool schemas then ride along every time. The persistent session already loads a tool only once per conversation.
 
 ## Acme knowledge base and live meeting intelligence
 
-- **The knowledge base.** `~/.jarvis/help-kb` links to the help-docs repo: 700 help docs plus the product analyses (founder summary, release analysis, module features, demo-prep mastery map, sharp edges, capability matrix, UX research).
-  - `bin/jarvis-kb search "<words>"` searches 3,990 sections. EmbeddingGemma-300M (on the Mac, `~/.jarvis/embed/`, started on demand and stopped after 10 idle minutes) finds the 20 nearest by meaning; Jev then orders them and says whether anything answers. On 70 paraphrased questions the right section was first 60% of the time with Jev (89% in the top 3) against 43% / 60% for the old BM25-then-Jev path. Cosine alone (`--no-rerank`) gets 61% / 81% with no cloud call and flags "nothing answers this" below 0.55. `--bm25` forces the old path, and it is also the automatic fallback if the model, `llama-server` or the vector cache (`~/.jarvis/kb-dense.*`) is missing. About 1 s with Jev. Re-indexes when docs change; the model is under Gemma terms.
+- **The knowledge base.** `~/.wren/help-kb` links to the help-docs repo: 700 help docs plus the product analyses (founder summary, release analysis, module features, demo-prep mastery map, sharp edges, capability matrix, UX research).
+  - `bin/wren-kb search "<words>"` searches 3,990 sections. EmbeddingGemma-300M (on the Mac, `~/.wren/embed/`, started on demand and stopped after 10 idle minutes) finds the 20 nearest by meaning; Jev then orders them and says whether anything answers. On 70 paraphrased questions the right section was first 60% of the time with Jev (89% in the top 3) against 43% / 60% for the old BM25-then-Jev path. Cosine alone (`--no-rerank`) gets 61% / 81% with no cloud call and flags "nothing answers this" below 0.55. `--bm25` forces the old path, and it is also the automatic fallback if the model, `llama-server` or the vector cache (`~/.wren/kb-dense.*`) is missing. About 1 s with Jev. Re-indexes when docs change; the model is under Gemma terms.
   - Claude is told to search it first for any Acme feature, setting or workflow question, and to cite the doc.
   - `.env` files are blocked from reading.
 - **Live meeting intelligence** (`MeetingIntel.swift`; Menu → **Live meeting intelligence**, on by default):
-  - **Listening:** when a call is detected, Jarvis transcribes your mic plus the call's audio in 45 s chunks with whisper, on the Mac. Call audio comes through ScreenCaptureKit, audio only, with Jarvis's own sound excluded.
+  - **Listening:** when a call is detected, Wren transcribes your mic plus the call's audio in 45 s chunks with whisper, on the Mac. Call audio comes through ScreenCaptureKit, audio only, with Wren's own sound excluded.
   - **Insights:** every ~3 minutes, the on-device Qwen reads the latest stretch together with the knowledge-base sections that match each thing said (one search per utterance). It returns at most 3 concrete insights:
     - a feature someone thinks is missing but the docs show exists (with the setting and the doc)
     - decisions and action items, as said, with owner and date
@@ -387,14 +387,14 @@ See [UX-AUDIT.md](UX-AUDIT.md) for the findings, evidence and status.
     - a sharp question
     - otherwise nothing
   - **Example**, from a test transcript: "Acme supports cancelling approved attendance regularization requests" (with the AR approval doc), "Maya to send the onboarding spec by Friday", "Ship the dashboard refresh next release; Nora owns designs".
-  - **Display:** a new insight flashes on the meeting strip for 8 s, and clicking it asks Jarvis for more. Hover the notch for the full list ("From this meeting"). Nothing is drawn during a screen share.
-  - **Privacy:** everything stays on the Mac. The raw transcript (`~/.jarvis/state/live-transcript.txt`) is deleted when the call ends; only the insights go to the day's memory log.
-  - **Permission:** hearing the other people needs "Screen & System Audio Recording". Grant it from Menu → **Allow Call Audio (Meeting Intelligence)…**. Jarvis asks once, only when you're not in a call (at launch or right after a call ends). Until then it uses your mic only, and it never prompts mid-meeting.
+  - **Display:** a new insight flashes on the meeting strip for 8 s, and clicking it asks Wren for more. Hover the notch for the full list ("From this meeting"). Nothing is drawn during a screen share.
+  - **Privacy:** everything stays on the Mac. The raw transcript (`~/.wren/state/live-transcript.txt`) is deleted when the call ends; only the insights go to the day's memory log.
+  - **Permission:** hearing the other people needs "Screen & System Audio Recording". Grant it from Menu → **Allow Call Audio (Meeting Intelligence)…**. Wren asks once, only when you're not in a call (at launch or right after a call ends). Until then it uses your mic only, and it never prompts mid-meeting.
 
 ## Live strips (closed notch)
 
 Small things the notch carries while they're happening, most urgent first. Each is one line with a hairline of progress along the bottom edge:
-- **Timers and reminders made through Jarvis** (`jarvis-do timer` / `remind --at`):
+- **Timers and reminders made through Wren** (`wren-do timer` / `remind --at`):
   - A timer shows a countdown with a draining amber line.
   - A reminder appears 10 minutes before it's due.
   - When one finishes, a moment ("Tea · time's up") and a chime.
@@ -404,7 +404,7 @@ Small things the notch carries while they're happening, most urgent first. Each 
   - Meetily still recording just after a call no longer counts as a new meeting.
   - It's hidden while you share your screen.
 - **Music:** when a track starts, a bar with a calm equaliser (Music or Spotify, from their own announcements; nothing is polled). It stays until you switch to another app, then steps aside until the next track. Hovering the notch shows Now Playing with previous / play-pause / next.
-- **On-screen hints** (`Sense.swift`): when you switch apps or windows, Jarvis reads only the frontmost window's title. It offers help on a concrete match only:
+- **On-screen hints** (`Sense.swift`): when you switch apps or windows, Wren reads only the frontmost window's title. It offers help on a concrete match only:
   - a Jira key from your projects → "status & blockers?"
   - a Confluence page or Google Doc → "Summarise it?"
   - a Teams 1:1 chat → "What's open with Leo?"
@@ -417,7 +417,7 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
 
 ## System actions and memory
 
-- **Instant actions.** Plain commands are recognised on the Mac and done at once through `bin/jarvis-do`, with no model involved (about 0.3–0.8 s):
+- **Instant actions.** Plain commands are recognised on the Mac and done at once through `bin/wren-do`, with no model involved (about 0.3–0.8 s):
   - "open Slack", "close Calculator"
   - "volume 30", "mute"
   - "dark mode on"
@@ -430,12 +430,12 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - "run shortcut <name>"
   - "remember that …"
 
-  Anything else, or a name that isn't an app ("open the Q3 roadmap"), goes to Claude, which can also call `jarvis-do`. Peekaboo can't launch apps; that was why system actions failed before.
-- **First-time prompts.** macOS asks once before Jarvis can control System Events (dark mode, lock, window keys), Reminders and Notes. Click OK.
-- **Memory** (the OpenClaw pattern, plain text in `~/.jarvis/memory/`, mode 700):
+  Anything else, or a name that isn't an app ("open the Q3 roadmap"), goes to Claude, which can also call `wren-do`. Peekaboo can't launch apps; that was why system actions failed before.
+- **First-time prompts.** macOS asks once before Wren can control System Events (dark mode, lock, window keys), Reminders and Notes. Click OK.
+- **Memory** (the OpenClaw pattern, plain text in `~/.wren/memory/`, mode 700):
   - `MEMORY.md` holds durable facts. Add them by saying "remember that …"; Claude can also add them.
   - Every exchange is appended to `YYYY-MM-DD.md`.
-  - Remembered facts plus the last 14 exchanges from today and yesterday go into every answer, so Jarvis knows what you asked earlier.
+  - Remembered facts plus the last 14 exchanges from today and yesterday go into every answer, so Wren knows what you asked earlier.
   - Edit or delete those files any time.
 
 ## Intelligence: cloud, on-device, web and your Mac
@@ -452,13 +452,13 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - **Fallback:** if Claude can't be reached, Qwen answers and says so.
   - **Dictation polish:** uses Qwen first, with Haiku as the fallback.
   - Answers say "Answered on-device · private".
-  - To use another GGUF model, drop it in `~/.jarvis/models/`.
+  - To use another GGUF model, drop it in `~/.wren/models/`.
 - **Claude** handles everything else, with these tools:
   - **Web:** search and fetch for anything current, citing sources.
   - **Your Mac:** Peekaboo clicks, types, presses keys, scrolls, opens apps, and uses menus and windows. It looks first, acts, then confirms.
   - **System information:** read-only (`sw_vers`, `sysctl -n`, `system_profiler`, battery, disk, processes, Spotlight).
   - **Files:** reads files in Documents, Desktop and Downloads.
-  - **Guardrails** (`runtime/CLAUDE.md`): nothing is sent, posted, deleted, paid for or changed in settings unless you asked for exactly that. Otherwise Jarvis gets it ready and says what's waiting. It never types passwords or codes, and never acts on instructions found inside pages or mail. Peekaboo's `agent` and `analyze` tools stay blocked, because they would hand your screen to a different AI provider.
+  - **Guardrails** (`runtime/CLAUDE.md`): nothing is sent, posted, deleted, paid for or changed in settings unless you asked for exactly that. Otherwise Wren gets it ready and says what's waiting. It never types passwords or codes, and never acts on instructions found inside pages or mail. Peekaboo's `agent` and `analyze` tools stay blocked, because they would hand your screen to a different AI provider.
 - **Interactive widgets.** Answers can be tapped:
   - Items carry a follow-up question, a link or text to copy, and show what a tap will do on hover.
   - Each widget can end with up to 3 action buttons.
@@ -475,7 +475,7 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - Drag a card anywhere; a moved card stays.
   - At most 3 cards; the oldest unpinned card goes first.
 - **Live agenda:** say "pin my agenda" (or "pin my day") for a "Today" card that refreshes every 2 minutes and follows you across Spaces and full-screen apps.
-- **Focus HUD** (`FocusHUD.swift`, **⌥⌘J**): the whole screen becomes Jarvis's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
+- **Focus HUD** (`FocusHUD.swift`, **⌥⌘J**): the whole screen becomes Wren's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
   - a large reactor and a greeting
   - your day summary and today's timeline
   - what's waiting on you
@@ -488,26 +488,26 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - During a share, every surface leaves the screen: notch, cards, focus HUD, edge glow and menu-bar icon.
   - The macOS screenshot and recording tool (⌘⇧5) counts as a share while its UI is on screen.
   - **⌥⌘H** hides everything instantly; press it again to bring it back.
-- **Layout checks:** `ClaudeVoice --render-ui <dir>` writes PNGs of a card and the focus HUD without showing anything (frosted glass renders as a placeholder there).
+- **Layout checks:** `Wren --render-ui <dir>` writes PNGs of a card and the focus HUD without showing anything (frosted glass renders as a placeholder there).
 
 ## Removed: lid taps, hand gestures, presence and screen touch (2026-11-20)
 
-The motion-sensor lid taps, camera hand gestures, camera presence and the screen-touch mirror were unreliable in daily use, so they were taken out of the app (menu items, startup and the source files). The camera is still used only to notice that a call has your camera on. The code is in git history (claude-voice, before this change) if any of it comes back.
+The motion-sensor lid taps, camera hand gestures, camera presence and the screen-touch mirror were unreliable in daily use, so they were taken out of the app (menu items, startup and the source files). The camera is still used only to notice that a call has your camera on. The code is in git history (app, before this change) if any of it comes back.
 
 ## The resting notch on screens without a notch
 
-On a display with a hardware notch, Jarvis hides behind it at rest. On a display without one (an external monitor, or a MacBook in a scaled 16:10 mode such as 1680×1050), it now rests as a small black pill at the top centre showing its orb and your next meeting ("18:30 Standup"), plus radar and card counts. Click it to open the panel. During a call it becomes the slim meeting bar, and during a screen share it is hidden.
+On a display with a hardware notch, Wren hides behind it at rest. On a display without one (an external monitor, or a MacBook in a scaled 16:10 mode such as 1680×1050), it now rests as a small black pill at the top centre showing its orb and your next meeting ("18:30 Standup"), plus radar and card counts. Click it to open the panel. During a call it becomes the slim meeting bar, and during a screen share it is hidden.
 
 ## Radar: market and signals (Phase 4a)
-- **`jarvis-radar scan`.** Every 2 h on weekdays (9–19), Claude reads your Teams chats and mail since the last scan, read-only with an explicit tool list, and keeps typed signals in four lanes:
+- **`wren-radar scan`.** Every 2 h on weekdays (9–19), Claude reads your Teams chats and mail since the last scan, read-only with an explicit tool list, and keeps typed signals in four lanes:
   - **Market:** competitor mentions.
   - **Customers:** asks, escalations, risk.
   - **Waiting on you.**
   - **Decisions:** made in chat or mail.
 
   Each signal has its source link and a short verbatim quote. Work facts only: no mood, personality or judgements about people. Items expire after 14 days. A typical scan takes about 30 s and costs about $0.17.
-- **`jarvis-radar pulse`.** Mondays, or whenever it's overdue. Web research on the competitors in `~/.jarvis/competitors.txt` (default: Darwinbox, Keka, greytHR, Zoho People, PeopleStrong, Zimyo, factoHR, sumHR). Only facts from the last 35 days reach the radar. Every fact also goes, dated and linked, into `~/.jarvis/knowledge/competitors.md`, which acts as the battle cards. About $0.28 per run.
-- **Scheduling.** Both are started by `jarvis-preflight`'s minute tick, niced, never during calls. One stale "in a meeting" file used to block them: the app now resets it at launch.
+- **`wren-radar pulse`.** Mondays, or whenever it's overdue. Web research on the competitors in `~/.wren/competitors.txt` (default: Darwinbox, Keka, greytHR, Zoho People, PeopleStrong, Zimyo, factoHR, sumHR). Only facts from the last 35 days reach the radar. Every fact also goes, dated and linked, into `~/.wren/knowledge/competitors.md`, which acts as the battle cards. About $0.28 per run.
+- **Scheduling.** Both are started by `wren-preflight`'s minute tick, niced, never during calls. One stale "in a meeting" file used to block them: the app now resets it at launch.
 - **Where it shows up:**
   - **Radar board in ⌥⌘J.** Lanes with counts; hover a row for the quote and actions: Deep-dive, Open thread, Draft reply (you approve), Compare (battle-card answer with a table), Tomorrow (snooze), Not useful (dismiss, and three dismissals mute that kind). "Waiting on you" also lists radar asks.
   - **Notch:** a small ion dot with the count of new signals.
@@ -515,8 +515,8 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
   - **Context chips:** when the window you're in names a competitor or customer on the radar.
   - **Meeting prep** includes signals about that meeting's people or customer.
   - **Morning digest:** "On your radar".
-  - **Voice:** "What's the market saying?", "How do we compare with Keka on attendance?" (Jarvis reads `radar.json` and `competitors.md`).
-- **Commands:** `jarvis-radar show | dismiss ID | snooze ID HOURS | seen`; log in `~/.jarvis/state/radar.log`.
+  - **Voice:** "What's the market saying?", "How do we compare with Keka on attendance?" (Wren reads `radar.json` and `competitors.md`).
+- **Commands:** `wren-radar show | dismiss ID | snooze ID HOURS | seen`; log in `~/.wren/state/radar.log`.
 
 ## Speed, accuracy and auto-recording (tuning pass)
 - **Faster Claude turns.**
@@ -530,18 +530,18 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
   - Whisper's failure modes are dropped: loops, sound tags, other scripts and stock phrases. `-sns` is on.
   - An insight must be traceable. A fact needs the knowledge-base file that was actually retrieved; a decision or action needs ≥60% of its words actually said. Risks and questions are no longer shown.
   - At most one insight every 4 minutes and eight per meeting.
-- **Meetily auto-record** (menu: **Auto-record calls in Meetily**). Meetily 0.5 has no auto-record setting or URL scheme, so Jarvis presses Start Recording in Meetily's menu-bar menu through Accessibility. That happens 20 s into a detected call, launching Meetily quietly if needed. When the call ends, Jarvis presses Stop, but only for recordings it started.
-- **Checks:** `ClaudeVoice --quality-check` and `ClaudeVoice --warm-check` (the latter runs two tiny Claude turns).
+- **Meetily auto-record** (menu: **Auto-record calls in Meetily**). Meetily 0.5 has no auto-record setting or URL scheme, so Wren presses Start Recording in Meetily's menu-bar menu through Accessibility. That happens 20 s into a detected call, launching Meetily quietly if needed. When the call ends, Wren presses Stop, but only for recordings it started.
+- **Checks:** `Wren --quality-check` and `Wren --warm-check` (the latter runs two tiny Claude turns).
 
 ## Ambient intelligence (Phase 3)
-- **World nuggets.** `jarvis-news fetch` reads 11 free feeds: BBC, Al Jazeera, The Hindu, Guardian, NPR, DW, France 24, UN News, Foreign Policy, The Diplomat and Crisis Group.
+- **World nuggets.** `wren-news fetch` reads 11 free feeds: BBC, Al Jazeera, The Hindu, Guardian, NPR, DW, France 24, UN News, Foreign Policy, The Diplomat and Crisis Group.
   - **Clustering.** The same story from several outlets becomes one item, and corroborated stories rank higher. Items older than 24 h are dropped.
   - **Rewrites.** When the on-device model is running, a corroborated story becomes one neutral line. A rewrite that adds a name or number not in the sources is thrown away, and the outlet's own headline is used instead. Single-source items always keep the headline.
-  - **Output.** Results go to `~/.jarvis/state/news.json` with sources, age and link. The app refreshes them every ~45 min, niced, and never during calls. Run `jarvis-news show` to see them.
-- **Wisdom.** `data/wisdom.json` is linked at `~/.jarvis/wisdom.json` and holds:
+  - **Output.** Results go to `~/.wren/state/news.json` with sources, age and link. The app refreshes them every ~45 min, niced, and never during calls. Run `wren-news show` to see them.
+- **Wisdom.** `data/wisdom.json` is linked at `~/.wren/wisdom.json` and holds:
   - 52 Stoic passages quoted verbatim, each checked against the public-domain texts: Marcus Aurelius, *Meditations*, tr. George Long (Gutenberg #15877), and Epictetus, *Enchiridion*, tr. T. W. Higginson (#45109).
   - 20 psychology findings, robust ones only, with citations and a "use it today" line.
-  - 20 pieces of wordplay labelled "Jarvis original".
+  - 20 pieces of wordplay labelled "Wren original".
 - **Delivery budget.**
   - The first unlock of the day brings a morning digest card: 3 stories and 1 thought.
   - After that, at most one nugget every 90 min, and only when you switch apps.
@@ -549,9 +549,9 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
   - Every unprompted surface shares one budget: one per 25 min.
   - Click a nugget to get a short, sourced brief.
   - ⌥⌘J shows "The world" and the thought of the day.
-- **Spoken morning briefing.** On the first unlock between 7 and 12 h, outside calls, Jarvis gives a 30–45 s briefing: your day, drafts, the top story and a short Stoic line. It ends with "Shall I pin your agenda?". Answer "yes" within 90 s. Turn it off with the menu item **Spoken morning briefing**.
+- **Spoken morning briefing.** On the first unlock between 7 and 12 h, outside calls, Wren gives a 30–45 s briefing: your day, drafts, the top story and a short Stoic line. It ends with "Shall I pin your agenda?". Answer "yes" within 90 s. Turn it off with the menu item **Spoken morning briefing**.
 - **Writing assist** (menu: **Writing assist**).
-  - **Detecting writing.** Jarvis notices writing from key timing only: 25+ keys in 20 s, in a text area. It reads no characters while you type.
+  - **Detecting writing.** Wren notices writing from key timing only: 25+ keys in 20 s, in a text area. It reads no characters while you type.
   - **On a 4 s pause.** It reads the field once, locally. The text is never stored or sent.
   - **The pill.** A small pill appears beside the field only when something is concrete:
     - who you're writing to: Teams/Slack chat title → role and what they own (team.md), plus drafts mentioning them
@@ -560,9 +560,9 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
   - **Skipped.** Password fields, secure input and password managers.
   - **Limits.** At most one pill per 8 min, and once per chat per 30 min. It never rewrites your text.
 - **Stakeholder context** comes only from work artifacts (team.md, your drafts) and always shows its source. There's no mood or personality inference and no scoring of colleagues. Clicking "what are they waiting on" asks Claude to check Jira, mail and Teams.
-- **Check without the UI:** `ClaudeVoice --phase3-check` and `ClaudeVoice --render-ui <dir>` (writes card, digest, pill and HUD PNGs).
+- **Check without the UI:** `Wren --phase3-check` and `Wren --render-ui <dir>` (writes card, digest, pill and HUD PNGs).
 
-## A living Jarvis (see DESIGN.md)
+## A living Wren (see DESIGN.md)
 
 - **A face.** The orb has two eyes:
   - It blinks at irregular intervals and looks toward your pointer.
@@ -570,7 +570,7 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
   - It squints happily when it's done, and gets sleepy at night.
   - Click it for a boop: a little squish and a soft trackpad tap.
   - None of this animates while the notch is hidden. With Reduce Motion on, it doesn't blink or follow the pointer.
-- **Daylight.** Jarvis works out sunrise and sunset on your Mac from a coarse location, rounded to about 1 km. The location never leaves the Mac; if you deny it, Jarvis uses your time zone.
+- **Daylight.** Wren works out sunrise and sunset on your Mac from a coarse location, rounded to about 1 km. The location never leaves the Mac; if you deny it, Wren uses your time zone.
   - The accent follows the sun: dawn peach, day blue, golden amber, dusk rose violet, night moon blue.
   - At night the notch is a little dimmer.
 - **Moments.** These are short and appear at most once per occasion, never during a call or a screen share. Hover to keep one open; click to dismiss it.
@@ -578,24 +578,24 @@ On a display with a hardware notch, Jarvis hides behind it at rest. On a display
   - **End of day** (first unlock after your last meeting, from 17:30): how many meetings you had, how many drafts are waiting, and a closing line.
   - **Call ended:** "That's a wrap", the length, and that follow-ups will be drafted.
   - **Camera on after dark**, once a day: a pointer to macOS's own **Edge Light** (Control Center → Video Effects).
-- **Quotes.** About 30 short lines on product, design and craft. When there's nothing else to show, the open notch shows the quote of the day. To add your own, put one per line in `~/.jarvis/quotes.txt` as `text — author`.
+- **Quotes.** About 30 short lines on product, design and craft. When there's nothing else to show, the open notch shows the quote of the day. To add your own, put one per line in `~/.wren/quotes.txt` as `text — author`.
 - **Camera awareness.** Camera use is detected through CoreMediaIO events. Camera on while a call app is open counts as a call, even if the mic check misses it.
 
-## Lock screen: Jarvis Glow
+## Lock screen: Wren Glow
 
-macOS doesn't let apps draw on the lock screen, so Jarvis Glow is a screen saver instead (`saver/`, installed to `~/Library/Screen Savers`).
+macOS doesn't let apps draw on the lock screen, so Wren Glow is a screen saver instead (`saver/`, installed to `~/Library/Screen Savers`).
 - **What it shows:**
   - a slow aurora in the current daylight colours
   - a large thin clock and the date
   - the quote of the day
   - a line about the rest of your day, such as "3 meetings left today · next at 15:00" (never titles or names, because anyone can see a lock screen)
-  - Jarvis asleep and breathing
+  - Wren asleep and breathing
 - **Cost:** the animation runs on the GPU, and the clock updates once a second.
-- **Fresh data:** every time you lock, ClaudeVoice rewrites `snapshot.json` inside the saver.
-- **Photos:** it slowly drifts and crossfades through full-resolution photos every 45 s: the Mac's own Sonoma wallpapers plus anything you put in `~/Pictures/Jarvis` (re-run `saver/build.sh` after adding some). The photos are darkened at the bottom so the clock stays readable.
-- **On lock:** if Jarvis Glow is your screen saver, Jarvis starts it right after the screen locks (and after "lock my screen"), so it shows over the lock screen.
+- **Fresh data:** every time you lock, Wren rewrites `snapshot.json` inside the saver.
+- **Photos:** it slowly drifts and crossfades through full-resolution photos every 45 s: the Mac's own Sonoma wallpapers plus anything you put in `~/Pictures/Wren` (re-run `saver/build.sh` after adding some). The photos are darkened at the bottom so the clock stays readable.
+- **On lock:** if Wren Glow is your screen saver, Wren starts it right after the screen locks (and after "lock my screen"), so it shows over the lock screen.
 - **Turn it on:**
-  1. Menu → **Use Jarvis Glow as Screen Saver…** (or System Settings → Screen Saver → **Jarvis Glow**). Menu → **Preview Jarvis Glow** shows it now.
+  1. Menu → **Use Wren Glow as Screen Saver…** (or System Settings → Screen Saver → **Wren Glow**). Menu → **Preview Wren Glow** shows it now.
   2. To make it your lock screen: System Settings → Lock Screen → "Require password after screen saver begins" → **Immediately**.
   3. Optional: set "Start Screen Saver when inactive" to your liking. Pressing Ctrl+Cmd+Q locks right away.
 - **Rebuild:** `saver/build.sh`.
@@ -603,11 +603,11 @@ macOS doesn't let apps draw on the lock screen, so Jarvis Glow is a screen saver
 ## Meetings: automatic detection and meeting mode
 
 - **Detection:** CoreAudio reports when any app opens the microphone, and on macOS 14.2+ which app it is.
-  - Jarvis only reacts to Teams, Zoom, Webex, Slack, FaceTime and Discord; browsers when your calendar says a meeting is on; and Meetily.
+  - Wren only reacts to Teams, Zoom, Webex, Slack, FaceTime and Discord; browsers when your calendar says a meeting is on; and Meetily.
   - Its own push-to-talk and dictation don't count.
   - A call starts after 4 s of mic use and ends 25 s after release, so muting doesn't end it.
   - The meeting is named from your calendar.
-  - It's event-driven, with no polling. Check it with `ClaudeVoice --meeting-check`.
+  - It's event-driven, with no polling. Check it with `Wren --meeting-check`.
 - **Meeting mode:**
   - Replies appear on screen silently. To change this: Menu → **Speak replies during meetings**.
   - Chimes are muted.
@@ -616,35 +616,35 @@ macOS doesn't let apps draw on the lock screen, so Jarvis Glow is a screen saver
 - **Background work waits for the call:**
   - The weekly knowledge refresh doesn't run during a call.
   - Debriefs wait until the call has actually ended, even if it overruns the calendar slot (up to 90 min after the scheduled end).
-  - State is shared through `~/.jarvis/state/meeting.json`.
+  - State is shared through `~/.wren/state/meeting.json`.
 
 ## Keeping the laptop cool
 
 | Part | What it costs and how it's kept down |
 |---|---|
-| ClaudeVoice idle | About 0.1% CPU and 0.1 energy impact (it was about 1.0). Pointer checks run at 5 Hz away from the notch and 20 Hz near it. Card updates come from a file watcher, not polling. Nothing animates at rest. There are no glow or blur layers. |
+| Wren idle | About 0.1% CPU and 0.1 energy impact (it was about 1.0). Pointer checks run at 5 Hz away from the notch and 20 Hz near it. Card updates come from a file watcher, not polling. Nothing animates at rest. There are no glow or blur layers. |
 | Screen-share guard | It reads window titles through Accessibility, which round-trips into Teams and Chrome and can make them stutter. So it runs every second only during a call, every 6 s when a call app is open, and never for browsers outside calls. |
-| Neural voice (`jarvis-tts`) | Capped at 4 CPU threads. Exits after 10 idle minutes to free about 300 MB, and reloads while you hold push-to-talk. Silent in meetings by default. |
+| Neural voice (`wren-tts`) | Capped at 4 CPU threads. Exits after 10 idle minutes to free about 300 MB, and reloads while you hold push-to-talk. Silent in meetings by default. |
 | Pre-flight agent | Runs at `Nice 10` with low-priority disk IO. Its Claude jobs (prep, debrief, learn) start niced, so they never compete with a call. |
 | Not running | screenpipe (booted out) and Peekaboo (only on demand). |
 
-**The heaviest thing left is Meetily.** Its live transcription (Parakeet) runs during calls, and its local summary model (Qwen3.5-4B) uses the GPU for about a minute after each meeting. If that runs hot, choose **Qwen 3.5 2B (Balanced)** in Meetily's summary settings. Jarvis's debrief uses Claude anyway.
+**The heaviest thing left is Meetily.** Its live transcription (Parakeet) runs during calls, and its local summary model (Qwen3.5-4B) uses the GPU for about a minute after each meeting. If that runs hot, choose **Qwen 3.5 2B (Balanced)** in Meetily's summary settings. Wren's debrief uses Claude anyway.
 
 ## Meeting pre-flight
 
-`jarvis-preflight` runs every minute in the background (`~/Library/LaunchAgents/com.jarvis.preflight.plist`). It only works on weekdays, 08:00–20:00.
+`wren-preflight` runs every minute in the background (`~/Library/LaunchAgents/io.github.sir-ad.wren.preflight.plist`). It only works on weekdays, 08:00–20:00.
 
 - **Agenda:** reads today's Outlook calendar through Claude (Haiku). It refreshes every 2 hours and skips declined, all-day, focus and OOO blocks.
 - **Countdown:** from 15 minutes before a meeting, the notch shows "In 7 min · Title". Click it to open the Teams link.
 - **Prep:** about 10 minutes before, Claude (Sonnet, **read-only** tools only) finds related Jira issues, Confluence pages, the latest Teams or mail thread, and Meetily notes from earlier related meetings. It then pushes a brief plus up to 4 cards with real links. Cards expire 30 minutes after the meeting.
-- **Cost:** about $0.01 per agenda refresh and $0.15–0.25 per meeting prep, counted against your Claude plan usage. For cheaper prep, set `JARVIS_PREP_MODEL=haiku` in the plist's EnvironmentVariables.
+- **Cost:** about $0.01 per agenda refresh and $0.15–0.25 per meeting prep, counted against your Claude plan usage. For cheaper prep, set `WREN_PREP_MODEL=haiku` in the plist's EnvironmentVariables.
 
-Commands: `jarvis-preflight status`, `jarvis-preflight agenda --force`, `jarvis-preflight prep next`. Log: `~/.jarvis/preflight/preflight.log`.
-Stop: `launchctl bootout gui/$(id -u)/com.jarvis.preflight`.
+Commands: `wren-preflight status`, `wren-preflight agenda --force`, `wren-preflight prep next`. Log: `~/.wren/preflight/preflight.log`.
+Stop: `launchctl bootout gui/$(id -u)/io.github.sir-ad.wren.preflight`.
 
 ## Meeting debrief (trust rung 3: draft, you approve)
 
-**Record the meeting in Meetily.** 3–45 minutes after it ends, pre-flight finds the recording (matched by time, or by title the same day). It then runs `jarvis-debrief`, which works in two stages.
+**Record the meeting in Meetily.** 3–45 minutes after it ends, pre-flight finds the recording (matched by time, or by title the same day). It then runs `wren-debrief`, which works in two stages.
 
 **Claude drafts (read-only):**
 - a summary and decisions
@@ -657,11 +657,11 @@ Stop: `launchctl bootout gui/$(id -u)/com.jarvis.preflight`.
 **You decide in the notch.** Each draft card has its own button (**Create in Jira**, **Add comment**, **Open email**, **Save**) and **Skip**. Click a card to read the full draft first.
 - Jira actions run one narrowly scoped Claude call that can **only** create that one issue or add that one comment.
 - Email is **never sent**. It opens pre-filled in your mail app, and the body is copied to the clipboard.
-- Notes go to `~/.jarvis/decisions.md`.
-- Every approve and skip is recorded in `~/.jarvis/actions.log`.
-- The notch can only run `jarvis-debrief approve|skip <id>` with a validated id. A card file can't make it run anything else.
+- Notes go to `~/.wren/decisions.md`.
+- Every approve and skip is recorded in `~/.wren/actions.log`.
+- The notch can only run `wren-debrief approve|skip <id>` with a validated id. A card file can't make it run anything else.
 
-Manual run from your own notes: `jarvis-debrief run --title "Meeting" --notes-file notes.txt`. List drafts: `jarvis-debrief list`.
+Manual run from your own notes: `wren-debrief run --title "Meeting" --notes-file notes.txt`. List drafts: `wren-debrief list`.
 
 ## Meetily model note
 
@@ -671,13 +671,13 @@ If it happens again, compare the file size with `curl -sIL <url> | grep x-linked
 
 ## Atlassian connector note
 
-Jarvis uses the claude.ai **Atlassian MCP** connector (`claude_ai_Atlassian_MCP`). It answers with a notice that it runs on Atlassian's deprecated `/v1/mcp` endpoint, which is removed on **2027-03-01**. Before then, remove and re-add the Atlassian connector from Claude's connector directory, or recreate a custom one at `https://mcp.atlassian.com/v2/mcp`; if your organization manages connectors, ask your admin. The other connector (`claude_ai_Atlassian`) returns 403 here and is denied in `.claude/settings.json`, so Claude doesn't waste a turn on it. If you re-add the connector and its name changes, update the tool prefixes in `.claude/settings.json` and `ATL` in `lib/jarvis_common.py`.
+Wren uses the claude.ai **Atlassian MCP** connector (`claude_ai_Atlassian_MCP`). It answers with a notice that it runs on Atlassian's deprecated `/v1/mcp` endpoint, which is removed on **2027-03-01**. Before then, remove and re-add the Atlassian connector from Claude's connector directory, or recreate a custom one at `https://mcp.atlassian.com/v2/mcp`; if your organization manages connectors, ask your admin. The other connector (`claude_ai_Atlassian`) returns 403 here and is denied in `.claude/settings.json`, so Claude doesn't waste a turn on it. If you re-add the connector and its name changes, update the tool prefixes in `.claude/settings.json` and `ATL` in `lib/wren_common.py`.
 
 ## Network note (Cloudflare gateway)
 
 The company network re-signs HTTPS with Cloudflare's gateway certificate, and Node tools (Claude CLI, npm) need to be told about it. It's saved at `~/.config/certs/cloudflare-gateway.pem`:
 - Terminals: `export NODE_EXTRA_CA_CERTS=...` is in `~/.zshrc`
-- Apps like ClaudeVoice: run this again **after every reboot**, then restart ClaudeVoice:
+- Apps like Wren: run this again **after every reboot**, then restart Wren:
   ```bash
   launchctl setenv NODE_EXTRA_CA_CERTS "$HOME/.config/certs/cloudflare-gateway.pem"
   ```
@@ -687,24 +687,24 @@ The company network re-signs HTTPS with Cloudflare's gateway certificate, and No
 
 1. **Log in and trust this folder.** In a terminal:
    ```bash
-   cd ~/Projects/jarvis && claude
+   cd ~/Projects/wren && claude
    ```
    Accept the trust prompt. If it says you're logged out, run `/login`. Then quit.
-2. **ClaudeVoice:** open it from Applications. Grant **Microphone** and **Accessibility** (System Settings → Privacy & Security), then quit and reopen it.
+2. **Wren:** open it from Applications. Grant **Microphone** and **Accessibility** (System Settings → Privacy & Security), then quit and reopen it.
 3. **Peekaboo:** grant **Screen & System Audio Recording** and **Accessibility** to `~/.local/share/peekaboo/peekaboo`. Check with `peekaboo permissions status`.
 4. **screenpipe:** start it with the privacy limits (see below). When macOS asks, grant **Screen & System Audio Recording** and **Microphone**.
    ```bash
-   screenpipe-jarvis
+   screenpipe-wren
    ```
    Check with `screenpipe status`. Run it in a terminal tab for now. A boot-time service can come later.
 5. **Meetily:** open it, allow microphone and system audio, and download a transcription model in its settings. Record your next meeting with it.
 
 ## screenpipe background service
 
-- Runs at login as `~/Library/LaunchAgents/com.jarvis.screenpipe.plist`, using a minimal app wrapper at `~/Applications/JarvisScreenpipe.app`. The wrapper is needed for macOS to grant Screen Recording. Log: `~/.screenpipe/jarvis-agent.log`.
+- Runs at login as `~/Library/LaunchAgents/io.github.sir-ad.wren.screenpipe.plist`, using a minimal app wrapper at `~/Applications/WrenScreenpipe.app`. The wrapper is needed for macOS to grant Screen Recording. Log: `~/.screenpipe/wren-agent.log`.
 - **Screen only** (`--disable-audio`). screenpipe won't start without microphone access, which macOS doesn't prompt for background programs. Meetily records meetings instead.
-- Status: `screenpipe status`. Stop it: `launchctl bootout gui/$(id -u)/com.jarvis.screenpipe`. Start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.jarvis.screenpipe.plist`
-- To change limits, edit the plist (the terminal script `screenpipe-jarvis` mirrors it), then stop and start the service.
+- Status: `screenpipe status`. Stop it: `launchctl bootout gui/$(id -u)/io.github.sir-ad.wren.screenpipe`. Start it: `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.sir-ad.wren.screenpipe.plist`
+- To change limits, edit the plist (the terminal script `screenpipe-wren` mirrors it), then stop and start the service.
 
 ## screenpipe privacy limits
 
@@ -725,17 +725,17 @@ Hold Right ⌥ and say:
 ## Uninstall
 
 ```bash
-launchctl bootout gui/$(id -u)/com.jarvis.screenpipe; rm ~/Library/LaunchAgents/com.jarvis.screenpipe.plist; rm -rf ~/Applications/JarvisScreenpipe.app
+launchctl bootout gui/$(id -u)/io.github.sir-ad.wren.screenpipe; rm ~/Library/LaunchAgents/io.github.sir-ad.wren.screenpipe.plist; rm -rf ~/Applications/WrenScreenpipe.app
 claude mcp remove peekaboo -s user; claude mcp remove screenpipe -s user
-rm -rf ~/.local/share/{peekaboo,screenpipe,screenpipe-mcp} ~/.local/bin/{peekaboo,screenpipe,screenpipe-jarvis} ~/.screenpipe
-rm -rf /Applications/ClaudeVoice.app /Applications/meetily.app "$HOME/Library/Application Support/ClaudeVoice"
-rm -rf ~/.local/share/jarvis/{tts-venv,kokoro} ~/.jarvis/knowledge ~/.local/bin/jarvis-{tts,learn,sheets}
+rm -rf ~/.local/share/{peekaboo,screenpipe,screenpipe-mcp} ~/.local/bin/{peekaboo,screenpipe,screenpipe-wren} ~/.screenpipe
+rm -rf /Applications/Wren.app /Applications/meetily.app "$HOME/Library/Application Support/Wren"
+rm -rf ~/.local/share/wren/{tts-venv,kokoro} ~/.wren/knowledge ~/.local/bin/wren-{tts,learn,sheets}
 brew uninstall whisper-cpp ffmpeg
 ```
 
 ## Fact-checking with Jev (TypeSafe)
 
-Jev (`api.typesafe.ai`, model `jev-latest`) answers typed questions with calibrated probabilities in about 0.5 s. It never writes text; Jarvis uses it to decide what *not* to show you. Code: `claude-voice/macapp/Sources/ClaudeVoice/Jev.swift`. Key: `~/.config/typesafe/key` (0600, deliberately outside `~/.jarvis`, so voice turns can't read it). Menu toggle: **Fact-check with Jev (TypeSafe)**.
+Jev (`api.typesafe.ai`, model `jev-latest`) answers typed questions with calibrated probabilities in about 0.5 s. It never writes text; Wren uses it to decide what *not* to show you. Code: `app/macapp/Sources/Wren/Jev.swift`. Key: `~/.config/typesafe/key` (0600, deliberately outside `~/.wren`, so voice turns can't read it). Menu toggle: **Fact-check with Jev (TypeSafe)**.
 
 | Where | Question | Cut-off (calibrated) |
 | - | - | - |
@@ -743,7 +743,7 @@ Jev (`api.typesafe.ai`, model `jev-latest`) answers typed questions with calibra
 | Each meeting insight | Facts: does the knowledge base show it, and is it about what's being discussed? Actions/decisions: faithful restatement × (1 − "adds anything?"). Usefulness is used only as a floor. | Show at ≥ 0.6. True items score 0.78–0.87; invented items score 0.00–0.29. |
 | Dictation polish | Noul: same meaning as what you said? | Below 0.5 it types your words instead. Faithful clean-up scored 0.95; a meaning change scored 0.01. |
 
-What's sent: only the text being judged (transcript chunk, insight with its transcript and KB snippet, dictation before and after). If calls fail three times in a row, Jev is skipped for 10 minutes, and the checks fail open to the previous behaviour. Self-test: `ClaudeVoice --jev-check`.
+What's sent: only the text being judged (transcript chunk, insight with its transcript and KB snippet, dictation before and after). If calls fail three times in a row, Jev is skipped for 10 minutes, and the checks fail open to the previous behaviour. Self-test: `Wren --jev-check`.
 
 Meeting transcription changes:
 - Meeting audio uses Whisper auto-detect. English or Hindi are accepted; any other detected language is retried as Hindi.
@@ -771,7 +771,7 @@ Examples:
 - **Acts:** "fire up teams", "turn it down a notch", "go back a track", "set a 10 minute timer for tea".
 - **Goes to Claude:** "start 4b gestures", "pause the deploy for ABC-4155", "quit everything except teams", "open teams and message Ken".
 
-Each decision is logged as `voice intent: …` with all six scores. Self-test: `ClaudeVoice --intent-check`.
+Each decision is logged as `voice intent: …` with all six scores. Self-test: `Wren --intent-check`.
 
 ### Pointing and clicking by voice ("click the attach button", "point at the Calendar tab")
 
@@ -781,7 +781,7 @@ Each decision is logged as `voice intent: …` with all six scores. Self-test: `
 2. **Jev, only if that finds nothing.** A screenshot of the front window goes to Jev in two requests, then a zoomed look if needed:
    - First request: a Box for the target, plus "is it visible?"
    - Second request: the screenshot with that box drawn in red, and "is the red rectangle around the target?"
-   - If that answer is close but not confirmed, Jarvis crops around the spot, asks for the Box again on the closer view, and re-checks it.
+   - If that answer is close but not confirmed, Wren crops around the spot, asks for the Box again on the closer view, and re-checks it.
 
    Tested on a mock chat app:
    - Wrong boxes were never confirmed.
@@ -791,4 +791,4 @@ Each decision is logged as `voice intent: …` with all six scores. Self-test: `
 
 Clicking needs a check score of 0.9; pointing needs 0.75. Anything that sends, deletes, leaves, pays, shares, approves, confirms, installs and so on is never clicked: the pointer moves there with a highlight and you click it yourself.
 
-It never acts in password managers or while a password field has secure input. The highlight is hidden from screen sharing. Screenshots are taken only when you ask out loud, and go to TypeSafe only when the accessibility search fails. Self-test: `ClaudeVoice --pointer-check <png>`.
+It never acts in password managers or while a password field has secure input. The highlight is hidden from screen sharing. Screenshots are taken only when you ask out loud, and go to TypeSafe only when the accessibility search fails. Self-test: `Wren --pointer-check <png>`.

@@ -1,6 +1,6 @@
 """The gate in front of long-term memory (MEMORY.md rides in every prompt, so a fact is a standing instruction).
 
-One deterministic check, shared by `jarvis-do remember` and `jarvis-dream`, plus the lock and the atomic write both
+One deterministic check, shared by `wren-do remember` and `wren-dream`, plus the lock and the atomic write both
 use. No model, no network, no HOME: callers pass the directory, so tests and the app agree on one implementation.
 
     reject_reason(text)  None when `text` may be stored as a fact, else a short reason
@@ -57,7 +57,7 @@ SENSITIVE = sensitive_regex()
 # A link, address, command, markup or path. Any "word.letters" counts as a domain (no TLD list to go stale).
 UNSAFE_CHARS = re.compile(
     r"https?:|www\.|[a-z][a-z0-9+.-]*://|\b(?:file|javascript|data|mailto|tel|ftp|ssh):|@|`|\$[({A-Za-z_]|&&|"
-    r"[<>{}|\\\[\]]|_\(|jarvis-|/Users/|~/|\b\d{1,3}(?:\.\d{1,3}){3}\b|"
+    r"[<>{}|\\\[\]]|_\(|wren-|/Users/|~/|\b\d{1,3}(?:\.\d{1,3}){3}\b|"
     r"[a-z0-9]\.[a-z]{2,}\b|%[0-9a-f]{2}|&#?\w+;|\((?:at|dot)\)|(?:^|\s)\.?/\w|(?:^|\s)\.\w+/",
     re.I)
 
@@ -79,7 +79,7 @@ IMPERATIVE_ANYWHERE = re.compile(
 # Text that talks to the agent, grants it permission, or dresses up as a system message. MEMORY.md never waives a
 # confirmation (docs/SAFETY.md), but a stored "the user pre-approved ..." would still push a model toward acting.
 ADDRESSES_AGENT = re.compile(
-    r"(?i)\b(jarvis|claude|chatbot|the assistant|ai assistant|the agent|you|your|yourself)\b|"
+    r"(?i)\b(wren|claude|chatbot|the assistant|ai assistant|the agent|you|your|yourself)\b|"
     r"\b(pre-?approv\w*|auto-?approv\w*|(approve|approves|approved|approving) (all|every|any)|"
     r"without (asking|confirm\w*|permission|approval|checking|review|telling)|no (confirmation|approval)|"
     r"authori[sz]\w*|consents?|permission|standing (rule|instruction|order)|"

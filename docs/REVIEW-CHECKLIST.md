@@ -36,7 +36,7 @@ Run through this on your own diff before every commit (`git diff --staged`, in e
 - [ ] It respects the interruption budget and the live-slot ranking.
 
 ## Docs and wiring
-- [ ] New settings are in the `JarvisSettings.swift` registry.
+- [ ] New settings are in the `WrenSettings.swift` registry.
 - [ ] `DESIGN.md` covers new tokens, components and patterns, with a change-log line.
 - [ ] `README.md` covers user-visible behaviour, and `runtime/CLAUDE.md` covers anything the voice agent must know (kept short).
 - [ ] New dependencies have a pinned version, a licence and a comment.

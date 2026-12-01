@@ -8,7 +8,7 @@ import os, sys
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 SRC = os.path.join(HERE, "sensitive.txt")
-SWIFT = os.path.join(HERE, "..", "claude-voice", "macapp", "Sources", "ClaudeVoice", "Memory.swift")
+SWIFT = os.path.join(HERE, "..", "app", "macapp", "Sources", "Wren", "Memory.swift")
 BEGIN = "    // BEGIN GENERATED sensitive.txt (python3 lib/sync-sensitive.py; do not edit by hand)\n"
 END = "    // END GENERATED sensitive.txt\n"
 

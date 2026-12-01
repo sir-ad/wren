@@ -1,6 +1,6 @@
 # Coding standards
 
-These are the rules for code in this repo and in `claude-voice/`. When the code around you does something differently, match the code and flag the difference in your log. Don't fix it on the side.
+These are the rules for code in this repo and in `app/`. When the code around you does something differently, match the code and flag the difference in your log. Don't fix it on the side.
 
 ## Everywhere
 
@@ -12,7 +12,7 @@ These are the rules for code in this repo and in `claude-voice/`. When the code 
 - **Every network call and subprocess has a timeout.** A hung helper must not hang a voice turn.
 - **Dependencies:** a new one needs a reason, a licence check, an exact version pin and a comment where it's declared (see `Package.swift`). Prefer the stdlib and what's already installed.
 
-## Swift (claude-voice)
+## Swift (app)
 
 - **Target:** macOS 14, Swift tools 5.9, SwiftUI with AppKit where SwiftUI can't do it. Use the macOS 14 API forms, such as two-parameter `onChange(of:)`.
 - **Structure:** new behaviour goes in a new file, with one concern per file. Wire it into `main.swift` and `NotchHUD.swift` with as few lines as you can.
@@ -21,16 +21,16 @@ These are the rules for code in this repo and in `claude-voice/`. When the code 
 - **No polling.** Use event sources: file watchers, `DistributedNotificationCenter`, `NSWorkspace` notifications, IOKit, tracking areas. Use `TimelineView` only while something is actually animating or being listened to.
 - **Tokens only.** Sizes, radii, padding, type, opacity, colour and animation come from `IslandMetrics`, `Typo`, `Motion`, `HUDColor`, `HUDInk`, `HUDType`, `HUDSpace` and `HUDRadius`. A value you need that doesn't exist gets added to `DESIGN.md` first, then regenerated. Never inline a hex or a literal font size: the lint fails on both.
 - **Accessibility:** every control has an `accessibilityLabel` (icon-only buttons name the action), honours Reduce Motion and Reduce Transparency, and has a hit area of at least 24 pt.
-- **Settings:** a new toggle is one entry in `JarvisSettings.swift` (copy a neighbour in the same section). The Settings window, `jarvis-config` and the voice agent all get it from there.
+- **Settings:** a new toggle is one entry in `WrenSettings.swift` (copy a neighbour in the same section). The Settings window, `wren-config` and the voice agent all get it from there.
 - **Generated code:** don't hand-edit `Theme.swift` or the `BEGIN GENERATED` block in `Memory.swift`. Edit the source (`DESIGN.md`, `lib/sensitive.txt`) and run the generator.
-- **Errors:** prefer throwing APIs (`FileHandle.write(contentsOf:)`) to the ObjC-exception ones. Log through the existing per-area `log` functions to `~/.jarvis/jarvis.log`. Never log transcripts, mail or chat text in full.
+- **Errors:** prefer throwing APIs (`FileHandle.write(contentsOf:)`) to the ObjC-exception ones. Log through the existing per-area `log` functions to `~/.wren/wren.log`. Never log transcripts, mail or chat text in full.
 - **Warnings:** files you touch build with no new warnings.
 
 ## Python (bin/, lib/, tests/)
 
-- **Runtime:** `/usr/bin/python3`, which is 3.9. The shebang is `#!/usr/bin/python3 -I` (isolated: no user site-packages and no cwd on `sys.path`). The two exceptions use the TTS venv on purpose (`jarvis-listen`, `jarvis-tts`).
+- **Runtime:** `/usr/bin/python3`, which is 3.9. The shebang is `#!/usr/bin/python3 -I` (isolated: no user site-packages and no cwd on `sys.path`). The two exceptions use the TTS venv on purpose (`wren-listen`, `wren-tts`).
 - **3.9 only:** no `match`, no `X | Y` types evaluated at runtime (use `Optional[...]` or `from __future__ import annotations`), no `str.removeprefix` reliance without a check, and no 3.10+ modules.
-- **Stdlib only** in `-I` scripts. Reach for `jarvis_common` before you write a helper:
+- **Stdlib only** in `-I` scripts. Reach for `wren_common` before you write a helper:
   - `log()` and `audit()`: activity log, and the append-only action record (audit every action taken for the user).
   - `read_json()` and `write_json()`: tolerant read, atomic write (temp file plus `os.replace`).
   - `file_lock(name)`: wrap every read-modify-write of shared state.
@@ -47,7 +47,7 @@ These are the rules for code in this repo and in `claude-voice/`. When the code 
 - Must pass `bash -n` (or `zsh -n` for zsh scripts). Installers must be safe to run twice.
 - Never `rm -rf` a path built from a variable without checking that it's set and inside where you expect.
 
-## JavaScript (jarvis-web)
+## JavaScript (wren-web)
 
 - Node from Homebrew, with exact dependency versions pinned in the installer. Handle errors with one clear line and a non-zero exit. Every navigation and wait has a timeout.
 

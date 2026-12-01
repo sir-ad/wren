@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "wren-hands": {
+      "type": "stdio",
+      "command": "__WREN_HOME__/.local/bin/peekaboo",
+      "args": [
+        "mcp",
+        "serve",
+        "--allow-foreground"
+      ],
+      "env": {}
+    }
+  }
+}

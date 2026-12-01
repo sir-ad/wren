@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Jarvis</title>
+    <title>Wren</title>
     <welcome file="welcome.html" mime-type="text/html"/>
     <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <domains enable_localSystem="true"/>
     <volume-check>
         <allowed-os-versions><os-version min="13.0"/></allowed-os-versions>
     </volume-check>
-    <choices-outline><line choice="default"><line choice="local.jarvis.pkg"/></line></choices-outline>
+    <choices-outline><line choice="default"><line choice="io.github.sir-ad.wren.pkg"/></line></choices-outline>
     <choice id="default"/>
-    <choice id="local.jarvis.pkg" visible="false"><pkg-ref id="local.jarvis.pkg"/></choice>
-    <pkg-ref id="local.jarvis.pkg" version="__VERSION__" onConclusion="none">Jarvis-component.pkg</pkg-ref>
+    <choice id="io.github.sir-ad.wren.pkg" visible="false"><pkg-ref id="io.github.sir-ad.wren.pkg"/></choice>
+    <pkg-ref id="io.github.sir-ad.wren.pkg" version="__VERSION__" onConclusion="none">Wren-component.pkg</pkg-ref>
 </installer-gui-script>

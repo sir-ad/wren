@@ -1,5 +1,5 @@
 #!/bin/bash
-# claude-voice setup: venv + audio deps + local whisper model. Run once, then use ./talk
+# app setup: venv + audio deps + local whisper model. Run once, then use ./talk
 set -euo pipefail
 cd "$(dirname "$0")"
 

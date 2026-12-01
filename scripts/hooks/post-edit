@@ -7,7 +7,7 @@ in the same change. Wired in .claude/settings.json. Never blocks on its own fail
 import json, os, subprocess, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
-SWIFT_DIR = os.path.join(ROOT, "claude-voice", "macapp", "Sources", "ClaudeVoice") + os.sep
+SWIFT_DIR = os.path.join(ROOT, "app", "macapp", "Sources", "Wren") + os.sep
 
 
 def problem(msg):
@@ -29,10 +29,10 @@ def main():
     rel = os.path.relpath(path, ROOT)
 
     if path.endswith(os.sep + "Theme.swift") and path.startswith(SWIFT_DIR):
-        problem("Theme.swift is generated from DESIGN.md. Revert your edit, change DESIGN.md, run bin/jarvis-design-tokens.")
+        problem("Theme.swift is generated from DESIGN.md. Revert your edit, change DESIGN.md, run bin/wren-design-tokens.")
 
     if path.endswith(".swift") and path.startswith(SWIFT_DIR):
-        p = subprocess.run([os.path.join(ROOT, "bin", "jarvis-design-lint"), path],
+        p = subprocess.run([os.path.join(ROOT, "bin", "wren-design-lint"), path],
                            capture_output=True, text=True, timeout=30)
         if p.returncode != 0:
             problem(f"design lint failed for {rel} (DESIGN.md → Lint; use tokens, label icon buttons):\n"
@@ -40,10 +40,10 @@ def main():
         return 0
 
     if rel == "DESIGN.md":
-        p = subprocess.run([os.path.join(ROOT, "bin", "jarvis-design-tokens"), "--check"],
+        p = subprocess.run([os.path.join(ROOT, "bin", "wren-design-tokens"), "--check"],
                            capture_output=True, text=True, timeout=30)
         if p.returncode != 0:
-            problem("DESIGN.md tokens changed: run bin/jarvis-design-tokens to regenerate Theme.swift, and add a "
+            problem("DESIGN.md tokens changed: run bin/wren-design-tokens to regenerate Theme.swift, and add a "
                     "change-log line.\n" + (p.stdout + p.stderr)[-1500:])
         return 0
 

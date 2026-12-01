@@ -2,5 +2,5 @@
 __pycache__/
 models/
 macapp/.build/
-macapp/ClaudeVoice.app/
+macapp/Wren.app/
 .DS_Store
