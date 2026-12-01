@@ -55,6 +55,8 @@ xcode-select -p >/dev/null 2>&1 && have=1 || have=0
 need "$have" "Xcode command-line tools" "Run: xcode-select --install"
 command -v swift >/dev/null 2>&1 && have=1 || have=0
 need "$have" "Swift compiler" "Run: xcode-select --install"
+sdk=$(xcrun --show-sdk-version 2>/dev/null | cut -d. -f1)
+need "$(( ${sdk:-0} >= 26 ))" "macOS SDK ${sdk:-?} (26 or later to build)" "Update Xcode or its command-line tools to version 26 (System Settings → Software Update)."
 if command -v brew >/dev/null 2>&1 || [[ -x /opt/homebrew/bin/brew || -x /usr/local/bin/brew ]]; then have=1; else have=0; fi
 need "$have" "Homebrew" "Install it from https://brew.sh (one line), then run ./install again."
 if command -v claude >/dev/null 2>&1 || [[ -x "$HOME/.local/bin/claude" ]]; then have=1; else have=0; fi

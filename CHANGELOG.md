@@ -1,0 +1,29 @@
+# Changelog
+
+Notable changes to Wren. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions are dates
+(`YYYY.MM.DD`), as the installer builds them.
+
+## [Unreleased]
+
+The first open-source release.
+
+### Added
+- `./install`: one command from a fresh clone to a working Wren (`--dev` for contributors, `--check` to only look).
+- `wren-doctor`: checks everything Wren needs and says how to fix what's missing (`--json` for tools).
+- A first-launch welcome: setup check, permissions, talk keys and wake word, optional work details, privacy promises,
+  then the notch tour. Menu → **Welcome to Wren…** reopens it.
+- Optional "Your work" settings (`work.company`, `work.about`, `work.atlassianSite`, `work.jiraProjects`), a Markdown
+  knowledge base at `~/.wren/kb`, `~/.wren/competitors.txt` and `~/.wren/screenpipe-block.txt`.
+- Open-source project files: license, contributing guide, code of conduct, security policy, third-party notices,
+  issue and pull-request templates, and CI with a secret scan.
+
+### Changed
+- The project is now **Wren** (previously a personal build called Jarvis, with an app called ClaudeVoice). CLIs are
+  `wren-*`, data lives in `~/.wren`, and the bundle id is `io.github.sir-ad.wren`. The installer offers to carry an old
+  `~/.jarvis` and its settings over.
+- The wake word stays "Hey Jarvis" (the pretrained model); Wren also understands its own name once you're talking.
+- The app and the tools live in one repository.
+
+### Removed
+- Built-in company-specific behaviour (a fixed Jira site and project keys, competitor list, knowledge-base layout and
+  blocked domains). All of it is now optional settings.

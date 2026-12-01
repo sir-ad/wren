@@ -1,5 +1,5 @@
 #!/bin/zsh
-# screenpipe with Wren privacy limits (see ~/Projects/wren/README.md)
+# screenpipe with Wren privacy limits (see docs/GUIDE.md)
 # launchd sends stdout and stderr to the agent log. Keep it under 1 MB: no ANSI colour, and at launch
 # an oversized log moves to .1 and this process reopens a fresh one (audit F33: 3.1 MB, never rotated).
 LOG="$HOME/.screenpipe/wren-agent.log"

@@ -59,8 +59,9 @@ WS="$RES/wren"
 mkdir -p "$WS/.claude"
 cp -R "$ROOT/bin" "$ROOT/lib" "$ROOT/launchd" "$ROOT/data" "$WS/"
 # The voice runtime lives in runtime/ (the root CLAUDE.md is the coding guide and must not ship).
-cp "$ROOT/runtime/CLAUDE.md" "$ROOT/DESIGN.md" "$ROOT/README.md" \
+cp "$ROOT/runtime/CLAUDE.md" "$ROOT/DESIGN.md" \
    "$ROOT/runtime/voice-settings.json" "$ROOT/runtime/wren-mcp.json" "$WS/"
+cp "$ROOT/docs/GUIDE.md" "$WS/README.md"   # the feature guide, for the voice agent
 cp "$ROOT/runtime/.claude/settings.json" "$WS/.claude/settings.json"   # never settings.local.json
 find "$WS" \( -name '__pycache__' -o -name '.DS_Store' -o -name '*.pyc' \) -prune -exec rm -rf {} +
 

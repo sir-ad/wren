@@ -4,11 +4,11 @@ Read this before you change anything. It applies to every coding agent (Claude C
 
 ## What Wren is
 
-A voice-first and notch-first work assistant for one person's Mac. You hold a key or say "Hey Jarvis", ask, and Claude answers out loud and in the notch. It has three parts:
+A voice-first and notch-first work assistant for one person's Mac. You hold a key or say the wake word ("Hey Jarvis" by default), ask, and Claude answers out loud and in the notch. It has three parts:
 
 | Part | Where | Language |
 |---|---|---|
-| The notch app (Wren) | `app/`: **its own git repo**, branch `wren-notch` | Swift 5.9 tools, macOS 14, SwiftUI + AppKit |
+| The notch app | `app/macapp/` (began as a fork of `bernabranco/claude-voice`, MIT) | Swift 5.9 tools, macOS 14, SwiftUI + AppKit |
 | The `wren-*` CLIs the voice agent and the app call | `bin/`, shared helpers in `lib/wren_common.py` | Python 3.9 (stdlib), a little shell, Node (`wren-web`), Swift (`wren-chart.swift`) |
 | The voice agent's workspace | `runtime/` (prompt, permissions, MCP config) | Markdown and JSON |
 
@@ -57,7 +57,7 @@ The app runs Claude from `~/.wren/workspace`, which symlinks to `runtime/`. An e
 3. **Build in small steps.** Build and lint after each one. Don't stack untested changes.
 4. **Verify.** Run `scripts/check`. For UI, render the gallery and look at it (`docs/UI-UX-QUALITY.md`). For behaviour, run it for real.
 5. **Review your own diff** against `docs/REVIEW-CHECKLIST.md` before you commit.
-6. **Commit** one logical change at a time, in each repo you touched, with your own paths only.
+6. **Commit** one logical change at a time, with your own paths only.
 7. **Log it.** Append an entry to the active `plans/<version>-log.md` (`docs/templates/LOG-ENTRY.md`). Append only; never rewrite another entry.
 
 Full detail, including parallel threads, the build lock and "asks:", is in `docs/WORKFLOW.md`.
@@ -67,7 +67,7 @@ Full detail, including parallel threads, the build lock and "asks:", is in `docs
 - [ ] It builds with no new warnings in files you touched (`scripts/check --build`).
 - [ ] `scripts/check` passes: no new design-lint violations, `Theme.swift` is fresh, tests pass, and every script compiles on 3.9.
 - [ ] UI: every state is designed (empty, one, many, long text, screen share, Reduce Motion), seen in a gallery render, and meets the accessibility contract.
-- [ ] The docs match the change. `DESIGN.md` covers new tokens, components and patterns (with a change-log line). `README.md` covers user-visible behaviour. `runtime/CLAUDE.md` covers anything the voice agent must know. New settings go in the registry.
+- [ ] The docs match the change. `DESIGN.md` covers new tokens, components and patterns (with a change-log line). `docs/GUIDE.md` covers user-visible behaviour. `runtime/CLAUDE.md` covers anything the voice agent must know. New settings go in the registry.
 - [ ] It's committed with your own paths only, and the log entry lists commits, results, **Not verified:** and **asks:**.
 
 ## Model policy
@@ -86,7 +86,7 @@ Code written by a smaller model gets a review from a larger one before it's call
 
 | Doc | Read it when |
 |---|---|
-| `docs/ARCHITECTURE.md` | You need the map: processes, a voice turn end to end, state, the two repos |
+| `docs/ARCHITECTURE.md` | You need the map: processes, a voice turn end to end, state |
 | **`docs/FEATURES.md`** | **Before you touch any feature** (Muse, teleprompter, dictation, app control, meetings, memory, radar…): its files, spec, the rules that must stay true, how to check it |
 | `docs/CODING-STANDARDS.md` | You write Swift, Python, shell or JS here |
 | `docs/UI-UX-QUALITY.md` | You touch anything the user sees or hears |
@@ -96,5 +96,5 @@ Code written by a smaller model gets a review from a larger one before it's call
 | `docs/WORKFLOW.md` | You run in parallel with other agents, or you plan, log or hand off work |
 | `docs/REVIEW-CHECKLIST.md` | Before every commit, and when you review someone else's work |
 | `docs/decisions/` | Before you reverse a structural decision |
-| `README.md` | You need what a feature does for the user |
+| `docs/GUIDE.md` | You need what a feature does for the user (`README.md` is the short front page) |
 | `plans/` | You need the current roadmap, plans and logs (the newest `v*-log.md` is the active one) |

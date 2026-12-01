@@ -1,6 +1,6 @@
 # Architecture
 
-What runs where, how one voice turn flows, and where state lives. For what each feature does for the user, see `README.md`. For how things look and move, see `DESIGN.md`.
+What runs where, how one voice turn flows, and where state lives. For what each feature does for the user, see `GUIDE.md`. For how things look and move, see `DESIGN.md`.
 
 ## The pieces
 
@@ -28,7 +28,7 @@ What runs where, how one voice turn flows, and where state lives. For what each 
 
 | Piece | Source | Notes |
 |---|---|---|
-| Notch app | `app/macapp/Sources/Wren/` | Menu-bar app, its own repo (fork of `bernabranco/claude-voice`, branch `wren-notch`). File map in `app/AGENTS.md`. |
+| Notch app | `app/macapp/Sources/Wren/` | Menu-bar app (began as a fork of `bernabranco/claude-voice`, MIT). File map in `app/AGENTS.md`. |
 | CLIs | `bin/` | Symlinked into `~/.local/bin`. The voice agent calls them by name. Each prints concise, speakable output. |
 | Shared Python | `lib/wren_common.py` | Symlinked to `~/.local/share/wren/`. Logging, audit, atomic JSON, locks, settings, `run_claude`, embeddings. |
 | Voice workspace | `runtime/` | Linked from `~/.wren/workspace`, which is the app's `projectDir`. See `runtime/README.md`. |
@@ -48,7 +48,7 @@ What runs where, how one voice turn flows, and where state lives. For what each 
 5. **Act.** Claude calls the `wren-*` CLIs (`wren-do`, `wren-act`, `wren-card`, `wren-kb`, `wren-recall`…), the connectors, or Peekaboo. Anything outward-facing becomes a draft for the user to approve.
 6. **Answer.** Speech streams to `Speaker` (Kokoro). A trailing ` ```widget ` or ` ```stage ` block is drawn in the notch and never spoken. `Trace` logs time and tokens per turn to `~/.wren/wren.log`.
 
-The latency targets for each step are in `ROADMAP-v2.md` §2.
+The latency targets for each step are in `ROADMAP.md` §2.
 
 ## State (`~/.wren/`, never committed)
 

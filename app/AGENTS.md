@@ -1,6 +1,6 @@
-# Wren (the Wren notch app): rules for coding agents
+# Wren notch app: rules for coding agents
 
-This is the Swift menu-bar and notch app. It's a separate git repo (branch `wren-notch`, a fork of `bernabranco/claude-voice`; **never push to `origin`** without the user asking). The project-wide rules apply here too: read `../AGENTS.md` first, then `../docs/CODING-STANDARDS.md` and `../docs/UI-UX-QUALITY.md`. `../DESIGN.md` is the design spec.
+This is the Swift menu-bar and notch app. It began as a fork of `bernabranco/claude-voice` (MIT, see `LICENSE` here). The project-wide rules apply here too: read `../AGENTS.md` first, then `../docs/CODING-STANDARDS.md` and `../docs/UI-UX-QUALITY.md`. `../DESIGN.md` is the design spec.
 
 ## Build and see
 

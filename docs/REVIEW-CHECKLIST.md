@@ -1,6 +1,6 @@
 # Review checklist
 
-Run through this on your own diff before every commit (`git diff --staged`, in each repo you touched). Use it as the frame when you review another agent's work. Skip a section only when it obviously doesn't apply.
+Run through this on your own diff before every commit (`git diff --staged`). Use it as the frame when you review another agent's work. Skip a section only when it obviously doesn't apply.
 
 ## Scope
 - [ ] The diff does what the task asked, and nothing else: no drive-by refactors, renames or reformatting.
@@ -38,7 +38,7 @@ Run through this on your own diff before every commit (`git diff --staged`, in e
 ## Docs and wiring
 - [ ] New settings are in the `WrenSettings.swift` registry.
 - [ ] `DESIGN.md` covers new tokens, components and patterns, with a change-log line.
-- [ ] `README.md` covers user-visible behaviour, and `runtime/CLAUDE.md` covers anything the voice agent must know (kept short).
+- [ ] `docs/GUIDE.md` covers user-visible behaviour, and `runtime/CLAUDE.md` covers anything the voice agent must know (kept short).
 - [ ] New dependencies have a pinned version, a licence and a comment.
 
 ## Report

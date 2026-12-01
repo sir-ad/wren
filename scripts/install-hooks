@@ -1,5 +1,5 @@
 #!/bin/bash
-# scripts/install-hooks — install the pre-commit gate in both repos (wren and app).
+# scripts/install-hooks — install the pre-commit gate in this clone.
 # Safe to run twice. Won't replace a hook it didn't write.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$(realpath "$0")")/.." && pwd)"
@@ -22,4 +22,3 @@ EOF
 }
 
 install_hook "$ROOT"
-install_hook "$ROOT/app"
