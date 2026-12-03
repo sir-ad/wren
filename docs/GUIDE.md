@@ -131,6 +131,7 @@ Your script scrolls just under the camera, so you read while looking at the lens
 - **Double-tap fn** for hands-free mode. Tap fn again to finish.
 - If you press fn together with another key (fn+arrow etc.), dictation cancels, so your shortcuts still work.
 - **Hearing:** speech goes to a resident whisper.cpp server running **large-v3-turbo** (quantized, about 675 MB in memory, loaded when you start speaking, unloaded after 15 idle minutes). It's far better than "base" with accents, names and noise: a 10 s sentence takes about 1.6 s. Your vocabulary file and team names are given as spelling hints. If the server isn't available it falls back to whisper-cli with base.
+  - **Faster for plain English:** Parakeet (the dictation engine) hears a question first, in about 0.1 s. Its text is used only when it is sure of every word and didn't have to fix up a name; Hindi, Hinglish, names and anything unclear still go to Whisper. Settings → Listening → **Fast speech recognition for questions** turns it off.
 - **Grammar, automatically:** polish is now on by default. It fixes grammar, punctuation and speech-recognition slips, removes fillers, and may reorder or reword a few words when a sentence doesn't flow, without changing meaning, names, numbers or tone. It runs on-device with Qwen, kept warm while you're active (unloaded after 20 idle minutes), with Haiku as the fallback.
 - **Cleanup** happens on your Mac and is instant:
   - removes filler words (um, uh)

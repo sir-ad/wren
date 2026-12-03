@@ -7,6 +7,11 @@ Notable changes to Wren. The format follows [Keep a Changelog](https://keepachan
 
 The first open-source release.
 
+### Changed
+- Quicker voice turns: Parakeet hears plain-English questions in about 0.1 s instead of Whisper's 1–4 s (Whisper still
+  handles Hindi, Hinglish, names and anything Parakeet is unsure of; setting `turn.fastSTT`). The Jev lane hint now starts
+  before the voice-command check, and recall runs while the hint lands instead of after it.
+
 ### Added
 - `./install`: one command from a fresh clone to a working Wren (`--dev` for contributors, `--check` to only look).
 - `wren-doctor`: checks everything Wren needs and says how to fix what's missing (`--json` for tools).
