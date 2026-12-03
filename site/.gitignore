@@ -1,0 +1,7 @@
+node_modules/
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+# Copied from ../docs at build time (scripts/sync-assets.mjs): docs/ stays the one source.
+public/images/
