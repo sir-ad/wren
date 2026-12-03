@@ -29,21 +29,21 @@ enum ReactorShader {
     float4 reactor(float2 p, float t, float level, float mode, float power, float3 col) {
         float r = length(p);
         float a = atan2(p.y, p.x);
-        float active = (mode >= 0.5 && mode < 3.5) ? 1.0 : 0.0;
+        float working = (mode >= 0.5 && mode < 3.5) ? 1.0 : 0.0;
         float sleep = mode > 5.5 ? 1.0 : 0.0;
         float breathe = 0.5 + 0.5 * sin(t * 1.5708);
 
         float core = smoothstep(0.44, 0.405, r);
         float2 h = p - float2(-0.12, 0.13);
         float hot = exp(-dot(h, h) * 14.0);
-        float bands = 0.94 + 0.06 * sin(a * 3.0 + r * 16.0 - t * (0.6 + 1.4 * active));
+        float bands = 0.94 + 0.06 * sin(a * 3.0 + r * 16.0 - t * (0.6 + 1.4 * working));
         float3 coreCol = mix(col * bands, float3(1.0), clamp(hot, 0.0, 1.0) * 0.85);
 
         float amt = (0.55 + 0.2 * breathe + 0.5 * level) * power * (1.0 - 0.6 * sleep);
         float glow = exp(-5.5 * max(r - 0.40, 0.0)) * smoothstep(1.0, 0.5, r) * amt;
 
         float rr = r - 0.72 - 0.035 * level * sin(a * 6.0 + t * 5.0);
-        float halo = exp(-320.0 * rr * rr) * (0.18 + 0.42 * active) * power;
+        float halo = exp(-320.0 * rr * rr) * (0.18 + 0.42 * working) * power;
 
         float outer = (glow + halo) * (1.0 - core);
         float alpha = clamp(core + outer, 0.0, 1.0);
