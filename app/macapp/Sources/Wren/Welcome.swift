@@ -253,7 +253,7 @@ struct WelcomeView: View {
 
     private var header: some View {
         HStack(spacing: HUDSpace.sm + 2) {
-            Text("WREN").font(.hudWordmark).tracking(HUDType.wordmarkTracking).foregroundColor(HUDColor.ion)
+            Wordmark(color: HUDColor.ion)
             Rectangle().fill(HUDColor.ion.opacity(0.3)).frame(width: 22, height: 1)
             Text(model.page.title).font(.hud(.callout, .semibold)).foregroundColor(HUDInk.secondary)
             Spacer()

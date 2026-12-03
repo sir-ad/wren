@@ -328,7 +328,7 @@ struct RadarDot: View {
         if store.newCount > 0 {
             HStack(spacing: 3) {
                 Circle().fill(Color(red: 0.42, green: 0.84, blue: 1.0)).frame(width: 5, height: 5)
-                Text("\(store.newCount)").font(.system(size: 10, weight: .bold, design: .rounded))
+                Text("\(store.newCount)").font(.hud(.caption, .bold))
                     .foregroundColor(Color(red: 0.42, green: 0.84, blue: 1.0))
             }
             .help("New on your radar · ⌥⌘J")

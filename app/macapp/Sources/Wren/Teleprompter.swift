@@ -588,7 +588,7 @@ struct PrompterView: View {
     private var reader: some View {
         GeometryReader { g in
             Text(model.rendered)
-                .font(.system(size: model.fontSize, weight: .semibold, design: .rounded))
+                .font(.system(size: model.fontSize, weight: .semibold))
                 .lineSpacing(model.fontSize * 0.38 - 4)
                 .multilineTextAlignment(model.centered ? .center : .leading)
                 .foregroundColor(model.ink.color.opacity(Daylight.shared.phase() == .night ? 0.88 : 1))

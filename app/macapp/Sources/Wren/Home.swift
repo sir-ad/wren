@@ -97,7 +97,7 @@ struct HomeZones: View {
     private func infoRow(symbol: String, color: Color, title: String, detail: String) -> some View {
         row {
             Image(systemName: symbol)
-                .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded)).foregroundStyle(color)
+                .font(.system(size: IslandMetrics.glyph, weight: .semibold)).foregroundStyle(color)
                 .frame(width: IslandMetrics.rowMark, height: IslandMetrics.rowMark)
                 .background(Circle().fill(color.opacity(IslandMetrics.markTint)))
             VStack(alignment: .leading, spacing: 0) {
@@ -113,7 +113,7 @@ struct HomeZones: View {
         HStack(spacing: IslandMetrics.rowGap) { content() }
             .padding(.horizontal, IslandMetrics.rowInset)
             .frame(height: IslandMetrics.rowHeight)
-            .background(RoundedRectangle(cornerRadius: IslandMetrics.rowRadius, style: .continuous).fill(IslandMetrics.fill1))
+            .islandSurface()
     }
 
     @ViewBuilder private func nextRow(_ slot: MomentSlot) -> some View {
@@ -160,7 +160,7 @@ struct HomeZones: View {
     private func action(_ title: String, symbol: String, color: Color, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             HStack(spacing: IslandMetrics.gap - 1) {
-                Image(systemName: symbol).font(.system(size: IslandMetrics.actionGlyph, weight: .semibold, design: .rounded))
+                Image(systemName: symbol).font(.system(size: IslandMetrics.actionGlyph, weight: .semibold))
                 Text(title).font(Typo.meta.weight(.semibold))
             }
             .foregroundStyle(color)

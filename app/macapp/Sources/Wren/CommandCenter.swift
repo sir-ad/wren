@@ -154,7 +154,7 @@ struct CommandCenterView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            Text("WREN").font(.system(size: 11, weight: .bold)).tracking(3.4).foregroundColor(accent)
+            Wordmark(color: accent)
             Rectangle().fill(accent.opacity(0.3)).frame(width: 22, height: 1)
             Text("Command Center").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.7))
             Spacer()
@@ -253,7 +253,7 @@ struct CommandCenterView: View {
             }
             panel("Waiting on you") {
                 HStack(spacing: 6) {
-                    Text("\(model.drafts)").font(.system(size: 22, weight: .light, design: .rounded)).foregroundColor(.white)
+                    Text("\(model.drafts)").font(.hud(.hero, .light)).foregroundColor(.white)
                     Text(model.drafts == 1 ? "draft to approve" : "drafts to approve").font(.system(size: 12)).foregroundColor(.white.opacity(0.55))
                 }
             }

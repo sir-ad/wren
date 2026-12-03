@@ -56,10 +56,13 @@ enum IslandMetrics {
     /// The radius every row and card uses inside the expanded island.
     static var rowRadius: CGFloat { radius(outer: expandedBottom) }
 
-    /// Chip and card fills: white at 6 / 10 / 16% (rest, raised or hovered, pressed or selected).
-    static let fill1 = Color.white.opacity(0.06)
-    static let fill2 = Color.white.opacity(0.10)
-    static let fill3 = Color.white.opacity(0.16)
+    /// Chip and card fills: warm ink at 6 / 10 / 16% (rest, raised or hovered, pressed or selected).
+    static let fill1 = HUDInk.base.opacity(0.06)
+    static let fill2 = HUDInk.base.opacity(0.10)
+    static let fill3 = HUDInk.base.opacity(0.16)
+    /// The hairline every row and card wears: structure without a shadow.
+    static let hairline = HUDColor.Line.subtle
+    static let hairlineWidth: CGFloat = 1
     /// Older name for the middle fill; new code uses `fill1/2/3`.
     static let chipFill = fill2
 
@@ -148,17 +151,17 @@ extension IslandMetrics {
     }
 }
 
-/// Ink on black.
+/// Warm ink on black (the generated `HUDInk`, so the island and the rest of Wren share one ink).
 enum IslandInk {
-    static let title = Color.white.opacity(HUDInk.Level.primary)
-    static let body = Color.white.opacity(HUDInk.Level.primary)
+    static let title = HUDInk.primary
+    static let body = HUDInk.primary
     /// `Typo.meta` is drawn at 55%.
-    static let meta = Color.white.opacity(0.55)
-    /// `Typo.micro` is drawn at 45% (on pure black this is still above the 3:1 floor for caps labels).
-    static let micro = Color.white.opacity(0.45)
+    static let meta = HUDInk.base.opacity(0.55)
+    /// `Typo.micro` (a sentence-case zone label) is drawn at the tertiary level, the contrast floor.
+    static let micro = HUDInk.tertiary
 }
 
-/// The island's type: SF Pro Rounded, four steps plus the reading and quote voices. Numbers add `.monospacedDigit()` +
+/// The island's type: SF Pro, four steps plus the reading and quote voices. Numbers add `.monospacedDigit()` +
 /// `.contentTransition(.numericText())` (use `Text.islandNumber()`). Sizes are constants so a view never writes one.
 enum Typo {
     static let titleSize: CGFloat = 15
@@ -167,24 +170,21 @@ enum Typo {
     static let microSize: CGFloat = 10
 
     /// 15 semibold: a block's headline.
-    static let title = Font.system(size: titleSize, weight: .semibold, design: .rounded)
+    static let title = Font.system(size: titleSize, weight: .semibold)
     /// 13 medium: a line of content.
-    static let body = Font.system(size: bodySize, weight: .medium, design: .rounded)
+    static let body = Font.system(size: bodySize, weight: .medium)
     /// 11 medium at 55%: secondary lines (pair with `IslandInk.meta`).
-    static let meta = Font.system(size: metaSize, weight: .medium, design: .rounded)
-    /// 10 semibold caps, tracking 0.4, at 45% (pair with `IslandInk.micro`).
-    static let micro = Font.system(size: microSize, weight: .semibold, design: .rounded)
-    static let microTracking: CGFloat = 0.4
+    static let meta = Font.system(size: metaSize, weight: .medium)
+    /// 11 medium, sentence case, at the tertiary level: a zone label ("Now", "Next"). Never caps, never tracked.
+    static let micro = Font.system(size: metaSize, weight: .medium)
+    static let microTracking: CGFloat = 0
     /// 15 regular: a spoken answer on screen (the reading voice; `title` is the same size, one weight lighter).
-    static let answer = Font.system(size: titleSize, weight: .regular, design: .rounded)
+    static let answer = Font.system(size: titleSize, weight: .regular)
     static let answerLineSpacing: CGFloat = 4.5
     /// A quote in New York italic, at the size its context asks for (14 in a moment, 15 on the focus panel, 12.5 dimmed).
     static func quote(_ size: CGFloat = 14) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
     /// `body` for measuring text (the marquee): the same size, weight and design as `Typo.body`.
-    static var nsBody: NSFont {
-        let f = NSFont.systemFont(ofSize: bodySize, weight: .medium)
-        return f.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: bodySize) } ?? f
-    }
+    static var nsBody: NSFont { NSFont.systemFont(ofSize: bodySize, weight: .medium) }
 }
 
 extension View {
@@ -194,9 +194,13 @@ extension View {
     func typoTitle() -> some View { font(Typo.title).foregroundStyle(IslandInk.title) }
     /// 11 medium at 55%.
     func typoMeta() -> some View { font(Typo.meta).foregroundStyle(IslandInk.meta) }
-    /// 10 semibold caps at 45%, tracked.
-    func typoMicro() -> some View {
-        font(Typo.micro).foregroundStyle(IslandInk.micro).tracking(Typo.microTracking).textCase(.uppercase)
+    /// A zone label: 11 medium, sentence case, tertiary ink.
+    func typoMicro() -> some View { font(Typo.micro).foregroundStyle(IslandInk.micro) }
+    /// The row and card surface: the first fill inside a 1 pt hairline, at a concentric radius.
+    func islandSurface(radius: CGFloat = IslandMetrics.rowRadius, fill: Color = IslandMetrics.fill1) -> some View {
+        background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(fill))
+            .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .strokeBorder(IslandMetrics.hairline, lineWidth: IslandMetrics.hairlineWidth))
     }
     /// A changing number: tabular digits that roll instead of cut.
     func islandNumber() -> some View { monospacedDigit().contentTransition(.numericText()) }

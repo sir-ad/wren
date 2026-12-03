@@ -59,12 +59,12 @@ struct BubbleDot: View {
     @ViewBuilder private var glyph: some View {
         if slot.kind == .music {
             Image(systemName: slot.symbol)
-                .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded)).foregroundStyle(IslandInk.title)
+                .font(.system(size: IslandMetrics.glyph, weight: .semibold)).foregroundStyle(IslandInk.title)
         } else if let ini = slot.initials {
             Text(ini).font(Typo.micro).foregroundStyle(slot.tint ?? IslandInk.title)
         } else {
             Image(systemName: slot.symbol)
-                .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                .font(.system(size: IslandMetrics.glyph, weight: .semibold))
                 .foregroundStyle(slot.tint ?? IslandInk.title)
         }
     }

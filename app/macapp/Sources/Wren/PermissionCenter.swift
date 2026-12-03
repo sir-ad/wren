@@ -190,7 +190,7 @@ struct PermissionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Text("WREN").font(.system(size: 11, weight: .bold)).tracking(3.4).foregroundColor(ion)
+                Wordmark(color: ion)
                 Rectangle().fill(ion.opacity(0.3)).frame(width: 22, height: 1)
                 Text("Permissions").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.7))
             }.padding(.top, 8)
