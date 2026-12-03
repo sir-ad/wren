@@ -1,0 +1,33 @@
+{
+  "name": "wren-site",
+  "private": true,
+  "version": "0.0.0",
+  "description": "wren's website: the home page and the live reactor light.",
+  "license": "MIT",
+  "scripts": {
+    "predev": "node scripts/sync-assets.mjs",
+    "dev": "next dev",
+    "prebuild": "node scripts/sync-assets.mjs",
+    "build": "next build",
+    "theme": "astryx theme build src/themes/wren/wrenTheme.ts && astryx theme add wren",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@astryxdesign/core": "0.7.17",
+    "@astryxdesign/theme-neutral": "0.7.17",
+    "@stylexjs/stylex": "0.19.2",
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "vgpu": "0.6.0"
+  },
+  "devDependencies": {
+    "@astryxdesign/cli": "0.7.17",
+    "@types/node": "24.10.1",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.2.3",
+    "@vgpu/wgsl": "^0.6.0",
+    "@webgpu/types": "0.1.69",
+    "typescript": "5.9.3"
+  }
+}

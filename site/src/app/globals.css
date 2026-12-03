@@ -1,0 +1,17 @@
+/* Astryx's reset and base styles sit in their own cascade layers; the site's own CSS (page.module.css) is unlayered,
+   so it composes on top without fighting specificity. */
+@layer reset, astryx-base;
+@import "@astryxdesign/core/reset.css";
+@import "@astryxdesign/core/astryx.css";
+
+html, body {
+  background: #000;
+  color: var(--color-text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection { background: color-mix(in srgb, var(--color-accent) 35%, transparent); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
