@@ -16,7 +16,7 @@
 export fn reactor(p: vec2f, t: f32, level: f32, mode: f32, power: f32, col: vec3f) -> vec4f {
   let r = length(p);
   let a = atan2(p.y, p.x);
-  let active = select(0.0, 1.0, mode >= 0.5 && mode < 3.5);   // listening, thinking, speaking
+  let working = select(0.0, 1.0, mode >= 0.5 && mode < 3.5);   // listening, thinking, speaking
   let sleep = select(0.0, 1.0, mode > 5.5);
   let breathe = 0.5 + 0.5 * sin(t * 1.5708);                  // one breath every 4 s
 
@@ -24,7 +24,7 @@ export fn reactor(p: vec2f, t: f32, level: f32, mode: f32, power: f32, col: vec3
   let core = smoothstep(0.44, 0.405, r);
   let h = p - vec2f(-0.12, 0.13);
   let hot = exp(-dot(h, h) * 14.0);
-  let bands = 0.94 + 0.06 * sin(a * 3.0 + r * 16.0 - t * (0.6 + 1.4 * active));
+  let bands = 0.94 + 0.06 * sin(a * 3.0 + r * 16.0 - t * (0.6 + 1.4 * working));
   let coreCol = mix(col * bands, vec3f(1.0), clamp(hot, 0.0, 1.0) * 0.85);
 
   // The glow it emits: breathes at rest, swells with the voice, dims at night.
@@ -33,7 +33,7 @@ export fn reactor(p: vec2f, t: f32, level: f32, mode: f32, power: f32, col: vec3
 
   // The halo ring under the segmented ring: ripples with the voice, brighter while working.
   let rr = r - 0.72 - 0.035 * level * sin(a * 6.0 + t * 5.0);
-  let halo = exp(-320.0 * rr * rr) * (0.18 + 0.42 * active) * power;
+  let halo = exp(-320.0 * rr * rr) * (0.18 + 0.42 * working) * power;
 
   let outer = (glow + halo) * (1.0 - core);
   let alpha = clamp(core + outer, 0.0, 1.0);
