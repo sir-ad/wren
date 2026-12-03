@@ -226,6 +226,7 @@ The notch is Wren's only face. It's a calm companion that lives in the dark notc
 ### HUD language (pinned by the brief)
 - **Reactor.** This is the identity.
   - Parts: a luminous core holding the eyes, a 10-segment ring, a hairline inner ring, and 48 outer ticks.
+  - **The light is a shader** (`ReactorLight`, `ReactorLight.swift`): the core, the glow it emits and a halo ring under the segments, drawn by the GPU. It ignites over 0.7 s, breathes every 4 s at rest, swells with the voice, bands drift faster while Wren works, and it dims at night. The rings, ticks and eyes stay vector, on top. The website draws the same light from `shaders/reactor.wgsl`; the Metal source is its twin, so change both together. The welcome orb is the light on its own.
   - The ticks become a live radial spectrum while audio flows.
   - Two counter-rotating arcs orbit while Wren works.
   - When the panel opens, the rings draw in over `motion.ring-draw-in` (0.7 s).
@@ -632,6 +633,7 @@ A contract, not a goal. A component that breaks it isn't done.
 - Refresh on moments (unlock, wake, power-connect), not intervals; skip on battery < 20%.
 - Low Power Mode: Muse auto, edge glow and live captions pause; the notch stays.
 - Loops run only while visible.
+- The reactor shader compiles once, from source, at first use. A light animates at 30 fps only while it's running and its window is on screen; otherwise it draws one frame. Reduce Motion freezes its clock. Galleries get a still read back from an offscreen texture.
 
 ## Lint
 
@@ -670,6 +672,7 @@ A contract, not a goal. A component that breaks it isn't done.
 
 ## Change log
 
+- **2026-12-03 · v8.1.** The reactor's light becomes one shader (`ReactorLight`, Metal, the twin of `shaders/reactor.wgsl`): core, glow and halo ring, with ignite, breath, voice swell and night dimming. The welcome orb uses it. It runs only while visible; galleries get stills.
 - **2026-12-03 · v8.** Brand refresh. Ion is the brand teal (#59DCDD). Ink is one warm off-white (`HUDInk.base`), and fills derive from it. New `colors.line` hairlines and `.islandSurface()` on rows and agent cards. New York becomes the brand voice: the lowercase "wren" wordmark (one `Wordmark` view everywhere), `hero`, `display`, `displayLarge`. `HUDType.defaultDesign` and `Font.hud(design:)` follow the token. `Typo` moves from SF Pro Rounded to SF Pro, and `Typo.micro` is sentence case (no more caps zone labels).
 - **2026-11-25 · v7r.** Wing labels never truncate; one-line page headers; hairline rule; eyes peek at rest; album art in the wing; `Typo.answer/quote` and size constants (`titleSize`…); HeroRow/QuoteView/Chip/ReplyText off literal sizes. Lint baseline refreshed.
 - **2026-11-24 · v7 S2.** `Typo`, `IslandInk`, `IslandColor`, `fill1/2/3`, `rowHeight`, `pad`, `radius(outer:pad:)` added to `IslandMetrics`; `AnyTransition.contentIn` renamed `.islandIn`; `Motion.content` is `.smooth` on macOS 14; `stagger`, `hoverExit`, `dropClose` wired. One `IslandState` replaces every `Moment.now` call in a view body or the pointer poll. Real wings, an animated inner key-line, bubbles that emerge from behind the island, Home with NOW/NEXT/LAST on S3's cards, page dots in the header. Island Gallery added. Live-slot table replaced by the Moment ranking.

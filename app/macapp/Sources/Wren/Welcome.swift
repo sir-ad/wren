@@ -658,29 +658,14 @@ struct WelcomeView: View {
     }
 }
 
-/// The welcome orb: a soft glow that breathes every 4 s while it's on screen. Reduce Motion: still.
+/// The welcome orb: the reactor's light on its own. It ignites, then breathes every 4 s while it's on screen
+/// (the shader's own clock; nothing loops in SwiftUI). Reduce Motion: still.
 private struct BreathingOrb: View {
     var tint: Color = HUDColor.ion
-    @State private var big = false
 
     var body: some View {
-        ZStack {
-            Circle().fill(RadialGradient(colors: [tint.opacity(0.55), tint.opacity(0)], center: .center,
-                                         startRadius: 4, endRadius: 60))
-                .scaleEffect(big ? 1.08 : 0.92)
-            Circle().fill(RadialGradient(colors: [Color.white.opacity(0.95), tint, tint.opacity(0.2)], center: .center,
-                                         startRadius: 1, endRadius: 26))
-                .frame(width: 44, height: 44)
-                .shadow(color: tint.opacity(0.8), radius: big ? 18 : 10)
-        }
-        .task {
-            if Motion.reduce { return }
-            while !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 2)) { big.toggle() }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
-        .accessibilityHidden(true)
+        ReactorLight(color: tint, mode: .idle, running: true)
+            .accessibilityHidden(true)
     }
 }
 
