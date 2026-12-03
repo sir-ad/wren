@@ -7,7 +7,7 @@
 
 <p align="center">
 <a href="https://github.com/sir-ad/wren/actions/workflows/ci.yml"><img src="https://github.com/sir-ad/wren/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-6BD6FF.svg" alt="License: MIT"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-59DCDD.svg" alt="License: MIT"></a>
 <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple" alt="macOS 14+">
 </p>
 

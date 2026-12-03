@@ -8,6 +8,9 @@ Notable changes to Wren. The format follows [Keep a Changelog](https://keepachan
 The first open-source release.
 
 ### Changed
+- A new look across the notch, the welcome and every window: warm ink on black, thin hairlines instead of
+  heavy fills, one teal accent, crisper SF Pro text, and a serif voice for the moments that matter (the lowercase
+  "wren" wordmark, greetings, clocks and stats). Labels such as "Now" and "Next" are no longer shouted in capitals.
 - Quicker voice turns: Parakeet hears plain-English questions in about 0.1 s instead of Whisper's 1–4 s (Whisper still
   handles Hindi, Hinglish, names and anything Parakeet is unsure of; setting `turn.fastSTT`). The Jev lane hint now starts
   before the voice-command check, and recall runs while the hint lands instead of after it.
