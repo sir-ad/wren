@@ -236,6 +236,17 @@ def type_steps(tree):
     return steps
 
 
+DESIGNS = {"SF Pro": "default", "SF Pro Rounded": "rounded", "New York": "serif", "SF Mono": "monospaced"}
+
+
+def font_design(t):
+    """fontFamily → SwiftUI Font.Design case name (SF Pro → default, New York → serif)."""
+    fam = (t or {}).get("fontFamily", "SF Pro")
+    if fam not in DESIGNS:
+        raise YAMLError(f"fontFamily {fam!r} has no system design (use one of {', '.join(DESIGNS)})")
+    return DESIGNS[fam]
+
+
 def font_sizes(tree):
     return sorted({float(s) for _, s, _ in type_steps(tree)})
 
@@ -303,18 +314,24 @@ def generate(tree):
 
     ink = colors.get("ink") or {}
     if ink:
-        levels = {k: parse_color(resolve(tree, v))[3] for k, v in ink.items()}
+        rgbas = {k: parse_color(resolve(tree, v)) for k, v in ink.items()}
+        levels = {k: c[3] for k, c in rgbas.items()}
         floor = min(levels.values())
-        out += ["/// Text on black. The lowest level is the contrast floor (WCAG ≥ 4.5:1 on black).", "enum HUDInk {"]
+        if len({c[:3] for c in rgbas.values()}) != 1:
+            raise YAMLError("colors.ink: every level must share one base colour (only the alpha differs)")
+        br, bg, bb = next(iter(rgbas.values()))[:3]
+        out += ["/// Text on black. The lowest level is the contrast floor (WCAG ≥ 4.5:1 on black).", "enum HUDInk {",
+                "    /// The ink colour itself, at full strength. Every level is this at an opacity.",
+                f"    static let base = Color(red: {num(br)}, green: {num(bg)}, blue: {num(bb)})", ""]
         for k, a in levels.items():
-            out.append(f"    static let {camel(k)} = Color.white.opacity({num(a)})")
-        out += ["", "    /// The raw opacities, for `.white.opacity(…)` and computed ink.", "    enum Level {"]
+            out.append(f"    static let {camel(k)} = base.opacity({num(a)})")
+        out += ["", "    /// The raw opacities, for `HUDInk.base.opacity(…)` and computed ink.", "    enum Level {"]
         for k, a in levels.items():
             out.append(f"        static let {camel(k)}: Double = {num(a)}")
         out += [f"        static let floor: Double = {num(floor)}", "    }", "",
                 f"    /// At night text drops to {int(NIGHT_DIM * 100)}% brightness, but never below the floor.",
                 "    static func night(_ level: Double) -> Color {",
-                f"        Color.white.opacity(max(level * {num(NIGHT_DIM)}, Level.floor))",
+                f"        base.opacity(max(level * {num(NIGHT_DIM)}, Level.floor))",
                 "    }", "}", ""]
 
     steps = type_steps(tree)
@@ -331,6 +348,12 @@ def generate(tree):
         for name, _, w in steps:
             out.append(f"        case .{camel(name)}: return .{WEIGHTS.get(w, 'regular')}")
         out += ["        }", "    }", "",
+                "    /// The token's design from DESIGN.md: SF Pro for interface text, New York (serif) for brand moments.",
+                "    var defaultDesign: Font.Design {", "        switch self {"]
+        typo = tree.get("typography") or {}
+        for name, _, _ in steps:
+            out.append(f"        case .{camel(name)}: return .{font_design(typo.get(name))}")
+        out += ["        }", "    }", "",
                 "    /// Every allowed literal font size (bin/wren-design-lint checks against this set).",
                 "    static let sizes: Set<CGFloat> = [" + ", ".join(num(float(s)) for s in font_sizes(tree)) + "]"]
         brand = (tree.get("typography") or {}).get("brand") or {}
@@ -339,10 +362,13 @@ def generate(tree):
             out += ["",
                     f"    static let wordmarkSize: CGFloat = {num(dim(wm['fontSize']))}",
                     f"    static let wordmarkWeight: Font.Weight = .{WEIGHTS.get(int(wm.get('fontWeight', 700)), 'bold')}",
-                    f"    static let wordmarkTracking: CGFloat = {num(dim(wm.get('letterSpacing', 0)))}"]
+                    f"    static let wordmarkTracking: CGFloat = {num(dim(wm.get('letterSpacing', 0)))}",
+                    f"    static let wordmarkDesign: Font.Design = .{font_design(wm)}",
+                    f"    static let wordmarkText = \"{wm.get('text', 'wren')}\""]
         out += ["}", "", "extension Font {",
-                "    static func hud(_ step: HUDType, _ weight: Font.Weight? = nil, design: Font.Design = .default) -> Font {",
-                "        .system(size: step.size, weight: weight ?? step.defaultWeight, design: design)",
+                "    /// A step of the scale. `design` overrides the token's own (SF Pro or New York).",
+                "    static func hud(_ step: HUDType, _ weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {",
+                "        .system(size: step.size, weight: weight ?? step.defaultWeight, design: design ?? step.defaultDesign)",
                 "    }"]
         q = brand.get("quote")
         if q:
@@ -352,8 +378,10 @@ def generate(tree):
                     f"    static func hudQuote(_ step: HUDType = .{default}) -> Font {{",
                     f"        .custom(\"{fam}\", size: step.size).italic()", "    }"]
         if wm:
-            out += ["", "    /// \"WREN\" — pair with `.tracking(HUDType.wordmarkTracking)`.",
-                    "    static var hudWordmark: Font { .system(size: HUDType.wordmarkSize, weight: HUDType.wordmarkWeight) }"]
+            out += ["", "    /// The wordmark (`HUDType.wordmarkText`) — pair with `.tracking(HUDType.wordmarkTracking)`.",
+                    "    static var hudWordmark: Font {",
+                    "        .system(size: HUDType.wordmarkSize, weight: HUDType.wordmarkWeight, design: HUDType.wordmarkDesign)",
+                    "    }"]
         out += ["}", ""]
 
     def scale(enum, doc, section, nested_name):
@@ -454,6 +482,8 @@ def print_contrast(tree):
         full = on_black(rgba)
         tinted = on_black(rgba, 0.85)
         verdict = "AAA" if full >= 7 else "AA" if full >= 4.5 else "AA large/UI only" if full >= 3 else "FAIL"
+        if path.startswith("line."):
+            verdict = "decorative (never carries meaning alone)"
         val = resolve(tree, lookup(tree, "colors." + path))
         print(f"{path:<22}{str(val):<28}{full:>9.2f}{tinted:>8.2f}  {verdict}")
     ink = (tree.get("colors") or {}).get("ink") or {}
@@ -461,9 +491,9 @@ def print_contrast(tree):
         floor = min(parse_color(v)[3] for v in ink.values())
         print(f"\nnight (×{NIGHT_DIM}, floored at {floor}):")
         for k, v in ink.items():
-            a = parse_color(v)[3]
-            raw = on_black((1, 1, 1, a * NIGHT_DIM))
-            floored = on_black((1, 1, 1, max(a * NIGHT_DIM, floor)))
+            r, g, b, a = parse_color(v)
+            raw = on_black((r, g, b, a * NIGHT_DIM))
+            floored = on_black((r, g, b, max(a * NIGHT_DIM, floor)))
             note = "" if raw >= 4.5 else "  ← below AA without the floor"
             print(f"  ink.{k:<10} {a:<5} raw {raw:5.2f}  with floor {floored:5.2f}{note}")
 

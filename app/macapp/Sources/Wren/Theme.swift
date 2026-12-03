@@ -7,7 +7,7 @@ import SwiftUI
 
 /// Accents and state colours. One accent at a time; state colours override the phase accent.
 enum HUDColor {
-    static let ion = Color(red: 0.4196, green: 0.8392, blue: 1)  // #6BD6FF
+    static let ion = Color(red: 0.349, green: 0.8627, blue: 0.8667)  // #59DCDD
     static let mint = Color(red: 0.451, green: 0.902, blue: 0.6196)  // #73E69E
     static let amber = Color(red: 1, green: 0.7412, blue: 0.302)  // #FFBD4D
     static let coral = Color(red: 1, green: 0.4196, blue: 0.3608)  // #FF6B5C
@@ -31,15 +31,24 @@ enum HUDColor {
         static let attention = HUDColor.amber  // {colors.amber}
         static let inCall = HUDColor.callGreen  // {colors.call-green}
     }
+
+    /// colors.line
+    enum Line {
+        static let subtle = Color(red: 0.949, green: 0.9333, blue: 0.9098).opacity(0.08)  // rgba(242, 238, 232, 0.08)
+        static let strong = Color(red: 0.949, green: 0.9333, blue: 0.9098).opacity(0.14)  // rgba(242, 238, 232, 0.14)
+    }
 }
 
 /// Text on black. The lowest level is the contrast floor (WCAG ≥ 4.5:1 on black).
 enum HUDInk {
-    static let primary = Color.white.opacity(0.92)
-    static let secondary = Color.white.opacity(0.62)
-    static let tertiary = Color.white.opacity(0.5)
+    /// The ink colour itself, at full strength. Every level is this at an opacity.
+    static let base = Color(red: 0.949, green: 0.9333, blue: 0.9098)
 
-    /// The raw opacities, for `.white.opacity(…)` and computed ink.
+    static let primary = base.opacity(0.92)
+    static let secondary = base.opacity(0.62)
+    static let tertiary = base.opacity(0.5)
+
+    /// The raw opacities, for `HUDInk.base.opacity(…)` and computed ink.
     enum Level {
         static let primary: Double = 0.92
         static let secondary: Double = 0.62
@@ -49,7 +58,7 @@ enum HUDInk {
 
     /// At night text drops to 82% brightness, but never below the floor.
     static func night(_ level: Double) -> Color {
-        Color.white.opacity(max(level * 0.82, Level.floor))
+        base.opacity(max(level * 0.82, Level.floor))
     }
 }
 
@@ -75,22 +84,39 @@ enum HUDType: Double, CaseIterable {
         case .callout: return .regular
         case .title: return .semibold
         case .hero: return .semibold
-        case .display: return .light
-        case .displayLarge: return .thin
+        case .display: return .regular
+        case .displayLarge: return .light
+        }
+    }
+
+    /// The token's design from DESIGN.md: SF Pro for interface text, New York (serif) for brand moments.
+    var defaultDesign: Font.Design {
+        switch self {
+        case .caption: return .default
+        case .footnote: return .default
+        case .body: return .default
+        case .callout: return .default
+        case .title: return .default
+        case .hero: return .serif
+        case .display: return .serif
+        case .displayLarge: return .serif
         }
     }
 
     /// Every allowed literal font size (bin/wren-design-lint checks against this set).
     static let sizes: Set<CGFloat> = [10.5, 11.5, 12.5, 13.5, 15, 20, 30, 40]
 
-    static let wordmarkSize: CGFloat = 10.5
-    static let wordmarkWeight: Font.Weight = .bold
-    static let wordmarkTracking: CGFloat = 3.2
+    static let wordmarkSize: CGFloat = 13.5
+    static let wordmarkWeight: Font.Weight = .semibold
+    static let wordmarkTracking: CGFloat = 0
+    static let wordmarkDesign: Font.Design = .serif
+    static let wordmarkText = "wren"
 }
 
 extension Font {
-    static func hud(_ step: HUDType, _ weight: Font.Weight? = nil, design: Font.Design = .default) -> Font {
-        .system(size: step.size, weight: weight ?? step.defaultWeight, design: design)
+    /// A step of the scale. `design` overrides the token's own (SF Pro or New York).
+    static func hud(_ step: HUDType, _ weight: Font.Weight? = nil, design: Font.Design? = nil) -> Font {
+        .system(size: step.size, weight: weight ?? step.defaultWeight, design: design ?? step.defaultDesign)
     }
 
     /// Quotes read as a voice, not UI: serif italic.
@@ -98,8 +124,10 @@ extension Font {
         .custom("New York", size: step.size).italic()
     }
 
-    /// "WREN" — pair with `.tracking(HUDType.wordmarkTracking)`.
-    static var hudWordmark: Font { .system(size: HUDType.wordmarkSize, weight: HUDType.wordmarkWeight) }
+    /// The wordmark (`HUDType.wordmarkText`) — pair with `.tracking(HUDType.wordmarkTracking)`.
+    static var hudWordmark: Font {
+        .system(size: HUDType.wordmarkSize, weight: HUDType.wordmarkWeight, design: HUDType.wordmarkDesign)
+    }
 }
 
 /// Corner radii. Use `.continuous` corners.
