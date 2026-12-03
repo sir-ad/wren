@@ -1704,7 +1704,7 @@ struct Island: View {
             RadarDot()
             if !model.cards.isEmpty {
                 Text("\(model.cards.count)")
-                    .font(.system(size: 10.5, weight: .bold, design: .rounded))
+                    .font(.system(size: 10.5, weight: .bold))
                     .foregroundColor(.black)
                     .contentTransition(.numericText())
                     .frame(minWidth: 16, minHeight: 16)
@@ -2225,7 +2225,7 @@ struct QuoteView: View {
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
             if let a = quote.author {
-                Text(a).font(.system(size: size - IslandMetrics.quoteAuthorStep, weight: .medium, design: .rounded))
+                Text(a).font(.system(size: size - IslandMetrics.quoteAuthorStep, weight: .medium))
                     .foregroundColor(.white.opacity(dim ? 0.35 : 0.5))
             }
         }
@@ -2421,7 +2421,7 @@ struct Keycap: View {
     var text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold, design: .rounded))
+            .font(.system(size: 10.5, weight: .semibold))
             .foregroundColor(.white.opacity(0.8))
             .padding(.horizontal, 6).padding(.vertical, 2.5)
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.1)))

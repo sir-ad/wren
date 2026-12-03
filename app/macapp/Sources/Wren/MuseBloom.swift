@@ -426,7 +426,7 @@ struct MuseBloomView: View {
             if let n = it.node {
                 VStack(spacing: 1) {
                     if !n.value.isEmpty {
-                        Text(n.value).font(.system(size: n.parent == nil && !it.compact ? 19 : 15.5, weight: .heavy, design: .rounded))
+                        Text(n.value).font(.hud(n.parent == nil && !it.compact ? .hero : .title, .heavy, design: .default))
                             .foregroundColor(col).lineLimit(1).minimumScaleFactor(0.55)
                     }
                     HStack(spacing: 4) {
@@ -596,7 +596,7 @@ struct MuseBloomView: View {
         let col = MuseGroup.of(n).color
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
-                if !n.value.isEmpty { Text(n.value).font(.system(size: 14, weight: .heavy, design: .rounded)).foregroundColor(col) }
+                if !n.value.isEmpty { Text(n.value).font(.hud(.callout, .heavy)).foregroundColor(col) }
                 Text(n.label).font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white).lineLimit(1)
                 Spacer(minLength: 0)
                 Text(MuseGroup.of(n).name.uppercased() + (n.kind == "thread" ? " · YOUR THREAD" : n.kind == "question" ? " · QUESTION" : ""))

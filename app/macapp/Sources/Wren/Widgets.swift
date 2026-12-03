@@ -252,7 +252,7 @@ struct WidgetView: View {
             HStack(alignment: .top, spacing: 8) {
                 ForEach(items) { it in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(it.value?.text ?? "—").font(.system(size: 20, weight: .semibold, design: .rounded))
+                        Text(it.value?.text ?? "—").font(.system(size: 20, weight: .semibold))
                             .foregroundColor(.white.opacity(0.95)).lineLimit(1).minimumScaleFactor(0.6)
                         Text(it.label ?? it.title ?? "").font(.system(size: 10.5)).foregroundColor(.white.opacity(0.5)).lineLimit(2)
                         if let d = it.delta {
@@ -564,7 +564,7 @@ private struct TimerRow: View {
                     let left = Int(t.timeIntervalSince(tl.date))
                     Text(left <= 0 ? "now" : left >= 3600 ? "\(left / 3600)h \(left % 3600 / 60)m"
                          : String(format: "%d:%02d", left / 60, left % 60))
-                        .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
                         .foregroundColor(left <= 300 ? wAmber : wIon)
                 }
             }

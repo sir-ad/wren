@@ -149,7 +149,7 @@ struct FocusView: View {
 
     private var topBar: some View {
         HStack(spacing: 12) {
-            Text("WREN").font(.system(size: 11, weight: .bold)).tracking(3.2).foregroundColor(accent)
+            Wordmark(color: accent)
             Rectangle().fill(accent.opacity(0.35)).frame(width: 22, height: 1)
             Text("Focus").font(.system(size: 13, weight: .semibold)).foregroundColor(.white.opacity(0.72))
             Spacer()

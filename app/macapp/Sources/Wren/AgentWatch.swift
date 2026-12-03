@@ -438,9 +438,10 @@ struct AgentCardView: View {
             .frame(height: IslandMetrics.rowHeight)
             .background(rowShape.fill(hover ? IslandMetrics.fill2 : IslandMetrics.fill1))
             .overlay {
-                if session.needsYou, let k = IslandMetrics.keyline(IslandColor.asking) {
-                    rowShape.inset(by: IslandMetrics.keylineWidth / 2).stroke(k, lineWidth: IslandMetrics.keylineWidth)
-                }
+                rowShape.inset(by: IslandMetrics.keylineWidth / 2)
+                    .stroke(session.needsYou ? (IslandMetrics.keyline(IslandColor.asking) ?? IslandMetrics.hairline)
+                                             : IslandMetrics.hairline,
+                            lineWidth: IslandMetrics.keylineWidth)
             }
             .contentShape(rowShape)
         }

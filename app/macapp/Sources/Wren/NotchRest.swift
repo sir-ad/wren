@@ -106,13 +106,13 @@ struct WingMark: View {
             } else if slot.kind == .agentAsking {
                 // Needs you: the one solid mark, so it reads at a glance.
                 Image(systemName: slot.symbol)
-                    .font(.system(size: IslandMetrics.glyph, weight: .heavy, design: .rounded))
+                    .font(.system(size: IslandMetrics.glyph, weight: .heavy))
                     .foregroundStyle(Color.black)
                     .frame(width: IslandMetrics.askMark, height: IslandMetrics.askMark)
                     .background(Circle().fill(slot.tint ?? IslandInk.title))
             } else {
                 Image(systemName: slot.symbol)
-                    .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                    .font(.system(size: IslandMetrics.glyph, weight: .semibold))
                     .foregroundStyle(slot.tint ?? IslandInk.title)
             }
         }
@@ -190,7 +190,7 @@ struct AlbumMark: View {
                     .fill(LinearGradient(colors: [color.opacity(0.95), color.opacity(0.55)], startPoint: .topLeading, endPoint: .bottomTrailing))
                     .frame(width: IslandMetrics.art, height: IslandMetrics.art)
                     .overlay(Image(systemName: "music.note")
-                        .font(.system(size: IslandMetrics.glyph, weight: .bold, design: .rounded)).foregroundStyle(Color.black.opacity(0.55)))
+                        .font(.system(size: IslandMetrics.glyph, weight: .bold)).foregroundStyle(Color.black.opacity(0.55)))
                     .transition(.opacity)
             }
         }
@@ -322,7 +322,7 @@ struct RestLine: View {
                     .font(Typo.meta).foregroundStyle(IslandInk.body)
             }
             if n != nil, Memory.offRecord {
-                Image(systemName: "eye.slash").font(.system(size: IslandMetrics.actionGlyph, weight: .semibold, design: .rounded)).foregroundStyle(IslandInk.meta)
+                Image(systemName: "eye.slash").font(.system(size: IslandMetrics.actionGlyph, weight: .semibold)).foregroundStyle(IslandInk.meta)
                     .help("Off the record: nothing is being kept")
             }
             Spacer(minLength: 0)

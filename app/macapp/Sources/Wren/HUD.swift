@@ -194,14 +194,15 @@ struct HeroRow: View {
     }
 }
 
-/// The name, set like an instrument label.
+/// The name: lowercase "wren" in the serif voice. The one wordmark; every surface uses this view.
 struct Wordmark: View {
     var color: Color
     var body: some View {
-        Text("WREN")
-            .font(.system(size: 10.5, weight: .bold))
-            .tracking(3.2)
+        Text(HUDType.wordmarkText)
+            .font(.hudWordmark)
+            .tracking(HUDType.wordmarkTracking)
             .foregroundColor(color.opacity(0.95))
+            .accessibilityLabel("Wren")
     }
 }
 

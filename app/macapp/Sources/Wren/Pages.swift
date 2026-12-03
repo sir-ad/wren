@@ -176,7 +176,7 @@ struct ShelfPage: View {
         Group {
             if shown.isEmpty {
                 HStack(spacing: IslandMetrics.rowGap) {
-                    Image(systemName: "tray").font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                    Image(systemName: "tray").font(.system(size: IslandMetrics.glyph, weight: .semibold))
                         .foregroundStyle(IslandInk.micro)
                     Text("Nothing kept yet. Drop something on the notch and choose Keep.")
                         .typoMeta().fixedSize(horizontal: false, vertical: true)
@@ -190,7 +190,7 @@ struct ShelfPage: View {
                         Button { NSWorkspace.shared.open(e.url) } label: {
                             HStack(spacing: IslandMetrics.rowGap) {
                                 Image(systemName: "tray.full.fill")
-                                    .font(.system(size: IslandMetrics.glyph, weight: .semibold, design: .rounded))
+                                    .font(.system(size: IslandMetrics.glyph, weight: .semibold))
                                     .foregroundStyle(IslandInk.meta)
                                     .frame(width: IslandMetrics.rowMark, height: IslandMetrics.rowMark)
                                 Text(e.title).font(Typo.body).foregroundStyle(IslandInk.title).lineLimit(1)
@@ -199,7 +199,7 @@ struct ShelfPage: View {
                             }
                             .padding(.horizontal, IslandMetrics.rowInset)
                             .frame(height: IslandMetrics.rowHeight)
-                            .background(RoundedRectangle(cornerRadius: IslandMetrics.rowRadius, style: .continuous).fill(IslandMetrics.fill1))
+                            .islandSurface()
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

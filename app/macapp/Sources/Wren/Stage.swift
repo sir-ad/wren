@@ -372,14 +372,14 @@ struct StageView: View {
             withAnimation(.easeOut(duration: 0.35)) { drawn = true }
             if !reduce { sweep = -0.1; withAnimation(.easeInOut(duration: 1.1)) { sweep = 1.05 } }
         }
-        .onChange(of: model.title) { _ in
+        .onChange(of: model.title) {
             if !reduce { sweep = -0.1; withAnimation(.easeInOut(duration: 1.1)) { sweep = 1.05 } }
         }
     }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text("WREN").font(.system(size: 10.5, weight: .bold)).tracking(3.2).foregroundColor(model.accent)
+            Wordmark(color: model.accent)
             VStack(alignment: .leading, spacing: 2) {
                 Text(model.title).font(.system(size: 20, weight: .semibold)).foregroundColor(.white.opacity(0.95)).lineLimit(2)
                 if let s = model.subtitle, !s.isEmpty {
@@ -496,7 +496,7 @@ struct StageBlockView: View {
             switch block.type {
             case "stat":
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(block.value ?? "").font(.system(size: 40, weight: .light, design: .rounded)).monospacedDigit()
+                    Text(block.value ?? "").font(.system(size: 40, weight: .light)).monospacedDigit()
                         .foregroundColor(.white).shadow(color: accent.opacity(0.6), radius: live ? 10 : 4)
                     Text(block.label ?? "").font(.system(size: 13, weight: .medium)).foregroundColor(.white.opacity(0.7))
                     if let n = block.note { Text(n).font(.system(size: 11.5)).foregroundColor(.white.opacity(0.45)) }
@@ -506,7 +506,7 @@ struct StageBlockView: View {
                     ForEach(Array(block.items.enumerated()), id: \.offset) { i, it in
                         HStack(alignment: .firstTextBaseline, spacing: 9) {
                             if block.type == "steps" {
-                                Text("\(i + 1)").font(.system(size: 11, weight: .bold, design: .rounded))
+                                Text("\(i + 1)").font(.hud(.caption, .bold))
                                     .frame(width: 20, height: 20).background(Circle().stroke(accent.opacity(0.7), lineWidth: 1))
                                     .foregroundColor(accent)
                             } else {

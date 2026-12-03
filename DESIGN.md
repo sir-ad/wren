@@ -2,15 +2,16 @@
 version: alpha
 name: Wren
 description: >-
-  A calm holographic heads-up display that lives in the MacBook notch. Light on
-  dark glass, one accent at a time taken from the sun, and a reactor with eyes.
+  A calm companion that lives in the MacBook notch: a dark, quiet room with one
+  light in it. Warm ink on black, hairlines instead of shadows, one teal accent,
+  a serif voice for brand moments, and a reactor with eyes.
   Tokens below generate app/macapp/Sources/Wren/Theme.swift via
   bin/wren-design-tokens. Sizes are macOS points (written px for the spec).
 
 colors:
-  # The spec requires a primary. For Wren it's the day accent, ion.
+  # The spec requires a primary. For Wren it's the brand teal, ion.
   primary: "{colors.ion}"
-  ion: "#6BD6FF"          # day accent, focus, approve
+  ion: "#59DCDD"          # brand teal: day accent, focus, approve
   mint: "#73E69E"         # dictation
   amber: "#FFBD4D"        # attention, needs you, failed card
   coral: "#FF6B5C"        # listening
@@ -27,10 +28,13 @@ colors:
     dictation: "{colors.mint}"
     attention: "{colors.amber}"
     in-call: "{colors.call-green}"
-  ink:                    # text on black; 0.5 is the floor
-    primary: "rgba(255, 255, 255, 0.92)"
-    secondary: "rgba(255, 255, 255, 0.62)"
-    tertiary: "rgba(255, 255, 255, 0.5)"
+  ink:                    # warm text on black; one base, three levels; 0.5 is the floor
+    primary: "rgba(242, 238, 232, 0.92)"
+    secondary: "rgba(242, 238, 232, 0.62)"
+    tertiary: "rgba(242, 238, 232, 0.5)"
+  line:                   # hairlines: structure without shadow
+    subtle: "rgba(242, 238, 232, 0.08)"
+    strong: "rgba(242, 238, 232, 0.14)"
 
 typography:
   caption:
@@ -54,23 +58,24 @@ typography:
     fontSize: 15px
     fontWeight: 600
   hero:
-    fontFamily: SF Pro
+    fontFamily: New York
     fontSize: 20px
     fontWeight: 600
   display:
-    fontFamily: SF Pro
+    fontFamily: New York
     fontSize: 30px
-    fontWeight: 300
+    fontWeight: 400
   display-large:
-    fontFamily: SF Pro
+    fontFamily: New York
     fontSize: 40px
-    fontWeight: 200
+    fontWeight: 300
   brand:
     wordmark:
-      fontFamily: SF Pro
-      fontSize: 10.5px
-      fontWeight: 700
-      letterSpacing: 3.2px
+      text: wren
+      fontFamily: New York
+      fontSize: 13.5px
+      fontWeight: 600
+      letterSpacing: 0px
     quote:
       fontFamily: New York
       fontSize: 13.5px
@@ -227,7 +232,7 @@ The notch is Wren's only face. It's a calm companion that lives in the dark notc
   - Sizes: 24 pt in the compact strip, 52 pt in the hero row (40 pt when the hero row is quiet).
 - **Hero row.** Every open state leads with it: reactor, then title (your question, a greeting, "In a call"), then a status line in the accent with tabular figures. See Components → HeroRow.
 - **Trace.** While Wren works, every step this turn is listed: finished steps are ticked, and the current one has a ring and a shimmer. See Components → Trace.
-- **Wordmark.** "WREN", `typography.brand.wordmark` (bold 10.5 pt, 3.2 pt tracking), in the accent, in the left ear when open. A live clock sits in the right ear at rest. The wordmark is the only all-caps text in the product.
+- **Wordmark.** "wren", lowercase, in the serif voice: `typography.brand.wordmark` (New York semibold 13.5 pt, no tracking), in the accent, in the left ear when open. Every surface draws it with the one `Wordmark` view (`HUD.swift`); nothing sets the name by hand. A live clock sits in the right ear at rest.
 - **Rule.** `HUDRule`: a hairline divider with a short accent tick at its left.
 - **Power-on.** One scan line (`ScanSweep`) sweeps down when the panel opens. This is the authored moment.
 - **Light on dark glass.** The accent hairline sits at 22%, and the core emits a soft glow. Glass is only the dark backdrop the light sits on (see Elevation & Depth); it never carries the identity.
@@ -286,7 +291,8 @@ One accent at a time, taken from where the sun is at your location. Tokens: `HUD
 | night | | `HUDColor.Phase.night` | moon |
 
 - **State colours override the phase accent:** listening `HUDColor.State.listening` (coral), dictation `HUDColor.State.dictation` (mint), attention `HUDColor.State.attention` (amber), in a call `HUDColor.State.inCall` (system green). `HUDColor.violet` tints artifact cards only.
-- **Ink** is white on black at three levels: `HUDInk.primary` (0.92), `HUDInk.secondary` (0.62), `HUDInk.tertiary` (0.5). 0.5 is the floor for any text.
+- **Ink** is one warm off-white (`HUDInk.base`, #F2EEE8) on black at three levels: `HUDInk.primary` (0.92), `HUDInk.secondary` (0.62), `HUDInk.tertiary` (0.5). 0.5 is the floor for any text. Fills (`IslandMetrics.fill1/2/3`) are the same ink at 6 / 10 / 16 %.
+- **Hairlines** give structure instead of shadow: `HUDColor.Line.subtle` (8 %) around every row and card (`.islandSurface()`), `HUDColor.Line.strong` (14 %) for dividers that must read. They are decorative and never carry meaning alone.
 - **At night**, text drops to 82% brightness, but never below the floor: use `HUDInk.night(level)` (= max(level × 0.82, 0.5)).
 - Location never leaves the Mac. Coordinates are only used to compute sunrise and sunset locally.
 
@@ -296,11 +302,11 @@ Computed by `bin/wren-design-tokens --contrast`. AA needs 4.5:1 for text, 3:1 fo
 
 | Token | Ratio | At 0.85 opacity (status line) | Verdict |
 |---|---|---|---|
-| `HUDInk.primary` 0.92 | 17.6 | | AAA |
-| `HUDInk.secondary` 0.62 | 7.9 | | AAA |
-| `HUDInk.tertiary` 0.5 | 5.3 | | AA |
+| `HUDInk.primary` 0.92 | 15.2 | | AAA |
+| `HUDInk.secondary` 0.62 | 6.9 | | AA |
+| `HUDInk.tertiary` 0.5 | 4.7 | | AA |
 | tertiary × 0.82 at night | 3.8 | | **Fails**: hence the `HUDInk.night` floor |
-| ion / day | 12.7 | 9.1 | AAA |
+| ion / day (brand teal) | 12.7 | 9.1 | AAA |
 | mint | 13.5 | 9.7 | AAA |
 | amber | 12.6 | 9.1 | AAA |
 | coral | 7.5 | 5.6 | AAA / AA |
@@ -330,7 +336,8 @@ SF Pro for interface text, on one scale: `HUDType` (use `.font(.hud(.body, .medi
 
 - **Nothing under 10 pt.** SF Symbols sized as fonts use the same scale.
 - Medium weight or heavier for labels. Tabular figures (`.monospacedDigit()`) for anything that counts or ticks.
-- Sentence case. No eyebrows (small all-caps labels above titles). The wordmark is the only all-caps text.
+- Sentence case. No eyebrows (small all-caps labels above titles): zone labels ("Now", "Next") are `Typo.micro`, 11 medium, sentence case, tertiary ink. Nothing in the product is all caps.
+- **Two voices.** SF Pro is the interface. New York (serif) is the brand voice: the wordmark, `hero`, `display` and `displayLarge` (moments, stats, clocks, "Meet Wren."), and quotes in italic. `Font.hud` picks the design from the token (`HUDType.defaultDesign`); pass `design:` only to override.
 - **Quotes are the one exception to SF Pro:** New York (serif) italic, `Font.hudQuote(_:)`, so they read as a voice and not as UI.
 - Tracking is 0 except the wordmark (`HUDType.wordmarkTracking`, 3.2 pt).
 
@@ -375,7 +382,7 @@ Depth is light over dark, not shadow.
   - `AnyTransition.islandIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn` (an animation, 0.06 s after the shape) or `Motion.rowIn(i)` for list rows.
   - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`). The marquee rests 0.6 s at each end and moves 28 pt/s, only while hovered (`Motion.marqueePause`, `marqueeSpeed`).
   - Nothing lasts longer than 2 s, except the ambient glow loop. Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
-  - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro Rounded: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 10 semibold caps, tracking 0.4, at 45 %. Chip and card fills are white at 6 / 10 / 16 % (`fill1/2/3`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
+  - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 11 medium, sentence case, at the tertiary level. Chip and card fills are warm ink at 6 / 10 / 16 % (`fill1/2/3`), inside a `Line.subtle` hairline (`.islandSurface()`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
   - **v7r refinements:** a wing never shows an ellipsis (the right wing takes the project's first word or the title's first word when ≤ 7 characters, else the count, else only the icon: `Moment.wingLabel`). The greeting is Home's; Agents and Shelf get a one-line `Typo.title` header ("Agents · 4") with the eyes mark, matched to the Home hero (`PageHeader`, `matchedGeometryEffect`). The rule under the header is a full-width hairline at `fill1` (no accent tick). The closed notch stays bare; eyes **peek** in the left wing only for a mood moment (agent done ^ ^ 1.2 s, needs you amber with a double blink, a click that closed the sheet), then go; Reduce Motion fades. `NowPlaying` carries `artwork` and `dominant`; the album mark shows the 20 pt cover (radius 4) with a blur-10, 35 % glow in the cover's colour. Quote, answer and chip text use `Typo.quote/answer/meta`.
   - **One island state:** `NotchModel.island` (`IslandState`: ranked slots, tint, bubbles, wing widths) is recomputed when an input changes (and once a minute), never from a view body or the pointer poll. Slot #1 is the wings (left 28–40, right 28–56, each snug to its content; unequal wings shift the island so the gap stays on the hardware notch), slots #2 and #3 are bubbles that emerge from behind the island's right edge. The key-line is a 1 pt inner border at 35 % that crossfades between colours and draws nothing when there is no tint.
   - **See it before you ship it:** `Wren --island-gallery` opens a normal window with every component in every state; `--island-gallery --png <file>` renders it to a PNG without a window.
@@ -393,7 +400,7 @@ Depth is light over dark, not shadow.
 - Earcons are synthesised sine tones with a soft octave: listen (740 → 1110 Hz), done (988 → 1319 Hz), pop (880 Hz), error (392 → 294 Hz).
 
 ### UI copy
-- **Sentence case** everywhere: titles, buttons, menu items, settings. **Never ALL CAPS** and never `.uppercased()` on displayed text (the lint enforces it). The wordmark "WREN" is the one exception.
+- **Sentence case** everywhere: titles, buttons, menu items, settings. **Never ALL CAPS** and never `.uppercased()` on displayed text (the lint enforces it). There are no exceptions; the wordmark is lowercase.
 - **Buttons name the outcome** with a verb: "Send to Tara", "Keep", "Join". Not "OK" or "Submit".
 - **Say what will happen** before anything leaves the Mac: "Sends in Teams to Tara Jones".
 - **Numbers and times:** 24-hour clock ("15:00"), tabular figures, durations as "34 min" or "1 h 12 min", relative time for recency ("3 min ago"), counts as digits ("3 held"). A space between value and unit. A middle dot `·` separates facts in a line.
@@ -663,6 +670,7 @@ A contract, not a goal. A component that breaks it isn't done.
 
 ## Change log
 
+- **2026-12-03 · v8.** Brand refresh. Ion is the brand teal (#59DCDD). Ink is one warm off-white (`HUDInk.base`), and fills derive from it. New `colors.line` hairlines and `.islandSurface()` on rows and agent cards. New York becomes the brand voice: the lowercase "wren" wordmark (one `Wordmark` view everywhere), `hero`, `display`, `displayLarge`. `HUDType.defaultDesign` and `Font.hud(design:)` follow the token. `Typo` moves from SF Pro Rounded to SF Pro, and `Typo.micro` is sentence case (no more caps zone labels).
 - **2026-11-25 · v7r.** Wing labels never truncate; one-line page headers; hairline rule; eyes peek at rest; album art in the wing; `Typo.answer/quote` and size constants (`titleSize`…); HeroRow/QuoteView/Chip/ReplyText off literal sizes. Lint baseline refreshed.
 - **2026-11-24 · v7 S2.** `Typo`, `IslandInk`, `IslandColor`, `fill1/2/3`, `rowHeight`, `pad`, `radius(outer:pad:)` added to `IslandMetrics`; `AnyTransition.contentIn` renamed `.islandIn`; `Motion.content` is `.smooth` on macOS 14; `stagger`, `hoverExit`, `dropClose` wired. One `IslandState` replaces every `Moment.now` call in a view body or the pointer poll. Real wings, an animated inner key-line, bubbles that emerge from behind the island, Home with NOW/NEXT/LAST on S3's cards, page dots in the header. Island Gallery added. Live-slot table replaced by the Moment ranking.
 - **2026-11-24 · v6 D0.** Motion tokens replaced (`open` 0.42/0.80, `close` 0.45/1.0, new `interactive`, `content`, `stagger`, `hoverExit`, `dropClose`, `AnyTransition.contentIn`). Island sizes and radii moved to `IslandMetrics.swift`.
