@@ -39,7 +39,7 @@ What runs where, how one voice turn flows, and where state lives. For what each 
 
 ## One voice turn
 
-1. **Capture.** `AudioCore` is the one audio engine. Push-to-talk (Right ⌥) or "Hey Jarvis" starts `Listener`. Speech-to-text runs on the Mac.
+1. **Capture.** `AudioCore` is the one audio engine. Push-to-talk (Right ⌥) or "Hey Jarvis" starts `Listener`. Speech-to-text runs on the Mac: Parakeet first (about 60–100 ms) when it is sure of every word, the resident Whisper server otherwise, and always after Hindi (`TurnSTT.swift`).
 2. **Route.** `Router` picks the cheapest lane that can answer: instant (local rules or saved shortcuts), on-device (`LocalBrain`), Haiku or Sonnet. The `modelRouter` setting can force Sonnet.
 3. **Prompt.** The app builds the system prompt from the voice prompt, the persona line, the team and product brief, and memory (`Memory.context()`). Each question starts with an **[Ambient context]** block (time, meetings, notch contents, drafts).
 4. **Run.** `ClaudeRunner` keeps a warm `claude -p --input-format stream-json` process in `~/.wren/workspace`, with `--settings voice-settings.json` and `--mcp-config wren-mcp.json`, and auto permission mode when `autonomous` is on. Claude Code loads `runtime/CLAUDE.md` and `runtime/.claude/settings.json` through the symlinks.

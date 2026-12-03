@@ -207,6 +207,9 @@ enum WrenSettings {
         .init(key: "vernacular", section: .listening, title: "Understand Hindi and Hinglish",
               help: "Voice commands auto-detect English or Hindi. Dictation stays English-first for speed.",
               kind: .toggle, defaultValue: .bool(true), keywords: "hindi language multilingual"),
+        .init(key: "turn.fastSTT", section: .listening, title: "Fast speech recognition for questions",
+              help: "Parakeet hears your question in about 60 ms when it's sure of every word; Whisper takes over otherwise and after Hindi.",
+              kind: .toggle, defaultValue: .bool(true), keywords: "parakeet whisper speed latency stt transcription"),
 
         // Dictation & writing
         .init(key: "dictKey", section: .dictation, title: "Dictation key",

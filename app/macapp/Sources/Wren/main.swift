@@ -820,6 +820,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         if CommandLine.arguments.contains("--dictation-selftest") { DictationSelfTest.run() }
+        if let i = CommandLine.arguments.firstIndex(of: "--turn-stt-check") { TurnSTT.check(Array(CommandLine.arguments[(i + 1)...])) }
         if let i = CommandLine.arguments.firstIndex(of: "--dictation-eval"), i + 1 < CommandLine.arguments.count { DictationEval.run(manifest: CommandLine.arguments[i + 1]) }
         if let i = CommandLine.arguments.firstIndex(of: "--dictation-check"), i + 1 < CommandLine.arguments.count,
            let data = try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[i + 1])), data.count > 44 {
@@ -1608,7 +1609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RadarStore.shared.showHint = { [weak self] h in self?.hud.showHint(h); self?.edgeGlow.pulse() }
         RadarStore.shared.start()
         prewarmClaude(after: 20)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { WhisperServer.shared.warmUp() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 25) { WhisperServer.shared.warmUp(); TurnSTT.warmUp() }
         DispatchQueue.main.asyncAfter(deadline: .now() + 35) { LiveCaptions.shared.prepare() }
         // Ask for every macOS permission once, together, instead of mid-task later.
         DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
@@ -2219,6 +2220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WrenMic.inUse = true
             NeuralVoice.shared.warmUp() // reload the voice while you talk if it idled out
             WhisperServer.shared.warmUp()
+            TurnSTT.warmUp()
             if LocalBrain.shared.isAvailable && !meeting.active { LocalBrain.shared.warmUp() }
             try recorder.start()
             state = .recording
@@ -2248,6 +2250,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func transcribe(_ wav: URL, blockOnFail: Bool = true) -> String? {
         defer { try? FileManager.default.removeItem(at: wav) }
+        // Fast path: Parakeet when it's sure of every word (~60 ms; TurnSTT.swift). Otherwise Whisper, as before.
+        if let fast = TurnSTT.fast(wav) { return fast }
         // Accurate path: the resident large-v3-turbo server. Fallback: whisper-cli + base.
         if let text = WhisperServer.shared.transcribe(wav, prompt: Vocabulary.whisperPrompt()) {
             let clean = text.replacingOccurrences(of: #"\[(BLANK_AUDIO|blank_audio|Music|MUSIC)\]"#, with: "", options: .regularExpression)
@@ -2287,6 +2291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// if the local model escalates or fails), otherwise Claude.
     private func runTurn(_ raw: String, context: WorkContext = WorkContext()) {
         if Silence.killed { return }
+        laneFuture = nil   // a guess left over from an earlier turn never rides along with this one
         Router.decide(raw, context: context, inMeeting: meeting.active)   // v5: logs the lane to router.jsonl
         var text = raw
         if !screenLocked { Trace.heard(raw) }   // local Jev log only (JevLog.swift)
@@ -2466,6 +2471,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             deliver(quick, ok: true, kind: .brief)
             return
         }
+        // 2d'. Jev's guess at the lane starts now, in parallel with everything below (the voice-command check included,
+        // which used to finish first); the Claude turn (if it comes to that) picks it up as an advisory hint.
+        // Never in a call, a share, the lock screen, or with text selected.
+        if Jev.shadowEligible, !meeting.active, !screenLocked, !shareGuard.sharing, context.selection == nil {
+            laneFuture = LaneFuture(text, traceID: Trace.currentID)
+        }
         // 2d. A Mac command the strict patterns missed ("fire up teams", "turn it down a notch"):
         // Jev reads it in one ~0.5 s request and code acts only above calibrated thresholds.
         if VoiceIntent.worthAsking(text, hasSelection: context.selection != nil), let act = VoiceIntent.decide(text) {
@@ -2476,12 +2487,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 deliver(r.line, ok: r.ok, kind: .action)
                 return
             }
-        }
-        // 2d'. Jev's guess at the lane starts now, in parallel with everything below; the Claude turn (if it
-        // comes to that) picks it up as an advisory hint. Never in a call, a share, the lock screen, or with text selected.
-        laneFuture = nil
-        if Jev.shadowEligible, !meeting.active, !screenLocked, !shareGuard.sharing, context.selection == nil {
-            laneFuture = LaneFuture(text, traceID: Trace.currentID)
         }
         // 2e. The web, fast: one Jev fan-out → the Jev browser, with no Claude turn driving it.
         if !screenLocked, let plan = WebLane.decide(text) {
@@ -2670,13 +2675,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = claudeTurnArgs
         // Jev's lane guess, started before the web lane and collected here (at most 0.7 s after it started).
         var laneHintLine = ""
+        // Recall (a local process, up to 0.8 s, only for questions that reach back) runs while the lane hint lands.
+        var recalled: String?
+        let recallDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async { recalled = Recall.prefetch(text); recallDone.signal() }
         if let fut = laneFuture {
             laneFuture = nil
             if let r = fut.wait(until: 0.7) { laneHintLine = LaneHint.line(lane: r.lane, p: r.p) }
             Trace.hint(used: !laneHintLine.isEmpty)
         }
         var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot() + laneHintLine
-        if let recalled = Recall.prefetch(text) { prefix += recalled; Trace.mark("recall") }   // "what did we decide…": the record, with sources
+        recallDone.wait()
+        if let recalled { prefix += recalled; Trace.mark("recall") }   // "what did we decide…": the record, with sources
         if let cut = DispatchQueue.main.sync(execute: { () -> String? in let n = self.interruptNote; self.interruptNote = nil; return n }) {
             prefix += "\n[The user talked over you and cut you off while you were saying: \"\(cut)\". "
                 + "Don't repeat that. Respond to what they say now; if it's a correction, adjust.]\n"
@@ -3112,7 +3122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.followUp(false)
             handsFree = true
             NeuralVoice.shared.warmUp()
-            WhisperServer.shared.warmUp()   // load while you're still talking, not after
+            WhisperServer.shared.warmUp(); TurnSTT.warmUp()   // load while you're still talking, not after
             // Not while locked: a locked turn never uses the 3 GB local model, yet a false wake on the locked Mac kept it
             // loaded for 20 minutes (2026-11-23 05:19).
             if LocalBrain.shared.isAvailable, !screenLocked { LocalBrain.shared.warmUp() }
