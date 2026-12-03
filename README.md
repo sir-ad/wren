@@ -16,6 +16,11 @@ drawn in the notch. Speech recognition, the wake word and the voice run on your 
 [Claude Code](https://claude.com/claude-code) on your own sign-in, and it never sends, posts, deletes or pays without you.
 
 <p align="center">
+<a href="https://github.com/sir-ad/wren/releases/download/2026.12.03/wren-trailer.mp4"><img src="docs/images/trailer.jpg" alt="Watch the Wren launch trailer: Wren, your work, one key away. Hold Right Option and just say it." width="85%"></a><br>
+<sub>▶ <a href="https://github.com/sir-ad/wren/releases/download/2026.12.03/wren-trailer.mp4">Watch the launch trailer</a> (85 s)</sub>
+</p>
+
+<p align="center">
 <img src="docs/images/notch-thinking.png" alt="The notch open while Wren thinks: the question, 'Reading your calendar…', and a soft aura around the island" width="85%">
 </p>
 
