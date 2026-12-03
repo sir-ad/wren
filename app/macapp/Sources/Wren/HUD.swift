@@ -39,21 +39,16 @@ struct Reactor: View {
             .frame(width: size, height: size)
             .overlay(core(t: t))
         }
+        // The core and the light it emits come from the GPU (ReactorLight); the rings and the eyes sit on top.
+        .background(ReactorLight(color: color, mode: mode, level: meter.level, running: running && live.on)
+            .frame(width: size, height: size))
         .onAppear { bornAt = Date() }
         .accessibilityLabel("Wren")
     }
 
     @ViewBuilder private func core(t: Double) -> some View {
-        let d = size * 0.44
-        ZStack {
-            Circle()
-                .fill(RadialGradient(colors: [.white.opacity(0.95), color, color.opacity(0.55)],
-                                     center: UnitPoint(x: 0.38, y: 0.32), startRadius: 0, endRadius: d * 0.62))
-                .frame(width: d, height: d)
-                .shadow(color: color.opacity(mode == .sleep ? 0.2 : 0.55), radius: size * 0.08) // the light it emits
-            if showEyes {
-                Eyes(expression: eyes(t: t), size: d)
-            }
+        if showEyes {
+            Eyes(expression: eyes(t: t), size: size * 0.44)
         }
     }
 
