@@ -11,8 +11,9 @@
 // power  0…1, the light igniting when it first appears (0.7 s)
 // col    the accent, sRGB 0…1
 // Returns premultiplied RGBA: transparent outside the light.
+// `export` is vgpu's WGSL module syntax: the site imports this function from its own entry shader.
 
-fn reactor(p: vec2f, t: f32, level: f32, mode: f32, power: f32, col: vec3f) -> vec4f {
+export fn reactor(p: vec2f, t: f32, level: f32, mode: f32, power: f32, col: vec3f) -> vec4f {
   let r = length(p);
   let a = atan2(p.y, p.x);
   let active = select(0.0, 1.0, mode >= 0.5 && mode < 3.5);   // listening, thinking, speaking
