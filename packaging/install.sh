@@ -15,6 +15,8 @@
 #
 # Safe to run again: every step checks what's there first. Your data in ~/.wren is never touched.
 set -euo pipefail
+# uv trusts the macOS keychain, so installs work behind TLS-inspecting company proxies too.
+export UV_NATIVE_TLS="${UV_NATIVE_TLS:-1}"
 
 SELF="$(cd "$(dirname "$0")" && pwd)"
 SRC_APP="$(cd "$SELF/../.." && pwd)"            # …/Wren.app
@@ -179,7 +181,7 @@ if (( DEPS )); then
     ok "voice environment present ($VENV)"
   elif command -v uv >/dev/null; then
     info "creating the voice environment (Python 3.12: kokoro-onnx, openWakeWord, sounddevice)"
-    uv venv --quiet --python 3.12 "$VENV"
+    uv venv --quiet --allow-existing --python 3.12 "$VENV"   # a half-built env from a failed run is reused
     uv pip install --quiet --python "$VENV/bin/python" \
       "kokoro-onnx==0.6.1" "openwakeword==0.6.0" "livekit-wakeword==2.1.0" "sounddevice>=0.5" "numpy" \
       && ok "voice environment ready" || warn "voice environment install failed (spoken replies fall back to system voices)"
@@ -191,7 +193,7 @@ if (( DEPS )); then
     uv pip install --quiet --python "$VENV/bin/python" "livekit-wakeword==2.1.0" \
       && ok "LiveKit WakeWord installed" || warn "LiveKit WakeWord install failed (openWakeWord will be used)"
   fi
-  WAKE_DIR="$(ls -d "$VENV"/lib/python3*/site-packages/openwakeword/resources/models 2>/dev/null | head -1)"
+  WAKE_DIR="$(ls -d "$VENV"/lib/python3*/site-packages/openwakeword/resources/models 2>/dev/null | head -1 || true)"   # none yet on a fresh install
   if [[ -n "$WAKE_DIR" && -s "$WAKE_DIR/hey_jarvis_v0.1.onnx" && -s "$WAKE_DIR/embedding_model.onnx" ]]; then
     ok "\"Hey Jarvis\" wake model present"
   elif [[ -x "$VENV/bin/python" ]]; then
