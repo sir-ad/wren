@@ -621,6 +621,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dictBefore: String?             // text before the caret when the key went down (memory only, never logged)
     private let shareGuard = ScreenShareGuard()
     private let meetings = MeetingMonitor()
+    private let situation = SituationMonitor()   // Situation.swift: screens, sound output, calendar → Etiquette.swift
+    private let quietItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let screenMineItem = NSMenuItem(title: "", action: #selector(markScreenMine), keyEquivalent: "")
+    private let skipMeetingItem = NSMenuItem(title: "", action: #selector(skipCalendarMeeting), keyEquivalent: "")
     private let camera = CameraMonitor()
     private let listener = Listener()
     private let nudges = Nudges()
@@ -641,7 +645,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let writingItem = NSMenuItem(title: "Writing assist", action: #selector(toggleWriting), keyEquivalent: "")
     private let briefingItem = NSMenuItem(title: "Spoken morning briefing", action: #selector(toggleBriefing), keyEquivalent: "")
     private var morningBriefingEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: "briefing.spoken") as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: "briefing.spoken") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "briefing.spoken") }
     }
     private lazy var focusHUD = FocusHUD(model: hud.model)
@@ -1412,11 +1416,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.setSharing(on)
             AppHands.noteSharing(on)   // AppHands: wren-act (Claude's app hands) refuses to act while a share is on
             // A full-screen share shows the menu bar: take Wren's icon out of it too.
-            self.statusItem.isVisible = !on
+            // (Not for a projector or an unknown screen: the menu is where you say "it's my screen".)
+            self.statusItem.isVisible = !on || Etiquette.situation.presenting != nil
             if on { self.focusHUD.close() }
             if on { self.speaker.stop(); self.writingAssist.hidePill() }
             self.updateListenerPause()
             self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
+            self.quietChanged()
             wrenLog(on ? "screen share detected: notch and menu icon hidden" : "screen share ended")
         }
         shareGuard.start()
@@ -1458,15 +1464,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.shareGuard.browserCall = (st.app ?? "").contains("Browser")
             self.shareGuard.inMeeting = st.active
-            self.hud.setMeeting(st)
+            self.hud.setMeeting(self.meetingForHUD)
             self.meetingStatusItem.title = st.active
                 ? "Meeting: \(st.title ?? st.app ?? "call") · replies \(self.speakInMeetings ? "spoken" : "silent")"
                 : "Meeting: none detected"
             if st.active && !self.speakInMeetings { self.speaker.stop() }
-            self.updateListenerPause()
+            self.quietChanged()
             self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
         }
         meetings.start()
+        Etiquette.live = { [weak self] in
+            guard let self else { return Etiquette.Live() }
+            return Etiquette.Live(sharing: self.shareGuard.sharing, call: self.meeting.active ? (self.meeting.app ?? "call") : nil,
+                                  speakInMeetings: self.speakInMeetings, locked: self.screenLocked)
+        }
+        situation.onChange = { [weak self] s in Etiquette.situation = s; self?.quietChanged() }
+        situation.start()
         // AutoMeet: join muted / leave when over / "can you hear me?" while you've just stepped away.
         let am = AutoMeet.shared
         am.meetingActive = { [weak self] in self?.meeting.active ?? false }
@@ -1522,6 +1535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
             guard let self else { return }
             self.screenLocked = false
+            self.situation.refresh()        // screens and sound output may have changed while locked
             self.prewarmClaude(after: 3)
             WhisperServer.shared.warmUp()   // the first question after a break shouldn't pay the model load
             if !Silence.killed, !self.morningBriefing() { self.greet(awayFor: away) }
@@ -1573,7 +1587,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         agentWatch.onFinished = { [weak self] p in
             guard let self, !self.meeting.active, !self.shareGuard.sharing else { return }
-            self.speaker.enqueue("\(p) is done.")
+            self.speaker.enqueue("\(p) is done.", unprompted: true)
         }
         agentWatch.start(model: hud.model)
         agentAsk.start(model: hud.model)
@@ -1901,7 +1915,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         parts.append("Shall I pin your agenda?")
         let speech = parts.joined(separator: " ")
-        guard morningBriefingEnabled else {
+        guard morningBriefingEnabled, Etiquette.speechBlock(unprompted: true) == nil else {
             nuggets.morningDigest()
             return false
         }
@@ -1913,6 +1927,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state = .thinking
         if let w = b.widget { hud.addWidgets([w]) }
         pendingOffer = ("pin my agenda", Date().addingTimeInterval(90))
+        speaker.markUnprompted()
         deliver(speech, ok: true, kind: .brief)
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in self?.nuggets.morningDigest() }
         return true
@@ -2205,7 +2220,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
                 // In a call (or sharing), answer on screen only unless you've opted in.
-                self.speakThisTurn = !self.shareGuard.sharing && (!self.meeting.active || self.speakInMeetings)
+                self.speakThisTurn = Etiquette.speechBlock(unprompted: false) == nil
                 self.hud.model.speakSilently = !self.speakThisTurn
                 return self.turnContext
             }
@@ -2890,8 +2905,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Hands-free ("Hey Jarvis", follow-ups, interrupting by name)
 
+    /// The situation changed (a screen, the sound output, the calendar, a share or a call): Etiquette.swift decides.
+    /// Anything already queued stops here; the speaker's own gate catches what's queued after.
+    private func quietChanged() {
+        shareGuard.presenting = Etiquette.situation.presenting != nil
+        if Etiquette.speechBlock(unprompted: false) != nil {
+            speakThisTurn = false
+            hud.model.speakSilently = true
+            if speaker.isActive { speaker.stop() }
+        }
+        hud.setMeeting(meetingForHUD)
+        updateListenerPause()
+        statusItem.isVisible = !shareGuard.sharing || Etiquette.situation.presenting != nil
+        let s = Etiquette.situation
+        quietItem.title = Etiquette.quietLine ?? ""
+        quietItem.isHidden = Etiquette.quietLine == nil
+        screenMineItem.title = s.unknownScreens.first.map { "“\($0.name)” is my own screen (not a projector)" } ?? ""
+        screenMineItem.isHidden = s.unknownScreens.isEmpty
+        skipMeetingItem.title = s.roomMeeting.map { "I'm not in “\($0.title)”" } ?? ""
+        skipMeetingItem.isHidden = s.roomMeeting == nil || meeting.active
+        Etiquette.writeState()
+    }
+
+    /// The notch shows a call; a calendar meeting with no call on this Mac shows the same quiet way.
+    private var meetingForHUD: MeetingState {
+        if meeting.active { return meeting }
+        guard let m = Etiquette.situation.roomMeeting else { return MeetingState() }
+        return MeetingState(active: true, app: "In person", title: m.title, since: m.start)
+    }
+
+    @objc private func markScreenMine() {
+        guard let k = Etiquette.situation.unknownScreens.first?.key else { return }
+        situation.markMine(k)
+    }
+
+    @objc private func skipCalendarMeeting() {
+        RoomCalendar.skipped = Etiquette.situation.roomMeeting?.id
+        situation.refresh()
+    }
+
     private func updateListenerPause() {
-        let pause = !Listener.enabled || Silence.killed || Silence.muted || meeting.active || shareGuard.sharing
+        let pause = !Listener.enabled || Silence.killed || Silence.muted || Etiquette.wakeWordBlock() != nil
         listener.setPaused(pause)
         listener.setDeaf(fn.active)     // dictation: same mic stream, no wake word
     }
@@ -3343,7 +3397,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self.lastHeard = text; self.render() }
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
-                self.speakThisTurn = !self.shareGuard.sharing && (!self.meeting.active || self.speakInMeetings)
+                self.speakThisTurn = Etiquette.speechBlock(unprompted: false) == nil
                 self.hud.model.speakSilently = !self.speakThisTurn
                 return self.turnContext
             }
@@ -3547,6 +3601,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(meetilyItem)
         meetingStatusItem.isEnabled = false
         menu.addItem(meetingStatusItem)
+        quietItem.isEnabled = false
+        for item in [quietItem, screenMineItem, skipMeetingItem] { item.target = self; item.isHidden = true; menu.addItem(item) }
         meetingSpeakItem.state = speakInMeetings ? .on : .off
         menu.addItem(meetingSpeakItem)
         menu.addItem(hideItem)

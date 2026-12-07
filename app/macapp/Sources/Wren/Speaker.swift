@@ -45,6 +45,7 @@ final class Speaker: NSObject {
     /// Plays a pre-rendered clip now (acknowledgements), only if nothing else is speaking.
     func playClip(_ url: URL) {
         guard !isActive else { return }
+        if let why = Etiquette.speechBlock(unprompted: false) { Etiquette.denied("acknowledgement", why); return }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("wren-clip-\(UUID().uuidString).wav")
         guard (try? FileManager.default.copyItem(at: url, to: tmp)) != nil else { return }
         AudioCore.shared.voice(active: true)
@@ -54,7 +55,15 @@ final class Speaker: NSObject {
         pump()
     }
 
-    func enqueue(_ text: String) {
+    /// `unprompted`: nobody asked for this (a briefing, "your agent is done"); Etiquette is stricter about it.
+    func enqueue(_ text: String, unprompted: Bool = false) {
+        if unprompted { self.unprompted = true }
+        // The one gate for speech (Etiquette.swift): a call or a share that starts mid-answer stops the rest of it.
+        if let why = Etiquette.speechBlock(unprompted: self.unprompted) {
+            Etiquette.denied("speech", why)
+            if isActive { stop() }
+            return
+        }
         Ducker.shared.duck()
         let spoken = SpeechText.prepare(text)
         guard !spoken.isEmpty else { return }
@@ -67,6 +76,11 @@ final class Speaker: NSObject {
     func duck() { fx.duck() }
     func unduck() { fx.unduck() }
 
+    /// Set by an unprompted enqueue (or markUnprompted) until the queue drains or stops.
+    private var unprompted = false
+    /// What's about to be spoken wasn't asked for (the morning briefing goes through the normal answer path).
+    func markUnprompted() { unprompted = true }
+
     /// A new answer starts: forget what the last one said.
     func resetTranscript() { spokenSoFar = []; currentText = ""; sentenceIndex = 0 }
     private var sentenceIndex = 0
@@ -75,6 +89,7 @@ final class Speaker: NSObject {
         let wasActive = isActive
         defer { if wasActive { onStopped?() } }
         generation += 1
+        unprompted = false
         Ducker.shared.restore()
         queue.removeAll()
         clauseEnds.removeAll()
@@ -94,6 +109,11 @@ final class Speaker: NSObject {
     // MARK: Pipeline
 
     private func pump() {
+        if !playing, readyURL != nil, let why = Etiquette.speechBlock(unprompted: unprompted) {
+            Etiquette.denied("speech", why)   // the situation changed between sentences
+            stop()
+            return
+        }
         if !playing, let url = readyURL {
             readyURL = nil
             currentText = readyText
@@ -121,7 +141,7 @@ final class Speaker: NSObject {
                 self.rendering = false
                 if let url { self.readyURL = url; self.readyText = text } // render failed ⇒ skip sentence
                 self.pump()
-                if !self.isActive { AudioCore.shared.voice(active: false); self.onIdle?() }
+                if !self.isActive { self.unprompted = false; AudioCore.shared.voice(active: false); self.onIdle?() }
             }
         }
         if Config.voiceId.isEmpty || Config.voiceId.hasPrefix("kokoro:"), neural.isAvailable {
@@ -189,14 +209,14 @@ final class Speaker: NSObject {
             if let u = self.playingURL { try? FileManager.default.removeItem(at: u) }
             self.playingURL = nil
             self.pump()
-            if !self.isActive { self.fx.idle(); Ducker.shared.restore(); AudioCore.shared.voice(active: false); self.onIdle?() }
+            if !self.isActive { self.unprompted = false; self.fx.idle(); Ducker.shared.restore(); AudioCore.shared.voice(active: false); self.onIdle?() }
         }
         if !ok {
             playing = false
             try? FileManager.default.removeItem(at: url)
             playingURL = nil
             pump()
-            if !isActive { AudioCore.shared.voice(active: false); onIdle?() }
+            if !isActive { unprompted = false; AudioCore.shared.voice(active: false); onIdle?() }
         }
     }
 }
@@ -401,6 +421,7 @@ enum Earcon: String {
     }
 
     func play() {
+        if let why = Etiquette.chimeBlock() { Etiquette.denied("chime", why); return }
         if !FileManager.default.fileExists(atPath: url.path) { render() }
         NSSound(contentsOf: url, byReference: true)?.play()
     }

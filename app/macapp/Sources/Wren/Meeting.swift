@@ -33,14 +33,22 @@ final class MeetingMonitor {
     private let endDelay: TimeInterval = 25
 
     /// Call apps (exact bundle ids) and browsers (a call there needs the agenda to agree).
+    /// The one list (the share guard reads it too). Messengers count: a voice note that holds the mic for
+    /// a few seconds is a short, silent false alarm, which is the safe direction.
     static let callApps: [String: String] = [
         "com.microsoft.teams2": "Teams", "com.microsoft.teams": "Teams", "us.zoom.xos": "Zoom",
         "com.cisco.webexmeetingsapp": "Webex", "Cisco-Systems.Spark": "Webex", "com.apple.FaceTime": "FaceTime",
         "com.tinyspeck.slackmacgap": "Slack", "com.hnc.Discord": "Discord", "com.skype.skype": "Skype",
+        "com.amazon.Amazon-Chime": "Chime", "com.ringcentral.glip": "RingCentral", "com.ringcentral.RingCentral": "RingCentral",
+        "com.logmein.goto": "GoTo", "com.logmein.GoToMeeting": "GoTo", "com.bluejeansnet.Blue": "BlueJeans",
+        "net.whatsapp.WhatsApp": "WhatsApp", "desktop.WhatsApp": "WhatsApp", "ru.keepcoder.Telegram": "Telegram",
+        "org.telegram.desktop": "Telegram", "org.whispersystems.signal-desktop": "Signal",
+        "com.electron.lark": "Lark", "com.bytedance.lark": "Lark", "com.around.Around": "Around",
     ]
     static let browsers: Set<String> = [
         "com.google.Chrome", "com.microsoft.edgemac", "com.apple.Safari", "company.thebrowser.Browser",
-        "com.brave.Browser", "org.mozilla.firefox",
+        "company.thebrowser.dia", "com.brave.Browser", "org.mozilla.firefox", "com.vivaldi.Vivaldi",
+        "com.operasoftware.Opera", "org.chromium.Chromium", "com.google.Chrome.beta", "com.microsoft.edgemac.Beta",
     ]
     static let recorders: Set<String> = ["com.meetily.ai"] // in-person meeting being recorded
 
@@ -65,13 +73,14 @@ final class MeetingMonitor {
         // background jobs (radar, debriefs), so start from a clean "no call" state.
         Self.writeStateFile(["active": false, "updated": ISO8601DateFormatter().string(from: Date())])
         queue.async {
-            self.attach(to: self.defaultInputDevice())
-            var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice,
-                                                  mScope: kAudioObjectPropertyScopeGlobal,
-                                                  mElement: kAudioObjectPropertyElementMain)
-            AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, self.queue) { [weak self] _, _ in
-                guard let self else { return }
-                self.attach(to: self.defaultInputDevice())
+            self.attachAll()
+            // Every input device, not just the default: a call on a USB or headset mic used to go unseen.
+            for sel in [kAudioHardwarePropertyDefaultInputDevice, kAudioHardwarePropertyDevices] {
+                var addr = AudioObjectPropertyAddress(mSelector: sel, mScope: kAudioObjectPropertyScopeGlobal,
+                                                      mElement: kAudioObjectPropertyElementMain)
+                AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &addr, self.queue) { [weak self] _, _ in
+                    self?.attachAll()
+                }
             }
             self.evaluate()
         }
@@ -89,31 +98,46 @@ final class MeetingMonitor {
         return id
     }
 
-    private var listenedDevice = AudioObjectID(kAudioObjectUnknown)
+    private var listened: Set<AudioObjectID> = []
     private lazy var runningListener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.evaluate() }
     private var runningAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
                                                          mScope: kAudioObjectPropertyScopeGlobal,
                                                          mElement: kAudioObjectPropertyElementMain)
 
-    private func attach(to id: AudioObjectID) {
-        guard id != listenedDevice else { return }
-        if listenedDevice != kAudioObjectUnknown {
-            AudioObjectRemovePropertyListenerBlock(listenedDevice, &runningAddr, queue, runningListener)
+    /// Devices with at least one input stream.
+    private func inputDevices() -> [AudioObjectID] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        let sys = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(sys, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(sys, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids.filter { id in
+            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams, mScope: kAudioObjectPropertyScopeInput,
+                                               mElement: kAudioObjectPropertyElementMain)
+            var n: UInt32 = 0
+            return AudioObjectGetPropertyDataSize(id, &a, 0, nil, &n) == noErr && n > 0
         }
-        listenedDevice = id
-        device = id
-        if id != kAudioObjectUnknown {
-            AudioObjectAddPropertyListenerBlock(id, &runningAddr, queue, runningListener)
-        }
+    }
+
+    /// Listen to "running somewhere" on every input device (re-run when devices come and go).
+    private func attachAll() {
+        device = defaultInputDevice()
+        let now = Set(inputDevices()).union(device == kAudioObjectUnknown ? [] : [device])
+        for id in listened.subtracting(now) { AudioObjectRemovePropertyListenerBlock(id, &runningAddr, queue, runningListener) }
+        for id in now.subtracting(listened) { AudioObjectAddPropertyListenerBlock(id, &runningAddr, queue, runningListener) }
+        listened = now
         evaluate()
     }
 
+    /// Any microphone in use by anyone (Wren included; the holders list tells them apart).
     private func micRunningSomewhere() -> Bool {
-        guard device != kAudioObjectUnknown else { return false }
-        var running: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        AudioObjectGetPropertyData(device, &runningAddr, 0, nil, &size, &running)
-        return running != 0
+        listened.contains { id in
+            var running: UInt32 = 0
+            var size = UInt32(MemoryLayout<UInt32>.size)
+            return AudioObjectGetPropertyData(id, &runningAddr, 0, nil, &size, &running) == noErr && running != 0
+        }
     }
 
     /// Bundle ids of other processes currently capturing audio input (macOS 14.2+), or nil if unknown.
@@ -162,10 +186,9 @@ final class MeetingMonitor {
 
     /// For tuning: what CoreAudio reports right now.
     func diagnose() -> String {
-        device = defaultInputDevice()
         let busy = micRunningSomewhere()
         let holders = inputHolders()
-        return ["mic device: \(device)", "running somewhere: \(busy)",
+        return ["mic devices: \(listened.sorted().map(String.init).joined(separator: ", ")) (default \(device))", "running somewhere: \(busy)",
                 "input holders (excluding Wren): \(holders.map { $0.isEmpty ? "none" : $0.joined(separator: ", ") } ?? "unknown on this macOS")",
                 "classified as meeting: \(busy ? (classify(holders) ?? "no") : "no")",
                 "agenda meeting now: \(AgendaNow.current() ?? "none")",

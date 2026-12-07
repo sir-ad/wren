@@ -226,6 +226,12 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   4. Menu → **Hide notch (presenting)** for a manual override.
 
   Preferences is also excluded from capture. Use Menu → **Check Screen-Share Detection…** during a share to see what the guard detects.
+- **Quiet without being told** (`Situation.swift`, `Etiquette.swift`). One rule decides every sound Wren makes, checked at the speaker itself, so a call or share that starts mid-answer stops the rest of it.
+  - **Projectors and other screens.** A mirrored display, AirPlay, Sidecar or any external screen you haven't marked as yours counts as presenting: the same as a share (no notch, no speech, no wake word). The menu-bar icon stays, so you can pick **“…” is my own screen** for your desk monitor once. A Keynote or PowerPoint slideshow filling an external screen counts too, even on your own monitor.
+  - **Meetings with no call on this Mac.** A calendar meeting on now (not cancelled, declined or "free", with someone besides you) makes Wren quiet: no wake word, no chimes, nothing unprompted, and answers stay on screen unless you're wearing headphones. Menu → **I'm not in “…”** skips it until it ends.
+  - **Where the sound goes.** Headphones are private. Built-in speakers, a Bluetooth speaker or speakerphone, HDMI, DisplayPort, AirPlay and virtual call devices are the room.
+  - **The morning briefing** now arrives as a card. Turn on Settings → Voice → **Spoken morning briefing** to hear it; it's never spoken in a meeting, a call, a share or while presenting.
+  - The menu says why Wren is quiet ("Quiet: presenting on “EPSON PJ”"). `wren-doctor --situation` shows what Wren sees and the last 20 sounds it held back.
 
 ## Hands-free: the wake word, your voice, attention, talking over Wren
 

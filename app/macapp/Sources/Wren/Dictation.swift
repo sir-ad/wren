@@ -519,17 +519,15 @@ final class ScreenShareGuard {
     var onChange: (Bool) -> Void = { _ in }
     private(set) var sharing = false
     var manualHide = false { didSet { evaluate() } }
+    /// A projector, a TV, a mirrored or unknown external screen, or a slideshow on one (Situation.swift).
+    /// Folded into `sharing`, so everything that steps back for a share steps back for it too.
+    var presenting = false { didSet { if presenting != oldValue { evaluate() } } }
     var inMeeting = false { didSet { if inMeeting != oldValue { reschedule(); evaluate() } } }
     private var timer: Timer?
 
-    private let callApps: Set<String> = [
-        "com.microsoft.teams2", "com.microsoft.teams", "us.zoom.xos", "com.tinyspeck.slackmacgap",
-        "com.cisco.webexmeetingsapp", "Cisco-Systems.Spark", "com.hnc.Discord", "com.apple.FaceTime",
-    ]
-    private let browsers: Set<String> = [
-        "com.google.Chrome", "com.microsoft.edgemac", "com.apple.Safari", "company.thebrowser.Browser",
-        "com.brave.Browser", "org.mozilla.firefox",
-    ]
+    /// One list with the meeting monitor (it used to be a shorter copy).
+    private let callApps = Set(MeetingMonitor.callApps.keys)
+    private let browsers = MeetingMonitor.browsers
     private lazy var watched: Set<String> = callApps.union(browsers)       // built once
     private lazy var watchedPrefixes: [String] = watched.map { $0 + ".app." }
     /// Set by the meeting monitor: only a browser call needs browsers checked.
@@ -559,7 +557,7 @@ final class ScreenShareGuard {
     func evaluate() {
         guard !checking else { return }
         checking = true
-        let manual = manualHide
+        let manual = manualHide || presenting
         queue.async {
             let now = manual || self.detect()
             DispatchQueue.main.async {

@@ -4,6 +4,8 @@
   wren-doctor            a readable report (exit 0 when nothing required is missing, 1 otherwise)
   wren-doctor --json     the same as JSON, for the onboarding window and the installer
   wren-doctor --version  the installed Wren version
+  wren-doctor --situation  why Wren is quiet (or not) right now: screens, sound output, calls, the calendar,
+                           and the last sounds it held back (from ~/.wren/state/situation.json)
 
 Read-only: it never installs, downloads or changes anything, and it never prompts for permissions.
 macOS privacy permissions (microphone, accessibility, screen recording) can only be checked by the app
@@ -120,7 +122,42 @@ def checks():
     return out
 
 
+def situation():
+    """What the running app last wrote about its surroundings and its etiquette decisions."""
+    path = os.path.join(WREN, "state", "situation.json")
+    try:
+        with open(path) as f:
+            s = json.load(f)
+    except (OSError, ValueError):
+        print("No situation yet: is Wren running (a version with quiet modes)? Expected " + path)
+        return 1
+    def row(label, value):
+        print("  %-20s %s" % (label, value))
+    print("Wren's situation  ·  updated %s\n" % s.get("updated", "?"))
+    row("Presenting", s.get("presenting") or "no")
+    row("Sharing", "yes" if s.get("sharing") else "no")
+    row("Call", s.get("call") or "none")
+    cal = s.get("calendarMeeting")
+    row("Calendar meeting", ("%s (until %s)" % (cal.get("title"), cal.get("end"))) if cal else "none")
+    row("Sound out of", "%s (%s)" % (s.get("output") or "?", "private" if s.get("outputPrivate") else "the room"))
+    row("Screen locked", "yes" if s.get("locked") else "no")
+    for sc in s.get("unknownScreens") or []:
+        row("Unknown screen", "%s  [%s]  (menu → “… is my own screen” if it's your monitor)" % (sc.get("name"), sc.get("key")))
+    print()
+    row("Replies spoken", s.get("speech"))
+    row("Unprompted speech", s.get("unpromptedSpeech"))
+    row("Wake word", s.get("wakeWord"))
+    recent = s.get("recent") or []
+    if recent:
+        print("\nHeld back recently:")
+        for r in recent[-20:]:
+            print("  %s  no %s  (%s)" % (r.get("at", "?")[11:19], r.get("what"), r.get("reason")))
+    return 0
+
+
 def main(argv):
+    if "--situation" in argv:
+        return situation()
     if "--version" in argv:
         print("Wren " + version())
         return 0
