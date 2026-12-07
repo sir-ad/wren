@@ -92,7 +92,8 @@ enum Etiquette {
             "unknownScreens": s.unknownScreens.map { ["key": $0.key, "name": $0.name] },
             "speech": speechBlock(unprompted: false) ?? "allowed",
             "unpromptedSpeech": speechBlock(unprompted: true) ?? "allowed",
-            "wakeWord": wakeWordBlock() ?? "on",
+            "wakeWord": wakeWordBlock() ?? (PowerPolicy.shared.tier >= .low ? "paused (\(PowerPolicy.shared.reason))" : "on"),
+            "power": PowerPolicy.shared.tier.label, "powerReason": PowerPolicy.shared.reason,
             "recent": recent.map { ["at": iso.string(from: $0.at), "what": $0.what, "reason": $0.reason] },
         ]
         if let p = s.presenting { obj["presenting"] = p }

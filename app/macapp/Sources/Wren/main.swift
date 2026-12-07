@@ -1480,6 +1480,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         situation.onChange = { [weak self] s in Etiquette.situation = s; self?.quietChanged() }
         situation.start()
+        PowerPolicy.shared.onChange = { [weak self] _ in self?.quietChanged() }
+        PowerPolicy.shared.start()
         // AutoMeet: join muted / leave when over / "can you hear me?" while you've just stepped away.
         let am = AutoMeet.shared
         am.meetingActive = { [weak self] in self?.meeting.active ?? false }
@@ -1528,15 +1530,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if TypedBrain.isAvailable { TypedBrain.prewarm(); wrenLog("typed brain: Apple on-device model ready") }
             else {
                 wrenLog("typed brain: unavailable (\(TypedBrain.unavailableReason ?? "?")); using Qwen")
-                if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
+                if LocalBrain.shared.isAvailable, PowerPolicy.shared.mayPrewarm { LocalBrain.shared.warmUp() }
             }
         }
         lock.onUnlock = { [weak self] away in
-            if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
+            // No 2.7 GB local model on unlock (it loaded 6 times on 2026-12-04, mostly for nothing): it loads when
+            // you start talking, and only on the charger (PowerPolicy.swift).
             guard let self else { return }
             self.screenLocked = false
             self.situation.refresh()        // screens and sound output may have changed while locked
-            self.prewarmClaude(after: 3)
+            if PowerPolicy.shared.mayPrewarm { self.prewarmClaude(after: 3) }
             WhisperServer.shared.warmUp()   // the first question after a break shouldn't pay the model load
             if !Silence.killed, !self.morningBriefing() { self.greet(awayFor: away) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.nudges.check() }
@@ -1644,7 +1647,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.setHeard(text)
         }
         let warmTimer = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
-            guard let self, (self.runner.warmAge ?? 0) > 25 * 60 else { return }
+            guard let self, PowerPolicy.shared.mayPrewarm, (self.runner.warmAge ?? 0) > 25 * 60 else { return }
             self.prewarmClaude(after: 0)   // keep memory and context fresh
         }
         warmTimer.tolerance = 60
@@ -1738,7 +1741,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard case .idle = state, whisperPath != nil else { fn.reset(); return }
         hud.releaseKeyboard()
         DictationEngine.warmUp()                 // Parakeet (Neural Engine) and its vocabulary booster, with whisper as the fallback
-        if polishDictation { TypedBrain.prewarm(); if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() } }
+        if polishDictation {
+            TypedBrain.prewarm()
+            // Qwen only where Apple's model can't polish, or on the charger.
+            if LocalBrain.shared.isAvailable, PowerPolicy.shared.mayPrewarm || !TypedBrain.isAvailable { LocalBrain.shared.warmUp() }
+        }
         dictTarget = NSWorkspace.shared.frontmostApplication
         WrenMic.inUse = true
         listener.setDeaf(true)          // keep the echo-cancelled mic open: no ~1 s restart, no clipped first word
@@ -2236,7 +2243,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NeuralVoice.shared.warmUp() // reload the voice while you talk if it idled out
             WhisperServer.shared.warmUp()
             TurnSTT.warmUp()
-            if LocalBrain.shared.isAvailable && !meeting.active { LocalBrain.shared.warmUp() }
+            if LocalBrain.shared.isAvailable && !meeting.active && PowerPolicy.shared.mayPrewarm { LocalBrain.shared.warmUp() }
             try recorder.start()
             state = .recording
             let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -2918,8 +2925,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updateListenerPause()
         statusItem.isVisible = !shareGuard.sharing || Etiquette.situation.presenting != nil
         let s = Etiquette.situation
-        quietItem.title = Etiquette.quietLine ?? ""
-        quietItem.isHidden = Etiquette.quietLine == nil
+        let power = PowerPolicy.shared
+        let line = Etiquette.quietLine
+            ?? (power.tier == .low && Listener.enabled ? "Wake word paused: \(power.reason) · hold Right ⌥ to talk" : nil)
+        quietItem.title = line ?? ""
+        quietItem.isHidden = line == nil
         screenMineItem.title = s.unknownScreens.first.map { "“\($0.name)” is my own screen (not a projector)" } ?? ""
         screenMineItem.isHidden = s.unknownScreens.isEmpty
         skipMeetingItem.title = s.roomMeeting.map { "I'm not in “\($0.title)”" } ?? ""
@@ -2946,6 +2956,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateListenerPause() {
         let pause = !Listener.enabled || Silence.killed || Silence.muted || Etiquette.wakeWordBlock() != nil
+            || PowerPolicy.shared.tier >= .low        // battery under 20%, Low Power Mode, hot, display asleep
         listener.setPaused(pause)
         listener.setDeaf(fn.active)     // dictation: same mic stream, no wake word
     }
@@ -3179,7 +3190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WhisperServer.shared.warmUp(); TurnSTT.warmUp()   // load while you're still talking, not after
             // Not while locked: a locked turn never uses the 3 GB local model, yet a false wake on the locked Mac kept it
             // loaded for 20 minutes (2026-11-23 05:19).
-            if LocalBrain.shared.isAvailable, !screenLocked { LocalBrain.shared.warmUp() }
+            if LocalBrain.shared.isAvailable, !screenLocked, PowerPolicy.shared.mayPrewarm { LocalBrain.shared.warmUp() }
             captureContext()
             hud.beginTurn(heard: "")
             state = .recording   // the notch chimes and shows "Listening"

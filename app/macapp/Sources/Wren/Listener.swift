@@ -261,6 +261,9 @@ final class Listener {
     private var spotStart = Date(), spotLoud = Date(), spotCooldown = Date.distantPast
     private var preroll: [Int16] = []
     private var wrenTalking = false
+    /// When the worker's voice detector last heard speech (spotQueue). The spotter starts only then: on any
+    /// sound over -48 dBFS it ran Apple's recogniser through music, typing and fans (~10% of a core).
+    private var lastSpeech = Date.distantPast
 
     private func spot(_ samples: [Int16]) {
         guard Self.spotEnabled, !paused, !deaf, !wrenTalking, Date() > spotCooldown else {
@@ -275,8 +278,9 @@ final class Listener {
         let now = Date()
         if !spotActive {
             preroll += samples
-            if preroll.count > 9600 { preroll.removeFirst(preroll.count - 9600) }     // 0.6 s before the sound
-            guard loud else { return }
+            // 1 s before the sound: the worker's "speech" arrives ~0.2–0.3 s after the voice starts.
+            if preroll.count > 16000 { preroll.removeFirst(preroll.count - 16000) }
+            guard loud, now.timeIntervalSince(lastSpeech) < 1.5 else { return }
             spotter.begin()
             spotter.feed(preroll)
             preroll.removeAll(keepingCapacity: true)
@@ -350,6 +354,7 @@ final class Listener {
             let ev: Event?
             switch kind {
             case "near": DispatchQueue.main.async { self.lastNear = Date() }; ev = nil
+            case "speech": spotQueue.async { self.lastSpeech = Date() }; ev = nil
             case "wake": ev = .wake(score: d(1), voice: d(2))
             case "rejected": ev = .rejected(voice: d(1))
             case "level": ev = .level(CGFloat(max(0, d(1))))

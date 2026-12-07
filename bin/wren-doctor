@@ -141,6 +141,9 @@ def situation():
     row("Calendar meeting", ("%s (until %s)" % (cal.get("title"), cal.get("end"))) if cal else "none")
     row("Sound out of", "%s (%s)" % (s.get("output") or "?", "private" if s.get("outputPrivate") else "the room"))
     row("Screen locked", "yes" if s.get("locked") else "no")
+    if s.get("power"):
+        why = s.get("powerReason", "")
+        row("Power", s.get("power") + ("" if not why or why == s.get("power") else " (%s)" % why))
     for sc in s.get("unknownScreens") or []:
         row("Unknown screen", "%s  [%s]  (menu → “… is my own screen” if it's your monitor)" % (sc.get("name"), sc.get("key")))
     print()

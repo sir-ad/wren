@@ -246,7 +246,9 @@ struct MuseMarkView: View {
     @State private var hover = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering || Motion.reduce)) { tl in
+        // Idle and not hovered: a still mark. It sits beside your writing for hours; breathing at 30 fps the
+        // whole time cost more than everything else Muse does. It moves when it thinks, has ideas or is pointed at.
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: Muse.rendering || Motion.reduce || (model.state == .idle && !hover))) { tl in
             let t = Muse.rendering || Motion.reduce ? 1.3 : tl.date.timeIntervalSinceReferenceDate
             Canvas { ctx, size in
                 Self.draw(ctx, size: size, t: t, model: model, hover: hover)

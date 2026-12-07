@@ -153,6 +153,38 @@ def user_active():
         return True
 
 
+def low_power():
+    """Battery under 20% or Low Power Mode (the app's PowerPolicy "low" tier). Fails closed to False."""
+    try:
+        batt = subprocess.run(["/usr/bin/pmset", "-g", "batt"], capture_output=True, text=True, timeout=5).stdout
+        if "Battery Power" in batt:
+            m = re.search(r"(\d+)%", batt)
+            if m and int(m.group(1)) < 20:
+                return True
+        conf = subprocess.run(["/usr/bin/pmset", "-g"], capture_output=True, text=True, timeout=5).stdout
+        return bool(re.search(r"^\s*lowpowermode\s+1\s*$", conf, re.M))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+BACKGROUND_EVERY = timedelta(minutes=10)
+BACKGROUND_STAMP = os.path.join(DIR, "background-checked")
+
+
+def background_due(n):
+    """The radar and knowledge checks start two more Python processes each: every 10 minutes is plenty
+    (they work on 2 h and weekly schedules), not every minute."""
+    try:
+        last = datetime.fromtimestamp(os.path.getmtime(BACKGROUND_STAMP), n.tzinfo)
+        if n - last < BACKGROUND_EVERY:
+            return False
+    except OSError:
+        pass
+    with open(BACKGROUND_STAMP, "w"):
+        pass
+    return True
+
+
 def card(*args):
     subprocess.run([CARD, *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
 
@@ -540,8 +572,9 @@ def tick():
             note_prep_try(m["id"], n)
             spawn(["/usr/bin/python3", "-I", os.path.abspath(__file__), "_prep", json.dumps(m)])
     debrief_after_meetings(meetings, n)
-    learn_if_due(n)
-    radar_if_due()
+    if background_due(n) and not low_power():   # meeting countdowns and prep above still run on low battery
+        learn_if_due(n)
+        radar_if_due()
     # forget yesterday's prep marks
     with file_lock("preflight-prepped"):
         prepped = read_json(PREPPED, {})
