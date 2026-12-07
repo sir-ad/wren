@@ -192,9 +192,10 @@ enum Router {
         // Small talk.
         if has(#"^(tell me a joke|are you there)\b"#), t.count < 80 { return .local("small talk") }
 
-        // Transforming the text you selected.
-        if let sel = context.selection, !sel.isEmpty,
-           has(#"\b(rewrite|rephrase|reword|summari[sz]e|shorten|condense|expand|translate|proofread|fix (the )?(grammar|spelling|tone)|make (it|this|that) (more )?(formal|casual|polite|concise|friendly|clearer|shorter)|explain|tl;?dr|simplify|bullet)\b"#) {
+        // Transforming a short passage of prose you selected. Not "explain", not code and not long passages:
+        // that's where a 4B model answers confidently and wrongly (ModelRouter sends those to Opus instead).
+        if let sel = context.selection, !sel.isEmpty, sel.count <= 600, !ModelRouter.looksLikeCode(sel),
+           has(#"\b(rewrite|rephrase|reword|summari[sz]e|shorten|condense|expand|translate|proofread|fix (the )?(grammar|spelling|tone)|make (it|this|that) (more )?(formal|casual|polite|concise|friendly|clearer|shorter)|tl;?dr|simplify|bullet)\b"#) {
             return .local("selected text")
         }
 

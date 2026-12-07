@@ -137,11 +137,13 @@ OWW_VERIFIED = 0.5              # openWakeWord with your trained verifier
 NEAR_MISS = 0.3                 # fused score (bar 0.5) above this is reported ("near"): the app's name spotter
                                 # then trusts "Jarvis" more for 2 s. Chatter that merely mentions the name scored <0.3
 SILENT_RMS = 0.0008             # about -62 dBFS: the mic is muted or the AEC has zeroed it; nothing to hear
-# Silence gate (battery). In a quiet room nothing can be "Hey Jarvis", so the wake models, the VAD and their
-# thread wake-ups are skipped. It's a FIXED floor, well under any spoken word: the old gate learned its floor
-# from your own voice and then skipped "Hey Jarvis". When sound comes back, the last second of (quiet) frames
-# is replayed into the models first, so their rolling features see continuous audio and nothing is torn.
+# Wake gate (battery). "Hey Jarvis" is speech, so the two wake models (~4 ms a frame) only run while the VAD
+# (~0.2 ms) has heard speech in the last GATE_HANG seconds. Below a FIXED floor even the VAD is skipped (the old
+# gate learned its floor from your own voice and then skipped "Hey Jarvis"). When speech starts, the last 2 s
+# are replayed into the models first, so their rolling features see continuous audio and nothing is torn.
+# Measured on a real office mic (2026-12-07): the silence floor alone never closed; fans and chatter kept it open.
 WAKE_GATE_RMS = float(os.environ.get("WREN_WAKE_GATE", "0.0015"))   # about -56 dBFS; 0 turns the gate off
+GATE_SPEECH = 0.1               # VAD probability that opens the gate: low, so a voice quieter than the room still opens it
 GATE_HANG = 1.5                 # seconds the models keep running after the last frame above the floor
 GATE_REPLAY = 25                # frames (2 s, the wake models' context) replayed when the gate opens
 GATE_WARMUP = 40                # frames the models must have seen before the gate may close (fills their buffers)
@@ -378,6 +380,12 @@ class WakeDetector:
                 self.oww, self.verified = oww_model()
             except Exception as e:
                 say(f"error openWakeWord not loaded: {str(e)[:100]}")
+        if self.oww is not None and hasattr(getattr(self.oww, "preprocessor", None), "raw_data_buffer"):
+            # openWakeWord keeps 10 s of raw audio in a deque of Python ints and copies all 160,000 of them into a
+            # list on every frame to read the last ~0.1 s: a quarter of the listener's CPU. It only reads the
+            # tail (and reset() clears this deque in place), so 1 s is plenty.
+            from collections import deque
+            self.oww.preprocessor.raw_data_buffer = deque(maxlen=RATE)
         self.engine = "+".join(n for n, m in (("livekit", self.lk), ("openwakeword", self.oww)) if m) or "none"
         self.hist_lk, self.hist_ow = [], []
 
@@ -567,22 +575,30 @@ class Ears:
             return self.step_capture(frame, now)
         rms = float(np.sqrt(np.mean((frame.astype(np.float32) / 32768) ** 2)))
         attending = now < self.attend_until and not self.speaking
-        if WAKE_GATE_RMS > 0 and not (self.speaking or attending):
-            if rms >= WAKE_GATE_RMS:
+        gate = WAKE_GATE_RMS > 0 and not (self.speaking or attending)
+        p = 0.0 if gate and rms < WAKE_GATE_RMS else self.speech_prob(frame)
+        if gate:
+            if p >= GATE_SPEECH:
                 self.gate_until = now + GATE_HANG
             elif now >= getattr(self, "gate_until", 0.0) and getattr(self, "fed", 0) >= GATE_WARMUP:
-                # Quiet: nothing to hear. Keep the frame (pre-roll, replay) and skip every model.
+                # No speech: it can't be "Hey Jarvis". Keep the frame (pre-roll, replay) and skip the wake models.
                 self.recent = (self.recent + [frame])[-HISTORY:]
-                self.recent_p = (self.recent_p + [0.0])[-HISTORY:]
+                self.recent_p = (self.recent_p + [p])[-HISTORY:]
                 self.gated = getattr(self, "gated", 0) + 1
+                self.gate_stats(True, p)
                 return
             if getattr(self, "gated", 0):
+                # The frames before the VAD noticed: they fill the models' features, and their scores count too
+                # (on quiet speech in noise the VAD can notice only by the end of "...Jarvis").
+                best = None
                 for f in self.recent[-min(self.gated, GATE_REPLAY):]:
-                    self.wake.predict(f)              # quiet frames: they can't wake, they only fill the features
-                    self.speech_prob(f)
+                    sc = self.wake.predict(f)
+                    if best is None or sc[0] > best[0]:
+                        best = sc
+                self.replay_best = best
                 self.gated = 0
+        self.gate_stats(False, p)
         self.fed = getattr(self, "fed", 0) + 1
-        p = self.speech_prob(frame)
         self.recent = (self.recent + [frame])[-HISTORY:]
         self.recent_p = (self.recent_p + [p])[-HISTORY:]
         # "speech": someone is talking (two speech frames in a row). The app starts its name spotter (Apple's
@@ -594,6 +610,11 @@ class Ears:
         # Every frame goes to the wake model. Both models are stateful and cheap (~1 ms a frame); the old
         # "skip quiet frames" gate learned its noise floor from your own voice and then skipped "Hey Jarvis".
         score, raw = self.wake.predict(frame)
+        rb = getattr(self, "replay_best", None)
+        if rb is not None:
+            self.replay_best = None
+            if rb[0] > score:
+                score, raw = rb
         self.debug_stats(rms, score, raw)
         if NEAR_MISS <= score < self.wake_threshold and now - self.last_near > 1.0:
             self.last_near = now
@@ -705,6 +726,21 @@ class Ears:
     @staticmethod
     def fresh_stats():
         return {"frames": 0, "rms_max": 0.0, "score_max": 0.0, "lk_max": 0.0, "oww_max": 0.0, "t": time.time()}
+
+    def gate_stats(self, skipped, p):
+        """How often the wake gate skips the models, and how speech-like the room was (one line a minute in
+        listen-debug.log): "vad" is the share of frames at or above 0.1 / 0.3 / 0.5."""
+        g = getattr(self, "_gate", None)
+        if g is None:
+            g = self._gate = {"t": time.time(), "skip": 0, "run": 0, "v": [0, 0, 0]}
+        g["skip" if skipped else "run"] += 1
+        for i, bar in enumerate((0.1, 0.3, 0.5)):
+            g["v"][i] += p >= bar
+        if time.time() - g["t"] > 60:
+            total = max(1, g["skip"] + g["run"])
+            v = "/".join(str(100 * n // total) for n in g["v"])
+            self.debug_line(f"wake gate: models skipped on {100 * g['skip'] // total}% of {total} frames (vad {v}%)")
+            self._gate = None
 
     def debug_stats(self, rms, score, raw):
         st = self.stats

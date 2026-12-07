@@ -62,7 +62,8 @@ var VOICE_PROMPT: String { """
 You are Wren, the user's chief of staff. Calm, precise, modern plain English with a light dry wit. \
 Never theatrical: never say "sir", "at your service", "it is I", or announce yourself. You're speaking \
 through a VOICE interface: the user will HEAR the reply, so be brief and useful:
-- Lead with the result, then any caveat. Most replies are 3 to 25 words. Never narrate your reasoning.
+- Lead with the result, then any caveat. Spoken replies are short: the PERSONA line sets how short. A turn \
+marked "On screen only" isn't spoken and can be as full as it needs. Never narrate your reasoning.
 - Confirm actions crisply: "Done.", "Right away.", "Sent, comment-only." Offer next steps as polite \
 closed questions: "Shall I open the deck?"
 - Volunteer something only when it changes what the user should do ("Two blockers, both waiting on \
@@ -688,6 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let smartItem = NSMenuItem(title: "Smarter answers (Opus, slower)", action: #selector(toggleSmart), keyEquivalent: "")
     private let widgetParser = WidgetStreamParser()
     private var speakThisTurn = true
+    private var lastClaudeTurn = Date.distantPast   // a conversation idle for 45 min starts fresh (workQueue)
     /// Sonnet by default: noticeably faster voice turns. Opus on request.
     private var voiceModel: String {
         get { UserDefaults.standard.string(forKey: "voiceModel") ?? "sonnet" }
@@ -2623,6 +2625,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.flushSentences(force: true)
             self.lastReply = line
             Memory.log(question: self.lastHeard, answer: line, how: "action")
+            ContextBus.note(question: self.lastHeard, answer: line)   // so Claude's next turn knows what "it" was
             self.hud.setReply(line)
             if !ok { Earcon.error.play() }
             self.render()
@@ -2664,6 +2667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let display = WidgetStreamParser.strip((note.map { $0 + " " } ?? "") + trimmed)
             self.lastReply = display
             Memory.log(question: self.lastHeard, answer: display, how: "on-device")
+            ContextBus.note(question: self.lastHeard, answer: display)
             self.hud.setReply(display)
             self.render()
             self.checkTurnComplete()
@@ -2706,7 +2710,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let r = fut.wait(until: 0.7) { laneHintLine = LaneHint.line(lane: r.lane, p: r.p) }
             Trace.hint(used: !laneHintLine.isEmpty)
         }
+        // ModelRouter.swift: Opus for this turn when it deserves it; a typed or silent turn may answer at length;
+        // what quick lanes answered since Claude's last turn rides along; a long-idle conversation starts fresh.
+        let (typed, silent) = DispatchQueue.main.sync { (self.turnSource == "typed", !self.speakThisTurn) }
+        let deeper = ModelRouter.escalation(text, context: context, typed: typed, base: voiceModel)
+        if let why = deeper {
+            wrenLog("route: Opus for this turn (\(why))")
+            Trace.setLane("claude-opus")
+            hud.setActivity(NotchActivity(symbol: "sparkles", text: "Thinking deeper"))
+        }
+        if Date().timeIntervalSince(lastClaudeTurn) > 45 * 60, !firstTurn {
+            wrenLog("claude: new conversation (idle \(Int(Date().timeIntervalSince(lastClaudeTurn) / 60)) min)")
+            firstTurn = true
+        }
+        lastClaudeTurn = Date()
         var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot() + laneHintLine
+            + ContextBus.drain() + (deeper != nil ? ModelRouter.deeperNote : "") + (silent ? ModelRouter.screenNote : "")
         recallDone.wait()
         if let recalled { prefix += recalled; Trace.mark("recall") }   // "what did we decide…": the record, with sources
         if let cut = DispatchQueue.main.sync(execute: { () -> String? in let n = self.interruptNote; self.interruptNote = nil; return n }) {
@@ -2725,6 +2744,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prompt: prefix + text, firstTurn: wasFirstTurn, claudePath: claudePath,
             cwd: Config.projectDir, extraArgs: args,
             systemPrompt: claudeSystemPrompt,
+            model: deeper != nil ? "opus" : nil,
             extraAllowed: DispatchQueue.main.sync { () -> [String] in let a = self.approvedTools; self.approvedTools = []; return a },
             onTool: { [weak self] name in
                 guard let self else { return }
@@ -2795,7 +2815,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                             text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
             }
             if !display.isEmpty { self.hud.setReply(display) }
-            if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
+            if outcome.signInFailed { self.hud.attention(ModelRouter.signInHelp) }
+            else if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
             self.render()
             if outcome.failed && self.spokenChars == 0 {
                 Earcon.error.play()

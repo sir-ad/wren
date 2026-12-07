@@ -22,6 +22,8 @@ final class ClaudeRunner {
         var denials: [(tool: String, detail: String)] = []
         /// Tokens and cost reported by Claude Code for this turn.
         var usage: Usage? = nil
+        /// Claude Code couldn't sign in (expired OAuth, bad key, no credit): `text` is empty, not the error.
+        var signInFailed = false
     }
     struct Usage { var input = 0, cacheRead = 0, cacheWrite = 0, output = 0, costUSD = 0.0 }
 
@@ -32,6 +34,8 @@ final class ClaudeRunner {
         let signature: String
         let born = Date()
         var turns = 0
+        /// The model this session answers with now (`set_model` changes it per turn; ModelRouter.swift).
+        var model: String?
         /// Claude Code's `total_cost_usd` is the running total for this process, not this turn.
         var costSoFar = 0.0
         var sink: ((Data) -> Void)?
@@ -55,6 +59,21 @@ final class ClaudeRunner {
     private let lock = NSLock()
     static let maxAge: TimeInterval = 2 * 3600
     static let maxTurns = 60
+    /// A voice turn that hasn't finished in 5 minutes is stuck (it used to wait 30). Long work goes to wren-run.
+    static let turnTimeout: TimeInterval = 300
+
+    /// The `--model` value in the args (the app's answer model).
+    static func baseModel(_ args: [String]) -> String? {
+        if let i = args.firstIndex(of: "--model"), i + 1 < args.count { return args[i + 1] }
+        return args.first { $0.hasPrefix("--model=") }.map { String($0.dropFirst(8)) }
+    }
+
+    private static func withModel(_ args: [String], _ model: String?) -> [String] {
+        guard let model else { return args }
+        var a = args.filter { !$0.hasPrefix("--model=") }
+        if let i = a.firstIndex(of: "--model"), i + 1 < a.count { a[i + 1] = model } else { a += ["--model", model] }
+        return a
+    }
 
     var isRunning: Bool { lock.lock(); defer { lock.unlock() }; return turnActive }
 
@@ -132,6 +151,7 @@ final class ClaudeRunner {
             if line.hasPrefix("Error") { wrenLog("claude stderr: " + line) }
         }
         let s = Session(p: p, input: input.fileHandleForWriting, out: out, signature: sig)
+        s.model = Self.baseModel(extraArgs)
         out.fileHandleForReading.readabilityHandler = { [weak s] h in
             let d = h.availableData
             guard let s else { return }
@@ -173,8 +193,10 @@ final class ClaudeRunner {
     // MARK: A turn
 
     /// Blocking — call on a background queue. `onDelta` fires with raw streamed text chunks.
+    /// `model`: this turn only (an escalation to Opus); nil = the app's answer model from `--model`.
     func run(prompt: String, firstTurn: Bool, claudePath: String, cwd: String,
              extraArgs: [String], systemPrompt: String,
+             model: String? = nil,
              extraAllowed: [String] = [],
              onTool: @escaping (String) -> Void = { _ in },
              onDelta: @escaping (String) -> Void) -> Outcome {
@@ -183,7 +205,7 @@ final class ClaudeRunner {
             lock.lock(); turnActive = true; turnId += 1; lock.unlock()
             defer { lock.lock(); turnActive = false; lock.unlock() }
             return runOneShot(prompt: prompt, firstTurn: false, claudePath: claudePath, cwd: cwd,
-                              extraArgs: extraArgs + ["--allowedTools", extraAllowed.joined(separator: " ")],
+                              extraArgs: Self.withModel(extraArgs, model) + ["--allowedTools", extraAllowed.joined(separator: " ")],
                               systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
         }
         if firstTurn {   // a new conversation never inherits a used session (a fresh pre-warmed one is fine)
@@ -197,7 +219,17 @@ final class ClaudeRunner {
         guard let s = ensureSession(continueSession: !firstTurn, claudePath: claudePath, cwd: cwd,
                                     extraArgs: extraArgs, systemPrompt: systemPrompt) else {
             return runOneShot(prompt: prompt, firstTurn: firstTurn, claudePath: claudePath, cwd: cwd,
-                              extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
+                              extraArgs: Self.withModel(extraArgs, model), systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
+        }
+
+        // This turn's model: switch the live session (Claude Code handles stdin in order, so the switch lands
+        // before the message). "default" doesn't switch back, so the way back names the base model.
+        if let want = model ?? Self.baseModel(extraArgs), want != s.model {
+            if s.write(["type": "control_request", "request_id": "wren-model-\(UUID().uuidString.prefix(6))",
+                        "request": ["subtype": "set_model", "model": want]]) {
+                wrenLog("claude: model → \(want) for this turn")
+                s.model = want
+            }
         }
 
         let parser = StreamParser(onTool: onTool, onDelta: onDelta)
@@ -214,7 +246,8 @@ final class ClaudeRunner {
         s.turns += 1
         let sent = s.write(["type": "user", "message": ["role": "user", "content": prompt]])
         if !sent { end() }
-        let ok = finished.wait(timeout: .now() + 1800) == .success
+        let ok = finished.wait(timeout: .now() + Self.turnTimeout) == .success
+        if !ok { wrenLog("claude: turn timed out after \(Int(Self.turnTimeout)) s") }
         s.sinkLock.lock(); s.sink = nil; s.sinkLock.unlock()
         parser.flush()
 
@@ -222,11 +255,15 @@ final class ClaudeRunner {
         let died = !s.alive
         if !ok, s.alive { s.p.terminate() }
         let text = parser.result ?? parser.streamed
+        if ModelRouter.signInFailure(text) {
+            wrenLog("claude: sign-in failed (\(text.prefix(80)))")
+            return Outcome(text: "", cancelled: false, failed: true, signInFailed: true)
+        }
         // The session died before answering anything: retry once as a one-shot (not after a cancel).
         if !wasCancelled, text.isEmpty, (died || !sent) {
             wrenLog("claude: session ended mid-turn, retrying one-shot")
             return runOneShot(prompt: prompt, firstTurn: false, claudePath: claudePath, cwd: cwd,
-                              extraArgs: extraArgs, systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
+                              extraArgs: Self.withModel(extraArgs, model), systemPrompt: systemPrompt, onTool: onTool, onDelta: onDelta)
         }
         // The session's result line reports cumulative cost: charge this turn only the increase
         // (adding the running total every turn inflated daily spend about 7×, e.g. $14.82 for ~$2 on 2026-11-22).
@@ -264,7 +301,7 @@ final class ClaudeRunner {
         }
         lock.lock(); oneShot = p; let c = cancelledFlag; lock.unlock()
         if c { p.terminate() }
-        let ok = finished.wait(timeout: .now() + 1800) == .success
+        let ok = finished.wait(timeout: .now() + Self.turnTimeout) == .success
         if p.isRunning {   // result arrived; let the CLI shut down in the background
             DispatchQueue.global(qos: .utility).async { p.waitUntilExit()
                 out.fileHandleForReading.readabilityHandler = nil; err.fileHandleForReading.readabilityHandler = nil }
@@ -276,6 +313,10 @@ final class ClaudeRunner {
         parser.flush()
         lock.lock(); oneShot = nil; let wasCancelled = cancelledFlag; lock.unlock()
         let text = parser.result ?? parser.streamed
+        if ModelRouter.signInFailure(text) {
+            wrenLog("claude: sign-in failed (\(text.prefix(80)))")
+            return Outcome(text: "", cancelled: false, failed: true, signInFailed: true)
+        }
         let failed = !wasCancelled && text.isEmpty && (!p.isRunning ? p.terminationStatus != 0 : !ok)
         return Outcome(text: text, cancelled: wasCancelled, failed: failed, denials: parser.denials, usage: parser.usage)
     }
