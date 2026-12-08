@@ -4,7 +4,10 @@
 //     listens, ion while it thinks or speaks, amber while an agent waits on you. Tap it to open the bar.
 //   • The bar: "Hold to talk" and the ContextActions for the app in front (summarise this page, draft a reply,
 //     rewrite the selection, join the meeting about to start, the agent that needs you…). It follows the
-//     front app while it's open; the Wren key closes it. During an answer it shows Stop.
+//     front app while it's open; the Wren key closes it.
+//   • While you talk, dictate or Wren answers: one line of what it hears, writes down or says (newest words
+//     first), and Stop during an answer. If the bar was closed it opens for that and closes after (setting
+//     `touchBar.live`), except in a call (the call app's mute key lives there). Never while presenting.
 //
 // A bar outside our own window needs the private DFR calls (what MTMR and Pock use). They're looked up at run
 // time (`responds(to:)`, `dlsym`), so a macOS without them simply gets no Touch Bar: never a crash. On by
@@ -14,6 +17,7 @@
 // polls, and nothing on the bar animates. Every action opens, asks or drafts (ContextActions.swift).
 
 import AppKit
+import Combine
 import IOKit
 
 final class TouchBarStrip: NSObject, NSTouchBarDelegate {
@@ -25,6 +29,11 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
     var talk: (Bool) -> Void = { _ in }
 
     static var enabled: Bool { UserDefaults.standard.object(forKey: "touchBar.enabled") as? Bool ?? hasTouchBar }
+    /// The bar opens on its own for a turn or a dictation (and closes after).
+    static var live: Bool { UserDefaults.standard.object(forKey: "touchBar.live") as? Bool ?? true }
+    /// The line's width on the bar: room for a phrase, and still room for Stop or Listening beside it (about 636 pt
+    /// is free between ✕ and the Control Strip; at 620 the bar dropped Stop).
+    private static let tickerWidth: ClosedRange<CGFloat> = 160...460
 
     private let stripID = NSTouchBarItem.Identifier("io.github.sir-ad.wren.strip")
     private let keyPrefix = "io.github.sir-ad.wren.key."
@@ -37,6 +46,12 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
     private var generation = 0
     private var visible: NSKeyValueObservation?
     private var toggleObserver: NSObjectProtocol?
+    private var transient = false                 // opened for this turn or dictation, not by you
+    private var tickerField: NSTextField?
+    private var tickerPending = false
+    private var heard = "", reply = ""
+    private var dictated: [Int: String] = [:]     // dictation phrases by index (a phrase can be replaced)
+    private var subs: [AnyCancellable] = []
 
     // MARK: lifecycle
 
@@ -78,14 +93,73 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
         lastScene = s
         tintStrip(s)
         // Never rebuild under a finger (the release would be lost). isOpen also restores the key after ✕.
-        guard isOpen, !holding else { return }
+        guard !holding else { return }
+        let busy = s.turn != .idle && !s.presenting && Self.live
+        if !isOpen {
+            // Not in a call: Zoom and Teams keep mute and camera on the bar, and a bar that opens by itself would
+            // cover them. (Opened by you, it still shows the line.)
+            guard busy, s.call == nil else { return }
+            transient = true
+        } else if transient && !busy {
+            close(); return
+        }
         let next = ContextActions.actions(for: s)
         if next != shown { present(next) }
+        updateTicker()
+    }
+
+    // MARK: the line
+
+    /// What you say (live captions) and what Wren answers (streaming), from the notch's model.
+    func watch(_ model: NotchModel) {
+        subs = [
+            model.$heard.sink { [weak self] t in self?.heard = t; self?.updateTicker() },
+            model.$reply.sink { [weak self] t in self?.reply = t; self?.updateTicker() },
+        ]
+    }
+
+    /// Dictation: a new take, then each phrase as the stream finishes (or replaces) it. Any thread.
+    func dictationBegan() { DispatchQueue.main.async { self.dictated = [:]; self.updateTicker() } }
+    func dictationPhrase(_ i: Int, _ text: String) {
+        DispatchQueue.main.async { self.dictated[i] = text; self.updateTicker() }
+    }
+
+    /// At most about eight updates a second, however fast the answer streams.
+    private func updateTicker() {
+        guard tickerField != nil, !tickerPending else { return }
+        tickerPending = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            guard let self else { return }
+            self.tickerPending = false
+            self.tickerField?.stringValue = self.tickerText()
+        }
+    }
+
+    private func tickerText() -> String {
+        let said = dictated.keys.sorted().compactMap { dictated[$0] }.joined(separator: " ")
+        switch lastScene?.turn ?? .idle {
+        case .dictating: return Self.oneLine(said, else: "Listening…")
+        case .listening: return Self.oneLine(heard, else: "Listening…")
+        case .thinking: return Self.oneLine(reply.isEmpty ? heard : reply, else: "Thinking…")
+        case .speaking: return Self.oneLine(reply, else: "…")
+        case .idle: return ""
+        }
+    }
+
+    /// One line, markdown marks dropped, the newest words kept (the label truncates at the head).
+    static func oneLine(_ s: String, else fallback: String) -> String {
+        let flat = s.replacingOccurrences(of: #"[#*`_>|]+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+        return flat.isEmpty ? fallback : String(flat.suffix(200))
     }
 
     private var isOpen: Bool {
         // Closed by ✕ (or another app's bar): macOS also took the Wren key out of the Control Strip, so put it back.
-        if let b = bar, !b.isVisible { bar = nil; shown = []; visible = nil; DFR.setStripPresence(stripID, true); releaseHold() }
+        if let b = bar, !b.isVisible {
+            bar = nil; shown = []; visible = nil; tickerField = nil; transient = false
+            DFR.setStripPresence(stripID, true); releaseHold()
+        }
         return bar != nil
     }
 
@@ -94,6 +168,7 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
         switch s.turn {
         case .listening: color = NSColor(HUDColor.State.listening)
         case .thinking, .speaking: color = NSColor(HUDColor.primary)
+        case .dictating: color = NSColor(HUDColor.State.dictation)
         case .idle: color = s.agents.contains(where: \.needsYou) && !s.presenting ? NSColor(HUDColor.State.attention) : nil
         }
         stripButton?.bezelColor = color
@@ -102,7 +177,7 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
     // MARK: the bar
 
     @objc private func stripTapped() {
-        if isOpen { close() } else { present(ContextActions.actions(for: ContextFeed.shared.current)) }
+        if isOpen { close() } else { transient = false; present(ContextActions.actions(for: ContextFeed.shared.current)) }
     }
 
     /// One bar, its keys swapped in place: presenting a second bar stacks it on the first, and closing the top
@@ -129,7 +204,7 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
     func close() {
         guard let b = bar else { return }
         DFR.dismiss(b)
-        bar = nil; shown = []; visible = nil
+        bar = nil; shown = []; visible = nil; tickerField = nil; transient = false
         DFR.setStripPresence(stripID, true)        // dismissing takes the Wren key out of the Control Strip
         releaseHold()
     }
@@ -138,6 +213,17 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
         let id = String(identifier.rawValue.dropFirst(keyPrefix.count).drop(while: { $0 != "." }).dropFirst())
         guard let action = shown.first(where: { $0.id == id }) else { return nil }
         let item = NSCustomTouchBarItem(identifier: identifier)
+        if action.kind == .ticker {
+            let label = NSTextField(labelWithString: tickerText())
+            label.lineBreakMode = .byTruncatingHead
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.tickerWidth.lowerBound).isActive = true
+            label.widthAnchor.constraint(lessThanOrEqualToConstant: Self.tickerWidth.upperBound).isActive = true
+            tickerField = label
+            item.view = label
+            item.visibilityPriority = .low            // if space runs out, the line goes, never Stop
+            return item
+        }
         let button = NSButton(title: action.title, image: Self.symbol(action.symbol), target: self, action: #selector(keyTapped(_:)))
         button.imagePosition = .imageLeading
         button.identifier = NSUserInterfaceItemIdentifier(id)
@@ -147,6 +233,7 @@ final class TouchBarStrip: NSObject, NSTouchBarDelegate {
         case .accent: button.bezelColor = NSColor(HUDColor.primary).withAlphaComponent(0.55)
         case .attention: button.bezelColor = NSColor(HUDColor.State.attention).withAlphaComponent(0.7)
         }
+        if action.kind == .stop { item.visibilityPriority = .high }
         if action.kind == .talk {
             // Hold to talk: press starts recording, release sends it (a gesture, so a tap doesn't also fire).
             button.action = nil
@@ -253,5 +340,41 @@ private enum DFR {
     static func dismiss(_ bar: NSTouchBar) {
         let cls = NSTouchBar.self as AnyObject
         if cls.responds(to: dismissSel) { _ = cls.perform(dismissSel, with: bar) }
+    }
+}
+
+// MARK: - Preview
+
+/// `Wren --touch-bar-preview`: the Touch Bar's gallery. Plays a dictation, a question and an answer on the real
+/// bar with fixed text (quit the running Wren first: both would own the Wren key), then exits. Capture it with
+/// `screencapture -b` while it plays.
+extension TouchBarStrip {
+    static var previewRequested: Bool { CommandLine.arguments.contains("--touch-bar-preview") }
+
+    static func preview() {
+        let t = shared, m = NotchModel()
+        t.start()
+        guard t.stripItem != nil else { print("touch bar preview: no Touch Bar here"); exit(1) }
+        t.watch(m)
+        func scene(_ turn: ActionScene.Turn) -> ActionScene { ActionScene(bundle: "com.apple.Notes", turn: turn) }
+        let steps: [(TimeInterval, String, () -> Void)] = [
+            (0, "dictating", { t.dictationBegan(); t.refresh(scene(.dictating)) }),
+            (0.5, "", { t.dictationPhrase(0, "Send Priya the payroll summary") }),
+            (2.5, "dictating · two phrases", { t.dictationPhrase(1, "and copy the finance channel before Friday") }),
+            (4.5, "listening", { m.heard = "What's left on the payroll release"; t.refresh(scene(.listening)) }),
+            (6.5, "thinking", { t.refresh(scene(.thinking)) }),
+            (8.5, "speaking", {
+                m.reply = "Two things are left: the **tax table** update, which Leo ships Thursday, and sign-off from finance."
+                t.refresh(scene(.speaking))
+            }),
+            (10.5, "idle · closes", { t.refresh(scene(.idle)) }),
+            (12.5, "", { t.stop(); exit(0) }),
+        ]
+        for (at, name, f) in steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                if !name.isEmpty { print("touch bar preview: \(name)") }
+                f()
+            }
+        }
     }
 }

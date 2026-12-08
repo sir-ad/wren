@@ -12,7 +12,7 @@ enum ContextChips {
     static func chips(_ actions: [ContextAction]) -> [ContextAction] {
         actions.filter { a in
             switch a.kind {
-            case .talk, .stop: return false
+            case .talk, .stop, .ticker: return false
             case .ask, .agent, .join, .teleprompter: return true
             }
         }
@@ -88,7 +88,7 @@ struct ContextChip: View {
         case .agent: return "Open the agent's terminal"
         case .join: return "Open the meeting link"
         case .teleprompter: return "Show or hide the teleprompter"
-        case .talk, .stop: return action.title
+        case .talk, .stop, .ticker: return action.title
         }
     }
 }

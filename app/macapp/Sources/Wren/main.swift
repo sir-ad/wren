@@ -723,6 +723,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home)
         if IslandGallery.requested { IslandGallery.show(); return }
+        if TouchBarStrip.previewRequested { TouchBarStrip.preview(); return }   // the Touch Bar's gallery
         if let dir = Welcome.galleryDir { Task { @MainActor in Welcome.renderGallery(to: dir) }; return }   // Welcome.swift   // v7 S2: `Wren --island-gallery` opens a capturable gallery window, nothing else starts
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
         FirstRun.postFromCommandLine()   // `--first-run-do next|skip|replay`
@@ -1608,6 +1609,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         TouchBarStrip.shared.perform = { [weak self] a in self?.runContextAction(a) }
         TouchBarStrip.shared.talk = { [weak self] down in down ? self?.pttDown() : self?.pttUp() }
         TouchBarStrip.shared.start()
+        TouchBarStrip.shared.watch(hud.model)
         ContextFeed.shared.start()
         agentAsk.start(model: hud.model)
         systemCues.start(model: hud.model)
@@ -1775,8 +1777,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let startStyle = DictationStyles.effective(for: dictTarget?.bundleIdentifier)
         let refiner = PhraseRefiner(style: startStyle, app: dictTarget?.localizedName, before: nil, enabled: polishDictation)
         dictRefiner = refiner; dictBefore = nil
-        dictStream?.onPhrase = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }   // refine while you talk
-        dictStream?.onReplace = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }
+        dictStream?.onPhrase = { [weak refiner] i, t in refiner?.submit(index: i, raw: t); TouchBarStrip.shared.dictationPhrase(i, t) }   // refine while you talk
+        dictStream?.onReplace = { [weak refiner] i, t in refiner?.submit(index: i, raw: t); TouchBarStrip.shared.dictationPhrase(i, t) }
         if startStyle != .prompt {      // a terminal's text is scrollback and prompts, not the sentence you're writing
             DictationContext.readBefore(app: dictTarget) { [weak self, weak refiner] b in
                 DispatchQueue.main.async { self?.dictBefore = b }; refiner?.setBefore(b)
@@ -1795,10 +1797,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.dictation(.listening(app: self.dictTarget?.localizedName, locked: wasLocked))
             }
         }
+        TouchBarStrip.shared.dictationBegan()
+        ContextFeed.shared.refresh()
     }
 
     private func dictCancel() {
-        defer { updateListenerPause() }
+        defer { updateListenerPause(); ContextFeed.shared.refresh() }   // the Touch Bar's dictation line ends
         dictTimer?.invalidate(); dictTimer = nil
         WrenMic.inUse = false
         dictStream = nil; dictRefiner = nil; dictBefore = nil
@@ -1807,7 +1811,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func dictStop() {
-        defer { updateListenerPause() }
+        defer { updateListenerPause(); ContextFeed.shared.refresh() }   // the Touch Bar's dictation line ends
         dictTimer?.invalidate(); dictTimer = nil
         let streamAtStop = dictStream, refinerAtStop = dictRefiner, beforeAtStop = dictBefore
         dictStream = nil; dictRefiner = nil; dictBefore = nil
@@ -3762,12 +3766,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .speaking: s.turn = .speaking
         default: break
         }
+        if dictTimer != nil { s.turn = .dictating }
         return s
     }
 
     private func runContextAction(_ a: ContextAction) {
         switch a.kind {
-        case .talk: break
+        case .talk, .ticker: break
         case .ask(let q): ask(q)
         case .agent(let id): if let s = hud.model.agents.sessions.first(where: { $0.id == id }) { AgentWatch.jump(to: s) }
         case .join(let url): NSWorkspace.shared.open(url)

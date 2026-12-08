@@ -19,6 +19,7 @@ struct ContextAction: Equatable, Identifiable {
         case join(URL)            // open the meeting's https join link
         case teleprompter         // show or hide the teleprompter
         case stop                 // stop the answer in progress
+        case ticker               // not a button: what Wren hears, writes down or answers, one line (Touch Bar)
     }
     enum Tone: Equatable { case plain, accent, attention }
 
@@ -33,7 +34,7 @@ struct ContextAction: Equatable, Identifiable {
 
 /// Everything the engine needs, captured by the caller.
 struct ActionScene: Equatable {
-    enum Turn: Equatable { case idle, listening, thinking, speaking }
+    enum Turn: Equatable { case idle, listening, thinking, speaking, dictating }
 
     var bundle: String?
     var appName: String?
@@ -73,12 +74,16 @@ enum ContextActions {
     }
 
     static func actions(for s: ActionScene) -> [ContextAction] {
-        // A turn in progress owns the surface: what it's doing and how to stop it.
+        // A turn in progress owns the surface: a line of what's being heard or said, and how to stop it.
+        // While presenting, no line (nothing private on a bar).
+        let line = s.presenting ? [] : [ContextAction(id: "ticker", title: "", symbol: "", kind: .ticker)]
         switch s.turn {
         case .thinking, .speaking:
-            return [ContextAction(id: "stop", title: "Stop", symbol: "stop.fill", kind: .stop, tone: .accent)]
+            return line + [ContextAction(id: "stop", title: "Stop", symbol: "stop.fill", kind: .stop, tone: .accent)]
         case .listening:
-            return [ContextAction(id: "talk", title: "Listening", symbol: "waveform", kind: .talk, tone: .accent)]
+            return [ContextAction(id: "talk", title: "Listening", symbol: "waveform", kind: .talk, tone: .accent)] + line
+        case .dictating:
+            return line
         case .idle: break
         }
 
