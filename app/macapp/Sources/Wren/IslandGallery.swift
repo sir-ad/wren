@@ -36,7 +36,7 @@ enum IslandGallery {
     static var requested: Bool { CommandLine.arguments.contains("--island-gallery") }
 
     /// Objective-C names of providers other threads register (see the header). S3: avatar moods, agent rows.
-    static let providerNames = ["WrenGalleryAvatar", "WrenGalleryAgents", "WrenGalleryContextChips"]
+    static let providerNames = ["WrenGalleryVoice", "WrenGalleryAvatar", "WrenGalleryAgents", "WrenGalleryContextChips"]
 
     private static var window: NSWindow?
 
