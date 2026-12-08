@@ -271,6 +271,7 @@ Every pixel Wren draws belongs to one of these. A new surface needs a row here f
 | **Teleprompter** | Read a script on camera | You open it | You close it; always hidden from shares | 4 |
 | **Ambient** (edge glow, lock screen) | Presence without words | Edge glow during listening; Wren Glow as the screen saver | With the state that caused it | 5 |
 | **Settings** | Configure | You open it | You close it | — |
+| **Touch Bar** (`TouchBarStrip.swift`; Touch Bar Macs only, off-screen) | Wren's state at a glance; one tap for the app in front (`ContextActions.swift`) | The Wren key is always in the Control Strip (coral listening, ion thinking or speaking, amber when an agent waits); the bar when you tap it | ✕ or the Wren key | — |
 
 **Transition (today → target).** The Focus HUD (⌥⌘J) folds into the Room (⌥⌘J becomes an alias). The standalone Stage window becomes the Room's centre, or a card when the Room is closed. Permissions is a sheet of Settings. Captions belong to the notch. Until each move lands, the old surface follows this file's rules.
 
@@ -495,6 +496,8 @@ Anatomy: capsule, `caption`, `HUDInk.secondary` text on white 0.08 fill, padding
 
 A11y: suggestion chips are buttons labelled with their text. Don't use chips for actions that send anything.
 
+**Context chip** (`ContextChip`, `ContextChipRow`, `ContextChips.swift`): the row under "Ask Wren anything…" for the app you were in, from `ContextActions` (the Touch Bar's list without hold to talk and Stop). SF Symbol + title in `Typo.meta`, `IslandInk.meta` (hover `IslandInk.body`), fill `fill1` (hover `fill2`), at least 24 pt tall (`IslandMetrics.bubbleSize`), gap `IslandMetrics.gap`. Tone: accent symbol in `HUDColor.primary` (join); attention in `HUDColor.State.attention` on its own 16% fill (an agent waiting). The row shows four, three or two chips, whichever fits (`ViewThatFits`); a title is never cut. Hover uses `Motion.state`. The tooltip is what a tap asks. Gallery: "Context chips".
+
 ### IconButton (`CardIcon`, `PillButton` icon, Muse header icons)
 Anatomy: SF Symbol at `caption` size in a circle; hit area ≥ `HUDSpace.hitMin` (24 pt).
 
@@ -672,6 +675,7 @@ A contract, not a goal. A component that breaks it isn't done.
 
 ## Change log
 
+- **2026-12-07 · v8.2.** Touch Bar surface: a Control Strip key tinted by state (`HUDColor.State.listening`, `HUDColor.primary`, `HUDColor.State.attention`; still, no animation) and a context bar of SF Symbol + title keys from `ContextActions` (at most six; "Hold to talk" first in `HUDColor.primary`; a waiting agent in amber). During a turn the bar shows only Stop. While presenting it offers nothing private. Keys only open, ask or draft. The notch's chips under "Ask Wren anything…" come from the same list (`ContextChip`).
 - **2026-12-03 · v8.1.** The reactor's light becomes one shader (`ReactorLight`, Metal, the twin of `shaders/reactor.wgsl`): core, glow and halo ring, with ignite, breath, voice swell and night dimming. The welcome orb uses it. It runs only while visible; galleries get stills.
 - **2026-12-03 · v8.** Brand refresh. Ion is the brand teal (#59DCDD). Ink is one warm off-white (`HUDInk.base`), and fills derive from it. New `colors.line` hairlines and `.islandSurface()` on rows and agent cards. New York becomes the brand voice: the lowercase "wren" wordmark (one `Wordmark` view everywhere), `hero`, `display`, `displayLarge`. `HUDType.defaultDesign` and `Font.hud(design:)` follow the token. `Typo` moves from SF Pro Rounded to SF Pro, and `Typo.micro` is sentence case (no more caps zone labels).
 - **2026-11-25 · v7r.** Wing labels never truncate; one-line page headers; hairline rule; eyes peek at rest; album art in the wing; `Typo.answer/quote` and size constants (`titleSize`…); HeroRow/QuoteView/Chip/ReplyText off literal sizes. Lint baseline refreshed.

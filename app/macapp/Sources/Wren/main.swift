@@ -689,6 +689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let smartItem = NSMenuItem(title: "Smarter answers (Opus, slower)", action: #selector(toggleSmart), keyEquivalent: "")
     private let widgetParser = WidgetStreamParser()
     private var speakThisTurn = true
+    private var lastFrontApp: NSRunningApplication?   // the app the context actions are for (never Wren itself)
     private var lastClaudeTurn = Date.distantPast   // a conversation idle for 45 min starts fresh (workQueue)
     /// Sonnet by default: noticeably faster voice turns. Opus on request.
     private var voiceModel: String {
@@ -1589,12 +1590,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.hud.setLive(self.hud.model.liveItems)
             self.keepAwake.update(self.hud.model.agents.sessions)   // KeepAwake.swift
+            ContextFeed.shared.refresh()
         }
         agentWatch.onFinished = { [weak self] p in
             guard let self, !self.meeting.active, !self.shareGuard.sharing else { return }
             self.speaker.enqueue("\(p) is done.", unprompted: true)
         }
         agentWatch.start(model: hud.model)
+        ContextFeed.shared.scene = { [weak self] in self?.actionScene() ?? ActionScene() }   // ContextActions.swift
+        ContextFeed.shared.subscribe { [weak self] s in
+            TouchBarStrip.shared.refresh(s)
+            var idle = s; idle.turn = .idle               // the notch keeps its chips during a turn
+            let a = ContextActions.actions(for: idle)
+            if self?.hud.model.contextActions != a { self?.hud.model.contextActions = a }
+        }
+        hud.model.onContextAction = { [weak self] a in self?.runContextAction(a) }
+        TouchBarStrip.shared.perform = { [weak self] a in self?.runContextAction(a) }
+        TouchBarStrip.shared.talk = { [weak self] down in down ? self?.pttDown() : self?.pttUp() }
+        TouchBarStrip.shared.start()
+        ContextFeed.shared.start()
         agentAsk.start(model: hud.model)
         systemCues.start(model: hud.model)
         DropShelf.shared.start(hud: hud)   // DropShelf.swift
@@ -2936,6 +2950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// The situation changed (a screen, the sound output, the calendar, a share or a call): Etiquette.swift decides.
     /// Anything already queued stops here; the speaker's own gate catches what's queued after.
     private func quietChanged() {
+        ContextFeed.shared.refresh()
         shareGuard.presenting = Etiquette.situation.presenting != nil
         if Etiquette.speechBlock(unprompted: false) != nil {
             speakThisTurn = false
@@ -3714,6 +3729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .blocked(let why): hud.attention(why); edgeGlow.set(.off)
         }
         stateItem.title = state.label
+        ContextFeed.shared.refresh()
         heardItem.title = lastHeard.isEmpty ? "You: —" : "You: " + truncate(lastHeard)
         replyItem.title = lastReply.isEmpty ? "Claude: —" : "Claude: " + truncate(lastReply)
         projectItem.title = "Project: "
@@ -3724,6 +3740,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else if case .idle = state, !Listener.enabled || Silence.muted { symbol = "mic.slash" }
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: Silence.killed ? "Wren is off" : state.label)
             button.image?.isTemplate = true
+        }
+    }
+
+    /// What ContextActions sees (TouchBarStrip asks on each event).
+    private func actionScene() -> ActionScene {
+        let front = NSWorkspace.shared.frontmostApplication, now = Date()
+        if let f = front, f.bundleIdentifier != Bundle.main.bundleIdentifier { lastFrontApp = f }   // not Wren's own windows
+        var s = ActionScene(bundle: lastFrontApp?.bundleIdentifier, appName: lastFrontApp?.localizedName, now: now)
+        s.presenting = Etiquette.situation.presenting != nil || shareGuard.sharing
+        s.call = Etiquette.live().call
+        s.inMeeting = Etiquette.situation.roomMeeting != nil
+        s.drafts = hud.model.cards.filter { $0.draft != nil }.count
+        s.agents = hud.model.agents.sessions
+        if let n = RightEar.upcoming(now).filter({ $0.start > now.addingTimeInterval(-300) }).min(by: { $0.start < $1.start }) {
+            s.next = (n.title, n.start, ContextActions.joinURL(n.link))
+        }
+        switch state {
+        case .recording: s.turn = .listening
+        case .transcribing, .thinking: s.turn = .thinking
+        case .speaking: s.turn = .speaking
+        default: break
+        }
+        return s
+    }
+
+    private func runContextAction(_ a: ContextAction) {
+        switch a.kind {
+        case .talk: break
+        case .ask(let q): ask(q)
+        case .agent(let id): if let s = hud.model.agents.sessions.first(where: { $0.id == id }) { AgentWatch.jump(to: s) }
+        case .join(let url): NSWorkspace.shared.open(url)
+        case .teleprompter: PrompterController.shared.toggle()
+        case .stop:
+            if runnerActive { runner.cancel(); LocalBrain.shared.cancel(); runnerActive = false }
+            speaker.stop()
+            checkTurnComplete()
         }
     }
 
@@ -3841,6 +3893,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateListenerPause()
         }
         if is_("agentWatch.enabled") { agentWatch.reload() }
+        if is_("touchBar.enabled") { TouchBarStrip.shared.apply() }
         if is_("dropShelf") { DropShelf.shared.reload() }
         if is_("agentWatch.enabled") || is_("agentWatch.ask") { agentAsk.reload() }
         if is_("cues.copy") || is_("cues.screenshot") || is_("cues.charging") { systemCues.reload() }

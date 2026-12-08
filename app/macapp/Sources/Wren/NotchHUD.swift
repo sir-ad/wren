@@ -108,6 +108,8 @@ final class NotchModel: ObservableObject {
     @Published var music: NowPlaying?
     @Published var musicPeek = false
     @Published var agents = AgentSnapshot()          // AgentWatch.swift
+    @Published var contextActions: [ContextAction] = []   // ContextActions.swift: the chips for the app you were in
+    var onContextAction: (ContextAction) -> Void = { _ in }
     @Published var hint: NotchHint?
     @Published var insights: [MeetingInsight] = []      // this call's live intelligence
     @Published var meetingSpan: (start: Date, end: Date)?
@@ -1971,8 +1973,17 @@ struct Island: View {
         }
     }
 
-    /// Context-aware one-tap questions (answered silently, like typed ones).
-    private var suggestions: some View {
+    /// Context-aware one-tap questions (answered silently, like typed ones): the app you were in (ContextChips),
+    /// else the fixed set below.
+    @ViewBuilder private var suggestions: some View {
+        if !ContextChips.chips(model.contextActions).isEmpty {
+            ContextChipRow(actions: model.contextActions, onTap: model.onContextAction)
+        } else {
+            fixedSuggestions
+        }
+    }
+
+    private var fixedSuggestions: some View {
         // Short labels; each sends a fuller question.
         let items: [(String, String)] = model.meeting.active
             ? [("Brief me", "Brief me on the meeting I'm in now: who's in it, what's open with them, and what I should push for."),
