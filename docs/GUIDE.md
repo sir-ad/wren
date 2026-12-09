@@ -220,6 +220,7 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - **Live trace:** the steps Wren is taking, ticked off as it goes.
   - **Answers that read well:** headings, lists, tables, quotes and code show as such. A long answer grows the notch to about 60% of your screen before it scrolls, and long or typed answers use the full width. Under your question, Wren says what the answer is from ("From your calendar and your mail", "Thought deeper · from the web", "Private · on your Mac").
   - **The edge says what Wren is doing**, in one colour: it brightens with your voice while you talk (coral), a single light travels around it while Wren thinks, it follows Wren's voice while it answers, and it stays **steady amber** while something needs you. Nothing on the edge loops at rest.
+  - **Every command, one keystroke away:** type **/** in the notch's ask field for the questions that fit the app you were in, then everything Wren can do (open an app, volume, timer, reminder, note, music, screenshot, maths, time…), each with a phrase that works and whether it runs on your Mac or asks Wren. Keep typing to filter; ↑↓ and Return pick one, Esc closes. "What can you do?" shows the same list in the notch, instantly, without asking Claude.
   - **Last answer:** on Home, two lines of the last answer with **Open** (the whole answer back in the notch) and **Copy**.
   - **Ears:** a WREN wordmark and the time.
   - **Power-on:** a single scan sweep on open.

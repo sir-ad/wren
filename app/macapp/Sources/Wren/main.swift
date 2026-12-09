@@ -742,6 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for q in CommandLine.arguments.dropFirst(i + 1) { print(q, "→", FastActions.parse(q)?.args.joined(separator: " | ") ?? "nil (to the models)") }
             exit(0)
         }
+        if CommandLine.arguments.contains("--findable-check") { exit(WrenCommands.check() ? 0 : 1) }   // the "/" phrases really match
         if let i = CommandLine.arguments.firstIndex(of: "--gate-check") {   // replay logged questions through Gate
             Gate.replay(Array(CommandLine.arguments.dropFirst(i + 1)))
             exit(0)
@@ -2412,11 +2413,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             deliver(Stage.shared.export(to: app), ok: true, kind: .action)
             return
         }
-        // "What can you do?": a tour on the Stage, instant and local (UX audit: the voice commands were invisible).
+        // "What can you do?": instant and local, in the island (UX audit: the voice commands were invisible).
         if Briefing.clean(text).range(of: #"^(what can you do|what do you do|help|how do i use you|what are your (skills|abilities|features)|tum kya kya kar sakte ho|kya kya kar sakte ho)$"#, options: .regularExpression) != nil {
-            let tour = #"{"title":"What I can do","subtitle":"Just say it. No wake word needed for a few minutes after I answer.","blocks":[{"type":"list","title":"Ask and act","beat":0,"items":[""What's next today?" · "Anything urgent?"",""Open Teams" · "Volume 30" · "Timer 10 minutes"",""Open the Taj Mahal Wikipedia page" · "YouTube pe lofi chalao"","Hindi and Hinglish work too"]},{"type":"list","title":"Show and keep","beat":1,"items":[""Explain how payroll works" builds it here, on the Stage",""Put that in Numbers" · "Make it a deck" · "Save it as a note"",""Open your room" (⌥⌘K): today, context, the Stage"]},{"type":"list","title":"While you work","beat":2,"items":["Talk over me any time: I stop for you, not for others","Pause while writing: a dot offers ideas (Muse)",""That's all, Wren" ends the conversation"]},{"type":"list","title":"Learn and repeat","beat":3,"items":["Do something twice and I'll offer a one-phrase shortcut",""Go ahead" approves a step I had to stop at",""Train my voice" in the menu: I'll know it's you"]}]}"#
-            DispatchQueue.main.async { Stage.shared.present(json: tour, spoken: self.speakThisTurn) }
-            deliver("Here's what I can do. Ask me things, have me do things, or show and keep them. And talk over me any time.", ok: true, kind: .brief)
+            // From the command table and this app's questions, on screen; a short line is said (Findable.swift).
+            let make = { WrenCommands.help(app: self.actionScene().appName, actions: self.hud.model.contextActions) }
+            let help = Thread.isMainThread ? make() : DispatchQueue.main.sync(execute: make)
+            deliver(help.spoken, ok: true, kind: .brief)
+            DispatchQueue.main.async { self.hud.setReply(help.screen) }
             return
         }
         // "Give me ideas" / "kuch ideas do": Muse on whatever you're writing in the front app, now.

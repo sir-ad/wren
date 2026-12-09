@@ -1935,6 +1935,7 @@ struct Island: View {
                         Keycap(text: FnMonitor.key.name)
                         Text("Dictate anywhere").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
                     }
+                    FindKey()   // "/ Every command" (Findable.swift)
                 }
             }
             if !model.reply.isEmpty {
@@ -1945,7 +1946,7 @@ struct Island: View {
                         .lineLimit(3)
                 } }
             } else if !model.meeting.active {
-                QuoteView(quote: Quotes.ofTheDay(), size: 12.5, dim: true)
+                FindHint(phase: model.dayPhase)   // the quote keeps the evening; by day the "/" key says it (Findable.swift)
             }
         } else if !model.cards.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
@@ -2589,9 +2590,11 @@ struct AskField: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .stroke(Color.white.opacity(focused ? 0.16 : 0.05), lineWidth: 0.6))
         .animation(Motion.state, value: model.askText.isEmpty)
+        .slashCommands(model)   // "/" lists every command and this app's questions (Findable.swift)
     }
 
     private func submit() {
+        if Slash.take(model) { return }   // Return on the "/" list picks the highlighted row
         let q = model.askText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         model.askText = ""

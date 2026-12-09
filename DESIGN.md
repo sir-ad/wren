@@ -453,6 +453,14 @@ Anatomy: per step a marker (tick when done, ring + dot when current), an SF Symb
 
 A11y: each step reads "Done: …" or "Now: …". Do use specific progress text ("Reading 3 Jira tickets"). Don't show more than this turn's steps.
 
+### Every command (`WrenCommands`, `SlashList`, `FindKey`, `Findable.swift`)
+
+What Wren can do, in one table (`WrenCommands.all`): a title, a phrase to say, a symbol and where it runs (on your Mac: FastActions or QuickAnswer; Wren's own; or a question). Every on-the-Mac phrase must match its pattern as written: `Wren --findable-check` fails otherwise.
+
+- **"/" in any ask field** opens the list under it: the questions for the app you were in (`ContextActions`, the chips' source) first, then every command, filtered by what follows the slash. Five rows show (`IslandMetrics.slashRows`, 26 pt each), a window that follows ↑↓, with "3 of 29 · ↑↓ to see more" below. Return picks the highlighted row; Esc clears the slash. A command fills the field with its phrase (edit it, Return runs it); a question for the app runs at once, like its chip. No match: "No command matches. Return asks Wren." Rows end with where they run ("On your Mac", "Asks Wren", "Wren").
+- **"What can you do?"** is answered on the Mac from the same table and the app's questions (markdown in the answer view, a short line spoken). It used to open a tour on the Stage.
+- **The keycap row** gains "/ Every command" beside "Ask Wren" and "Dictate anywhere". By day the quote line under it is gone; the quote keeps the evening (dusk and night, `FindHint`).
+
 ### Island light (`IslandLight`, `IslandLight.swift`)
 
 The island's edge says what Wren is doing, in **one colour at a time** (it replaced the four-hue thinking Aura in v8.6).
@@ -708,6 +716,7 @@ A contract, not a goal. A component that breaks it isn't done.
 - A mouth, limbs or speech bubbles on the reactor.
 
 ## Change log
+- **2026-12-09 · v8.7.** Findable (Phase 3, step 5): "/" in the ask field lists the app's questions and every command (`Findable.swift`, `WrenCommands`, `SlashList`); "What can you do?" answers in the island from that table instead of a Stage tour; the keycap row adds "/ Every command" and the quote is for evenings only. `--findable-check` proves the phrases match.
 - **2026-12-09 · v8.6.** The light carries the state (Phase 3, step 4): the island's edge is one colour at a time (`IslandLight.swift`): your voice while listening, one sweep while thinking, Wren's voice while speaking, steady amber when something needs you. The multi-hue thinking Aura (`Aura.swift`) is gone; the `needsYou` cue settles to steady after 1 s instead of 30 s. `--play --hold <state>` holds one state for measuring.
 - **2026-12-09 · v8.5.** One island through a turn (Phase 3, step 3): the pill's eyes and words carry into the sheet's hero row and the mark returns to the ear after an answer (`IslandMorph.swift`, `MorphID`, `.morph`); the trace and the answer, and "Listening" and your words, swap without overlapping (`AnyTransition.swap`). The island's off-token curves (11 in `NotchHUD.swift`, 2 in `HUD.swift`) are `Motion` tokens, with `Motion.hover`, `ambient`, `sweep`, `sweepFade`, `swapOut`, `swapIn` added. `--island-gallery --play` plays a turn for review.
 - **2026-12-09 · v8.4.** Answers read well (Phase 3, step 2): `AnswerView` replaces `ReplyText`. Markdown by block (headings, lists, quotes, code, tables, rules); the island grows with an answer up to `IslandMetrics.answerBudget` and then scrolls with a fade, instead of a 168 pt box; long, structured and typed answers use the full 600 pt width; new paragraphs fade in while an answer streams. The hero line says what an answer is from (`AnswerSource`). Home's "Last" is two lines with Open (the answer back in the island) and Copy; the hover marquee and its tokens are gone. Labels: the closed thinking label is the current step, not "Working"; the ask field's hint is "Answers on screen". Gallery: "Voice: a turn, end to end".
