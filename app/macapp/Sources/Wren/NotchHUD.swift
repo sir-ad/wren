@@ -1727,19 +1727,24 @@ struct Island: View {
     /// Galleries use a sample name, so screenshots never show the real account name.
     private var firstName: String { IslandGallery.requested ? "Alex" : (NSFullUserName().split(separator: " ").first.map(String.init) ?? "") }
 
+    /// A failure with a next step (Recovery.swift).
+    private var recovery: Recovery? { Recovery.of(model.phase, reply: model.reply) }
+
     /// What the hero row says for each state.
     private var hero: (ReactorMode, String, String?) {
         let heard = model.heard.isEmpty ? nil : model.heard
+        if let r = recovery { let h = r.hero(key: model.pttName); return (r == .signIn ? .attention : .idle, h.title, h.line) }
         switch model.phase {
         case .thinking:
-            return (.thinking, heard ?? "Working on it", (model.activity?.text ?? "Thinking") + "…")
+            // The trace below shows the current step ("Thinking" before the first), so the hero doesn't repeat it.
+            return (.thinking, heard ?? "Working on it", nil)
         case .speaking:
             return (.speaking, heard ?? "Wren",
-                    AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice, fallback: "Speaking"))
+                    AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice, fallback: nil))
         case .done:
             let how = model.actionDone == true ? "Done on your Mac" : model.actionDone == false ? "Couldn't do that"
                 : AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice,
-                                        fallback: model.speakSilently ? "Answered on screen" : "Answered")
+                                        fallback: model.speakSilently ? "Answered on screen" : nil)
             return (.done, heard ?? "Done", how)
         case .attention: return (.attention, "Needs you", nil)
         case .listening where heard != nil: return (.listening, heard!, "Listening")
@@ -1797,7 +1802,7 @@ struct Island: View {
             } else {
                 HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
                         titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
-                        quiet: model.phase == .speaking || model.phase == .done, ns: headerNS,
+                        quiet: (model.phase == .speaking || model.phase == .done) && recovery == nil, ns: headerNS,
                         compact: level >= 4 && model.phase == .rest && model.moment == nil,
                         ear: avatarNS, toEar: model.phase == .speaking || model.phase == .done)
             }
@@ -1805,11 +1810,15 @@ struct Island: View {
                 HUDRule()
             }
             switch model.phase {
+            case .attention where recovery == .signIn:
+                SignInSteps(accent: heroColor)
             case .attention(let msg):
                 Text(msg).font(.system(size: Typo.bodySize)).foregroundColor(.white.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
             case .thinking:
                 TraceList(steps: model.trace, color: heroColor).transition(.swap)
+            case .done where recovery == .unheard:
+                AskField(model: model, placeholder: Recovery.typeInstead, onAsk: onAsk)
             case .speaking, .done:
                 AnswerView(text: model.reply,
                            room: IslandMetrics.answerRoom(screen: model.screenHeight, bar: model.barHeight,
@@ -1922,7 +1931,7 @@ struct Island: View {
         insightList
         if agents { AgentRows(model: model) }
         if let m = model.music { NowPlayingRow(song: m, accent: model.dayPhase.accent) }
-        AskField(model: model, placeholder: model.meeting.active ? "Ask quietly…" : "Ask Wren anything…", onAsk: onAsk)
+        AskField(model: model, placeholder: model.meeting.active ? "Ask quietly, or type /" : "Ask Wren anything, or type /", onAsk: onAsk)
         if model.askText.isEmpty && chips { suggestions }
         if model.cards.isEmpty && footer {
             if !model.meeting.active {
@@ -2463,8 +2472,10 @@ struct CardRow: View {
                             .foregroundColor(.white.opacity(0.55))
                             .frame(width: 18, height: 18)
                             .background(Circle().fill(Color.white.opacity(0.1)))
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
                     .transition(.opacity)
                 }
                 if isJoinable {
@@ -2577,9 +2588,11 @@ struct AskField: View {
             if !model.askText.isEmpty {
                 Button(action: submit) {
                     Image(systemName: "arrow.up").font(.system(size: Typo.microSize, weight: .bold)).foregroundColor(.black)
-                        .frame(width: 20, height: 20).background(Circle().fill(Color(red: 0.42, green: 0.84, blue: 1.0)))
+                        .frame(width: 20, height: 20).background(Circle().fill(model.dayPhase.accent))
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Send")
                 .transition(.scale.combined(with: .opacity))
             } else {
                 Text("Answers on screen").font(Typo.micro).foregroundStyle(IslandInk.micro)

@@ -369,8 +369,8 @@ enum AnswerSource {
     }
 
     /// The hero's second line while Wren speaks an answer or after it: what the answer is from.
-    /// `fallback` is today's line when the trace names no source ("Speaking", "Answered", "Answered on screen").
-    static func subtitle(trace: [NotchActivity], onDevice: Bool, fallback: String) -> String {
+    /// `fallback` is the line when the trace names no source: nil (no second line) or "Answered on screen".
+    static func subtitle(trace: [NotchActivity], onDevice: Bool, fallback: String?) -> String? {
         if onDevice { return "Private · on your Mac" }
         var seen: [String] = []
         for s in trace.compactMap(source) where !seen.contains(s) { seen.append(s) }
