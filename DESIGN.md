@@ -273,7 +273,7 @@ Every pixel Wren draws belongs to one of these. A new surface needs a row here f
 | **Settings** | Configure | You open it | You close it | — |
 | **Touch Bar** (`TouchBarStrip.swift`; Touch Bar Macs only, off-screen) | Wren's state at a glance; one tap for the app in front (`ContextActions.swift`) | The Wren key is always in the Control Strip (coral listening, ion thinking or speaking, amber when an agent waits); the bar when you tap it | ✕ or the Wren key | — |
 
-**Transition (today → target).** The Focus HUD (⌥⌘J) folds into the Room (⌥⌘J becomes an alias). The standalone Stage window becomes the Room's centre, or a card when the Room is closed. Permissions is a sheet of Settings. Captions belong to the notch. Until each move lands, the old surface follows this file's rules.
+**Transition (today → target).** Done in v8.8: ⌥⌘J opens the Room (the Focus HUD's code stays one release, with no way in), and while the Room is open a new scene shows only in its centre; "show the stage" opens the Room. With the Room closed, a scene still unfolds from the notch on its own: opening a 1240 pt window mid-answer would take focus from your work. Permissions is a sheet of Settings. Captions belong to the notch. Until each move lands, the old surface follows this file's rules.
 
 ### Lock screen (Ambient)
 - macOS doesn't let apps draw on the lock screen. **Wren Glow** is a screen saver that becomes the lock screen when "Require password after screen saver" is set to Immediately.
@@ -460,6 +460,11 @@ What Wren can do, in one table (`WrenCommands.all`): a title, a phrase to say, a
 - **"/" in any ask field** opens the list under it: the questions for the app you were in (`ContextActions`, the chips' source) first, then every command, filtered by what follows the slash. Five rows show (`IslandMetrics.slashRows`, 26 pt each), a window that follows ↑↓, with "3 of 29 · ↑↓ to see more" below. Return picks the highlighted row; Esc clears the slash. A command fills the field with its phrase (edit it, Return runs it); a question for the app runs at once, like its chip. No match: "No command matches. Return asks Wren." Rows end with where they run ("On your Mac", "Asks Wren", "Wren").
 - **"What can you do?"** is answered on the Mac from the same table and the app's questions (markdown in the answer view, a short line spoken). It used to open a tour on the Stage.
 - **The keycap row** gains "/ Every command" beside "Ask Wren" and "Dictate anywhere". By day the quote line under it is gone; the quote keeps the evening (dusk and night, `FindHint`).
+
+### Settings pages and the menu (`SettingsPages.swift`, `MenuGroups.swift`)
+
+- **Settings shows 24 everyday settings** in their sections (`WrenSettings.everyday`, the one list); the other 56 are on one **Advanced** page, grouped under their sections' names. Nothing is removed: search finds every setting, and `wren-config` lists and sets all of them. A section with no everyday setting (Background Agents) is reached through Advanced; `wren-config open agents` lands there. `Wren --settings-only --png <file> [--page <slug|advanced>] [--query <words>]` captures the window alone.
+- **The menu-bar menu** has the status lines, then **Wren** (Copy Last Reply, Stop Speaking, New Conversation, Open the Room, Show Muse, Teleprompter, Settings…) and **Quiet** (Stop listening for 1 hour, the wake word, Hide notch, the kill switch, and the meeting or screen lines when they apply) as headed sections, then **Help ▸** and **More ▸** (Voice, Dictation, Ambient, Meetings, Autonomy & checks, Lock screen, Setup), then Quit. Items are placed by the start of their title; one no rule names lands at the top of More.
 
 ### Island light (`IslandLight`, `IslandLight.swift`)
 
@@ -716,6 +721,7 @@ A contract, not a goal. A component that breaks it isn't done.
 - A mouth, limbs or speech bubbles on the reactor.
 
 ## Change log
+- **2026-12-09 · v8.8.** Fewer surfaces and settings (Phase 3, step 6; hide, don't delete): Settings shows 24 everyday settings, the rest on an Advanced page (`SettingsPages.swift`); the menu is Wren / Quiet / Help ▸ / More ▸ (`MenuGroups.swift`); ⌥⌘J opens the Room, and a scene isn't floated beside an open Room.
 - **2026-12-09 · v8.7.** Findable (Phase 3, step 5): "/" in the ask field lists the app's questions and every command (`Findable.swift`, `WrenCommands`, `SlashList`); "What can you do?" answers in the island from that table instead of a Stage tour; the keycap row adds "/ Every command" and the quote is for evenings only. `--findable-check` proves the phrases match.
 - **2026-12-09 · v8.6.** The light carries the state (Phase 3, step 4): the island's edge is one colour at a time (`IslandLight.swift`): your voice while listening, one sweep while thinking, Wren's voice while speaking, steady amber when something needs you. The multi-hue thinking Aura (`Aura.swift`) is gone; the `needsYou` cue settles to steady after 1 s instead of 30 s. `--play --hold <state>` holds one state for measuring.
 - **2026-12-09 · v8.5.** One island through a turn (Phase 3, step 3): the pill's eyes and words carry into the sheet's hero row and the mark returns to the ear after an answer (`IslandMorph.swift`, `MorphID`, `.morph`); the trace and the answer, and "Listening" and your words, swap without overlapping (`AnyTransition.swap`). The island's off-token curves (11 in `NotchHUD.swift`, 2 in `HUD.swift`) are `Motion` tokens, with `Motion.hover`, `ambient`, `sweep`, `sweepFade`, `swapOut`, `swapIn` added. `--island-gallery --play` plays a turn for review.

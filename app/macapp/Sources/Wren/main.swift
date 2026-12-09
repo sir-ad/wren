@@ -1677,8 +1677,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         writingAssist.start()
         focusHUD.onAsk = { [weak self] q in self?.ask(q) }
-        // ⌥⌘J: Wren workspace. ⌥⌘H: hide every Wren surface now (and again to bring it back).
-        HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.focusHUD.toggle() }
+        // ⌥⌘J opens the Room too (Phase 3: one workspace; the Focus HUD's code stays for a release). ⌥⌘H: hide every Wren surface now (and again to bring it back).
+        HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
         HotKeys.shared.register(keyCode: kVK_ANSI_H, modifiers: cmdKey | optionKey) { [weak self] in self?.toggleHide() }
         HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
         // ⌃⌥⌘M: stop / start listening (M for mute). ⌃⌥⌘K: the kill switch (Wren off / on). ⌥⌘L is left alone: browsers use it for Downloads.
@@ -2440,8 +2440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // "Show the stage" / "hide the stage".
         if Briefing.clean(text).range(of: #"^(show|open|bring back) (the |your )?(stage|hologram)$"#, options: .regularExpression) != nil,
            Stage.shared.lastSpec != nil {
-            DispatchQueue.main.async { Stage.shared.show() }
-            deliver("Here.", ok: true, kind: .brief); return
+            DispatchQueue.main.async { if !CommandCenter.shared.isVisible { self.openCommandCenter() } }   // the scene is docked in the Room
+            deliver("Here, in the room.", ok: true, kind: .brief); return
         }
         if Briefing.clean(text).range(of: #"^(hide|close) (the |your )?(stage|hologram)$"#, options: .regularExpression) != nil {
             DispatchQueue.main.async { Stage.shared.hide() }
@@ -3626,7 +3626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(attentionItem)
         echoItem.state = AudioCore.echoCancelEnabled ? .on : .off
         menu.addItem(echoItem)
-        menu.addItem(withTitle: "Command Center (⌥⌘K)", action: #selector(openCommandCenter), keyEquivalent: "")
+        menu.addItem(withTitle: "Open the Room (⌥⌘K)", action: #selector(openCommandCenter), keyEquivalent: "")
         autonomyItem.state = autonomous ? .on : .off
         menu.addItem(autonomyItem)
         museItem.state = Muse.enabled ? .on : .off
@@ -3676,51 +3676,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) {
             if item.target == nil { item.target = self }
         }
-        statusItem.menu = grouped(menu)
-    }
-
-    /// UX audit: 48 items in one list became a short top level and a few named groups.
-    private func grouped(_ flat: NSMenu) -> NSMenu {
-        let groups: [(String, String, [String])] = [
-            ("Voice", "waveform", ["Listen for", "Notch Sensitivity", "Keep listening", "Echo cancellation", "Train My Voice", "Retrain My Voice",
-                                   "Forget My Voice", "Push-to-talk", "Dictation", "Open Keyboard Settings", "Polish dictation", "Paste Last Dictation",
-                                   "Edit Vocabulary", "Smarter answers"]),
-            ("Ambient", "sparkles", ["Muse", "Writing assist", "Edge glow", "Spoken morning briefing", "Hide notch"]),
-            ("Meetings", "person.3", ["Live meeting intelligence", "Auto-record calls", "Meeting:", "Speak replies during meetings",
-                                      "Check Screen-Share", "Allow Call Audio", "Teleprompter"]),
-            ("Autonomy & checks", "bolt.shield", ["Act without asking", "Fact-check with Jev", "Set Up Permissions"]),
-            ("Lock screen", "lock.display", ["Use Wren Glow", "Preview Wren Glow"]),
-            ("Setup", "gearshape", ["Fix Accessibility", "Preferences", "Welcome to Wren", "Project:", "Claude project"]),
-        ]
-        let out = NSMenu()
-        var subs: [String: NSMenu] = [:]
-        let items = flat.items
-        flat.removeAllItems()
-        var top: [NSMenuItem] = []
-        for item in items {
-            if item.isSeparatorItem { continue }
-            if let g = groups.first(where: { g in g.2.contains { item.title.hasPrefix($0) } }) {
-                (subs[g.0] ?? { let m = NSMenu(); subs[g.0] = m; return m }()).addItem(item)
-            } else if item === projectItem {
-                (subs["Setup"] ?? { let m = NSMenu(); subs["Setup"] = m; return m }()).addItem(item)
-            } else { top.append(item) }
-        }
-        let quit = top.first { $0.action == #selector(NSApplication.terminate(_:)) }
-        top.removeAll { $0 === quit }
-        let status = top.filter { $0 === stateItem || $0 === heardItem || $0 === replyItem }
-        status.forEach { out.addItem($0) }
-        out.addItem(.separator())
-        top.filter { !status.contains($0) }.forEach { out.addItem($0) }
-        out.addItem(.separator())
-        for g in groups { if let m = subs[g.0], !m.items.isEmpty {
-            let it = NSMenuItem(title: g.0, action: nil, keyEquivalent: "")
-            it.image = NSImage(systemSymbolName: g.1, accessibilityDescription: nil)
-            it.submenu = m
-            out.addItem(it)
-        } }
-        out.addItem(.separator())
-        if let quit { out.addItem(quit) }
-        return out
+        // Wren / Quiet, then Help ▸ and More ▸ (MenuGroups.swift); nothing removed.
+        statusItem.menu = MenuGroups.arrange(menu, status: [stateItem, heardItem, replyItem],
+                                             contextual: [quietItem, screenMineItem, skipMeetingItem], setup: [projectItem])
     }
 
     private func render() {

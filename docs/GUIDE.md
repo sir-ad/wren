@@ -39,7 +39,8 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.wren/` and is not commi
 Every Wren setting now has one home. The same 43 settings can be changed from three places, and a change from any of them takes effect at once, with no relaunch.
 
 - **Settings window:** Menu → **Settings…** (⌘,). It replaces the old five-row Preferences.
-  - Sidebar sections: General, Voice & Persona, Listening, Dictation & Writing, Meetings, Notch & Visuals, Intelligence, Background Agents, Files & Data.
+  - Sidebar sections: General, Voice & Persona, Listening, Dictation & Writing, Meetings, Notch & Visuals, Teleprompter, Intelligence, Files & Data, and **Advanced**.
+  - Each section shows the settings you'd change day to day (about 24 in all). Everything else (models, thresholds, engines, Jev, Touch Bar details, teleprompter type, the background agents' models) is on **Advanced**, grouped by section. Search still finds every setting, wherever it lives.
   - Search across all of them. Each changed setting has a reset arrow.
   - **More** → Export, Import, Reset all.
   - Login item and Whisper model downloads moved here. **Files & Data** opens vocabulary, pronunciations, memory, the brief, the logs and `~/.wren`.
@@ -361,8 +362,8 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - `Wren --muse-check <draft.txt>` renders `muse.png`.
 - **Small things:**
   - the Stage advances per sentence, not per chunk, and remembers where you drag it;
-  - "what can you do?" builds a tour on the Stage;
-  - the menu is grouped into Voice, Ambient, Meetings, Autonomy & checks, Lock screen and Setup.
+  - "what can you do?" answers in the notch (type **/** in the field for the full list);
+  - the menu has two short sections, **Wren** (copy the last reply, stop speaking, new conversation, the Room, Muse, the teleprompter, Settings) and **Quiet** (stop listening for an hour, the wake word, hide the notch, the kill switch), then **Help ▸** (welcome, permissions, voice training, screen-share check) and **More ▸** for everything else, in its old groups.
 
 ## Autonomy
 
@@ -493,7 +494,7 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - Drag a card anywhere; a moved card stays.
   - At most 3 cards; the oldest unpinned card goes first.
 - **Live agenda:** say "pin my agenda" (or "pin my day") for a "Today" card that refreshes every 2 minutes and follows you across Spaces and full-screen apps.
-- **Focus HUD** (`FocusHUD.swift`, **⌥⌘J**): the whole screen becomes Wren's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
+- **Focus HUD** (`FocusHUD.swift`): **⌥⌘J now opens the Room** instead, and while the Room is open a new Stage scene appears only in its centre ("show the stage" opens the Room). The Focus HUD's description below stays for one release, until its code is removed. It made the whole screen becomes Wren's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
   - a large reactor and a greeting
   - your day summary and today's timeline
   - what's waiting on you
