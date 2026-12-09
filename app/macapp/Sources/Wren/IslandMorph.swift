@@ -84,6 +84,7 @@ enum MorphPlay {
     static var requested: Bool { CommandLine.arguments.contains("--play") }
     static let size = CGSize(width: 680, height: 260)
     static let every: Double = 1.5
+    static let holdSeconds: Double = 14
     private static var window: NSWindow?
 
     static func play() {
@@ -116,6 +117,30 @@ enum MorphPlay {
             (false, { _ in }, { $0.phase = .done }),
             (true, { _ in }, { $0.phase = .rest }),
         ]
+        // `--hold <listening|thinking|speaking|attention|rest>`: stay in one state for `holdSeconds`, with a voice-like
+        // level fed at 20 Hz for the voice states, so its cost can be measured (`ps -o cputime`).
+        let a = CommandLine.arguments
+        if let i = a.firstIndex(of: "--hold"), i + 1 < a.count {
+            let hold = a[i + 1]
+            m.heard = q; m.activity = step; m.trace = [step]
+            if hold == "speaking" { m.activity = nil; m.reply = answer }
+            switch hold {
+            case "listening": m.phase = .listening
+            case "thinking": m.phase = .thinking
+            case "speaking": m.phase = .speaking
+            case "attention": m.phase = .attention(ModelRouter.signInHelp)
+            default: m.phase = .rest; m.hovering = true
+            }
+            if hold == "listening" || hold == "speaking" {
+                let t0 = Date()
+                Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+                    let t = Date().timeIntervalSince(t0)
+                    LevelMeter.shared.level = CGFloat(max(0, 0.45 + 0.35 * sin(t * 9) * sin(t * 2.3)))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + holdSeconds) { exit(0) }
+            return
+        }
         for (i, s) in steps.enumerated() {
             DispatchQueue.main.asyncAfter(deadline: .now() + every * Double(i + 1)) {
                 s.1(m)

@@ -139,8 +139,8 @@ private struct LightCueGlow<S: Shape>: ViewModifier {
     @State private var last: LightCue = .ack
     @State private var lastColor: Color = .clear   // frozen at fire time, so a hover preview can't flip it mid-flash
     @State private var lit = false
-    /// The breathe settles to a steady light after 30 s: an agent can wait for hours, and a 30 fps blurred
-    /// loop for all that time was one of Wren's bigger idle costs. Steady amber still says "needs you".
+    /// The breathe settles to a steady light after its first second (Phase 3 decision: steady amber when something
+    /// needs you). An agent can wait for hours; a loop for all that time was one of Wren's bigger idle costs.
     @State private var settled = false
     @State private var fireID = 0
 
@@ -163,7 +163,7 @@ private struct LightCueGlow<S: Shape>: ViewModifier {
             fireID += 1
             if c?.shape == .breathe {
                 let id = fireID
-                DispatchQueue.main.asyncAfter(deadline: .now() + 30) { if id == fireID { withAnimation(Motion.content) { settled = true } } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if id == fireID { withAnimation(Motion.content) { settled = true } } }
             }
             withAnimation(Motion.reduce ? .easeInOut(duration: 0.15) : (c == nil ? .easeIn(duration: 0.25) : .easeOut(duration: 0.1))) { lit = c != nil }
         }

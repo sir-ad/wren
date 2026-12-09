@@ -383,7 +383,7 @@ Depth is light over dark, not shadow.
   - `Motion.open` `spring(0.42, 0.80)` (the shape grows); `Motion.close` `spring(0.45, 1.0)` (shrinks, no overshoot); `Motion.state` `spring(0.3, 0.9)`; `Motion.interactive` `spring(0.38, 0.80)` (drag, swipe, hover nudge); `Motion.content` `.smooth(0.35)` (ease-in-out on macOS 13).
   - `AnyTransition.islandIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn` (an animation, 0.06 s after the shape) or `Motion.rowIn(i)` for list rows.
   - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`).
-  - Nothing lasts longer than 2 s, except the ambient glow loop. Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
+  - Nothing lasts longer than 2 s, except the thinking sweep on the island's edge (it stops after 60 s; `IslandLight`). Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
   - **One island through a turn** (`IslandMorph.swift`): the listening pill's 24 pt eyes grow into the hero row's mark (`MorphID.mark`) and your captions become its title (`MorphID.title`, moved at its own width with `.morphMoving` so it never reflows mid-flight) as the sheet opens; after the answer the mark flies back to the ear at rest (`MorphID.ear`). Use `.morph(id, in: ns, on)`; it keeps the view's identity when off and is off under Reduce Motion. When one block gives way to another in the same place (the trace to the answer, "Listening" to your words, the hero's second line) it uses `AnyTransition.swap`: out in 0.08 s (`Motion.swapOut`), in after it (`Motion.swapIn`), never two texts on top of each other.
   - Other tokens: `Motion.hover` (ease-out 0.12 s), `Motion.ambient` (the light of the moment changing, 1.2 s), `Motion.sweep` / `sweepFade` (the power-on scan). No view writes its own curve.
   - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 11 medium, sentence case, at the tertiary level. Chip and card fills are warm ink at 6 / 10 / 16 % (`fill1/2/3`), inside a `Line.subtle` hairline (`.islandSurface()`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
@@ -452,6 +452,22 @@ Anatomy: per step a marker (tick when done, ring + dot when current), an SF Symb
 | empty | a single current step: "Thinking" |
 
 A11y: each step reads "Done: …" or "Now: …". Do use specific progress text ("Reading 3 Jira tickets"). Don't show more than this turn's steps.
+
+### Island light (`IslandLight`, `IslandLight.swift`)
+
+The island's edge says what Wren is doing, in **one colour at a time** (it replaced the four-hue thinking Aura in v8.6).
+
+| State | Edge | Colour (Aurora) |
+|---|---|---|
+| Listening, dictating | brightens with your voice (opacity follows the mic level; the stroke is drawn once) | coral; mint for dictation |
+| Transcribing, thinking | one highlight sweeps around the edge every 2.4 s over a faint line; stops after 60 s | the light of the moment (`DayPhase.accent`) |
+| Speaking | follows Wren's voice (the speaker level) | the light of the moment |
+| Needs you (attention) | **steady amber**: one frame, no loop | amber |
+| Rest, done, everything else | none (cues still flash, `LightCue`) | |
+
+- A 1.5 pt line (`IslandMetrics.lightLine`) and a 6 pt glow (`lightGlow`). Ember and Mono map through `GlowStyle`.
+- Nothing runs while the island is hidden; Reduce Motion gives a still edge. The `needsYou` cue on the edge breathes for its first second, then holds steady.
+- Measured with `--island-gallery --play --hold <state>` (10 s, CPU of the playback process): thinking 52 → 37 %, speaking 57 → 26 %, listening 17 → 19 % (it had no edge before), rest and needs-you unchanged (≈ 0–1 %).
 
 ### Answer (`AnswerView`, `AnswerBlockView`, `AnswerView.swift`)
 An answer on screen, by block. Paragraphs in `Typo.answer` (15 regular, line spacing `Typo.answerLineSpacing`), `IslandInk.body`. Headings: levels 1–2 `Typo.title`, 3–6 `Typo.body` semibold. List items: a marker column (`•`, `1.`, `○`/`✓` for tasks) of `IslandMetrics.answerMarker` in `IslandInk.meta`, nested items step in `answerIndent`. Quotes: `Typo.quote`, `HUDInk.secondary`, stepped in, no bar. Code blocks: `.hud(.body)` monospaced on `islandSurface()`; inline `code` in `.hud(.callout)` monospaced. Tables: a `Grid`, header row semibold. Space above a block: 16 before a heading, 6 after one, 4 between list items, 12 between paragraphs (`answerParagraphGap`). Links open only if https.
@@ -692,6 +708,7 @@ A contract, not a goal. A component that breaks it isn't done.
 - A mouth, limbs or speech bubbles on the reactor.
 
 ## Change log
+- **2026-12-09 · v8.6.** The light carries the state (Phase 3, step 4): the island's edge is one colour at a time (`IslandLight.swift`): your voice while listening, one sweep while thinking, Wren's voice while speaking, steady amber when something needs you. The multi-hue thinking Aura (`Aura.swift`) is gone; the `needsYou` cue settles to steady after 1 s instead of 30 s. `--play --hold <state>` holds one state for measuring.
 - **2026-12-09 · v8.5.** One island through a turn (Phase 3, step 3): the pill's eyes and words carry into the sheet's hero row and the mark returns to the ear after an answer (`IslandMorph.swift`, `MorphID`, `.morph`); the trace and the answer, and "Listening" and your words, swap without overlapping (`AnyTransition.swap`). The island's off-token curves (11 in `NotchHUD.swift`, 2 in `HUD.swift`) are `Motion` tokens, with `Motion.hover`, `ambient`, `sweep`, `sweepFade`, `swapOut`, `swapIn` added. `--island-gallery --play` plays a turn for review.
 - **2026-12-09 · v8.4.** Answers read well (Phase 3, step 2): `AnswerView` replaces `ReplyText`. Markdown by block (headings, lists, quotes, code, tables, rules); the island grows with an answer up to `IslandMetrics.answerBudget` and then scrolls with a fade, instead of a 168 pt box; long, structured and typed answers use the full 600 pt width; new paragraphs fade in while an answer streams. The hero line says what an answer is from (`AnswerSource`). Home's "Last" is two lines with Open (the answer back in the island) and Copy; the hover marquee and its tokens are gone. Labels: the closed thinking label is the current step, not "Working"; the ask field's hint is "Answers on screen". Gallery: "Voice: a turn, end to end".
 

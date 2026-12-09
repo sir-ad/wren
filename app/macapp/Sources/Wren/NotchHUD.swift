@@ -1566,12 +1566,9 @@ struct Island: View {
         .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
         .overlay(IslandKeyline(tint: model.compactRest ? model.island.tint : nil, topRadius: topRadius, bottomRadius: bottomRadius))
         .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
-        .overlay {
-            // v6 D6: the thinking aura, only while Wren is thinking or speaking (Aura.swift).
-            if model.phase == .thinking || model.phase == .speaking {
-                ThinkingAura(topRadius: topRadius, bottomRadius: bottomRadius)
-            }
-        }
+        // The edge carries the state in one colour: your voice, the thinking sweep, Wren's voice, steady amber (IslandLight.swift).
+        .overlay(IslandLight(phase: model.phase, accent: model.dayPhase.accent, topRadius: topRadius,
+                             bottomRadius: bottomRadius, active: model.visible))
         .opacity(model.visible ? 1 : 0)
         .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
         .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)
