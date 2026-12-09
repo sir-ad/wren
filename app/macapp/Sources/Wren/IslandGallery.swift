@@ -46,6 +46,7 @@ enum IslandGallery {
         NSApp.setActivationPolicy(.regular)
         let args = CommandLine.arguments
         let scale = args.firstIndex(of: "--scale").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 1
+        if MorphPlay.requested { MorphPlay.play(); return }   // IslandMorph.swift: a turn's transitions, to record
         if let i = args.firstIndex(of: "--png"), i + 1 < args.count {
             renderPNG(to: args[i + 1], scale: scale)
             exit(0)

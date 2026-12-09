@@ -138,6 +138,9 @@ struct HeroRow: View {
     var ns: Namespace.ID? = nil
     /// One line at header size (the eyes mark, the title, the subtitle beside it): the sheet is out of room.
     var compact = false
+    /// IslandMorph: after an answer, the mark flies back to the ear at rest (`MorphID.ear` in this namespace).
+    var ear: Namespace.ID? = nil
+    var toEar = false
 
     var body: some View {
         if compact { compactBody } else { fullBody }
@@ -164,6 +167,7 @@ struct HeroRow: View {
         HStack(alignment: .center, spacing: IslandMetrics.pad) {
             Reactor(mode: mode, color: color, size: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
                 .matched(PageHeaderID.mark, in: ns)
+                .morph(MorphID.ear, in: ear, toEar)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(quiet ? Typo.body : Typo.title)
@@ -231,8 +235,8 @@ struct ScanSweep: View {
         .onChange(of: trigger) { _, on in
             guard on, !Motion.reduce else { return }
             y = -0.1; alpha = 1
-            withAnimation(.easeOut(duration: 0.75)) { y = 1.1 }
-            withAnimation(.easeIn(duration: 0.3).delay(0.5)) { alpha = 0 }
+            withAnimation(Motion.sweep) { y = 1.1 }
+            withAnimation(Motion.sweepFade) { alpha = 0 }
         }
     }
 }

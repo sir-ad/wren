@@ -408,7 +408,7 @@ final class WrenHUD {
 
     func addWidgets(_ ws: [WrenWidget]) {
         DispatchQueue.main.async {
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            withAnimation(Motion.content) {
                 self.model.widgets = Array((self.model.widgets + ws).suffix(3))
             }
         }
@@ -432,7 +432,7 @@ final class WrenHUD {
 
     func setActivity(_ activity: NotchActivity?) {
         DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(Motion.state) {
                 self.model.activity = activity
                 if let a = activity, self.model.trace.last?.text != a.text {
                     self.model.trace = Array((self.model.trace + [a]).suffix(5))
@@ -526,7 +526,7 @@ final class WrenHUD {
     func setMeeting(_ st: MeetingState) {
         DispatchQueue.main.async {
             let started = st.active && !self.model.meeting.active
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) { self.model.meeting = st }
+            withAnimation(Motion.state) { self.model.meeting = st }
             self.refreshMeetingSpan()
             self.meetingTimer?.invalidate()
             if st.active {
@@ -860,7 +860,7 @@ final class WrenHUD {
 
         cards.onChange = { [weak self] list, added in
             guard let self else { return }
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { self.model.cards = list }
+            withAnimation(Motion.content) { self.model.cards = list }
             let inCall = self.model.meeting.active
             if self.model.imminentCard != nil && !inCall { self.ensureOnScreen() }
             // New cards wait quietly during a call (the right ear badge shows on hover).
@@ -1094,7 +1094,7 @@ final class WrenHUD {
         let line = up.map { $0.start <= now ? "Now · \($0.title)" : "\(tf.string(from: $0.start)) \($0.title)" }
         if model.nextUp != line { model.nextUp = line }
         let p = Daylight.shared.phase()
-        if model.dayPhase != p { withAnimation(.easeInOut(duration: 1.2)) { model.dayPhase = p } }
+        if model.dayPhase != p { withAnimation(Motion.ambient) { model.dayPhase = p } }
     }
 
     private var meetingTimer: Timer?
@@ -1265,7 +1265,7 @@ final class WrenHUD {
         if let u = card.url, let url = URL(string: u), url.scheme?.lowercased() == "https" {
             NSWorkspace.shared.open(url)
         } else {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            withAnimation(Motion.state) {
                 model.openCard = model.openCard == card.id ? nil : card.id
             }
         }
@@ -1610,6 +1610,7 @@ struct Island: View {
                 } else {
                     Reactor(mode: compactMode, color: compactColor, size: 24,
                             running: model.visible && model.phase != .rest)
+                        .morph(MorphID.mark, in: headerNS, model.phase.isTurn)   // grows into the hero's mark
                 }
                 leftLabel
             }
@@ -1631,12 +1632,15 @@ struct Island: View {
         case .listening:
             // Live captions: the last few words as you say them.
             // Live captions fill the strip, newest words always in view (older ones fall off the front).
-            if model.heard.isEmpty { label("Listening") } else {
+            // Your words become the hero's title when the sheet opens (IslandMorph).
+            if model.heard.isEmpty { label("Listening").transition(.swap).morph(MorphID.title, in: headerNS) } else {
                 Text(model.heard.split(separator: " ").suffix(14).joined(separator: " "))
                     .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.9))
                     .lineLimit(1).truncationMode(.head)
+                    .transition(.swap)
+                    .morph(MorphID.title, in: headerNS)
             }
-        case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55))
+        case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55)).morph(MorphID.title, in: headerNS)
         case .thinking: wrenLabel(model.activity?.text ?? "Thinking")
         case .speaking: wrenLabel("Wren")
         case .done: wrenLabel("Wren")
@@ -1797,7 +1801,8 @@ struct Island: View {
                 HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
                         titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
                         quiet: model.phase == .speaking || model.phase == .done, ns: headerNS,
-                        compact: level >= 4 && model.phase == .rest && model.moment == nil)
+                        compact: level >= 4 && model.phase == .rest && model.moment == nil,
+                        ear: avatarNS, toEar: model.phase == .speaking || model.phase == .done)
             }
             if !(model.phase == .rest && model.moment != nil && model.moment?.quote == nil) {
                 HUDRule()
@@ -1807,12 +1812,13 @@ struct Island: View {
                 Text(msg).font(.system(size: 13)).foregroundColor(.white.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
             case .thinking:
-                TraceList(steps: model.trace, color: heroColor)
+                TraceList(steps: model.trace, color: heroColor).transition(.swap)
             case .speaking, .done:
                 AnswerView(text: model.reply,
                            room: IslandMetrics.answerRoom(screen: model.screenHeight, bar: model.barHeight,
                                                           done: model.phase == .done, widgets: !model.widgets.isEmpty),
                            streaming: model.phase == .speaking)
+                    .transition(.swap)
                 if !model.widgets.isEmpty { FittedWidgets(widgets: model.widgets) }
                 if model.phase == .done {
                     actions
@@ -2142,7 +2148,7 @@ struct Eyes: View {
             eye(w: w); eye(w: w)
         }
         .offset(x: offset.dx * size * 0.09, y: offset.dy * size * 0.07 - size * 0.02)
-        .animation(Motion.reduce ? nil : .spring(response: 0.18, dampingFraction: 0.8), value: expression)
+        .animation(Motion.reduce ? nil : Motion.interactive, value: expression)
     }
 
     private var offset: (dx: CGFloat, dy: CGFloat) {
@@ -2269,7 +2275,7 @@ struct SuggestionChip: View {
                 .background(Capsule().fill(Color.white.opacity(hover ? 0.12 : 0.06)))
         }
         .buttonStyle(.plain)
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+        .onHover { h in withAnimation(Motion.hover) { hover = h } }
     }
 }
 
@@ -2514,7 +2520,7 @@ struct CardRow: View {
             .fill(Color.white.opacity(hover ? 0.08 : 0.045)))
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+        .onHover { h in withAnimation(Motion.hover) { hover = h } }
     }
 }
 
@@ -2585,7 +2591,7 @@ struct AskField: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(focused ? 0.09 : 0.05)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .stroke(Color.white.opacity(focused ? 0.16 : 0.05), lineWidth: 0.6))
-        .animation(.easeOut(duration: 0.15), value: model.askText.isEmpty)
+        .animation(Motion.state, value: model.askText.isEmpty)
     }
 
     private func submit() {
@@ -2611,7 +2617,7 @@ struct FittedWidgets: View {
                 })
         }
         .onPreferenceChange(WidgetHeightKey.self) { h in
-            withAnimation(.easeOut(duration: 0.2)) { height = min(max(h, 30), 380) }
+            withAnimation(Motion.content) { height = min(max(h, 30), 380) }
         }
         .frame(height: height)
     }
