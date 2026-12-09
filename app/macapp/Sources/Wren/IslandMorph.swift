@@ -34,6 +34,14 @@ extension View {
     }
 }
 
+extension View {
+    /// Matched geometry that moves a block without resizing it: text keeps its own width on the way, so it never
+    /// wraps into a narrower box mid-flight (the question flying from the pill into the hero row).
+    @ViewBuilder func morphMoving(_ id: String, in ns: Namespace.ID?) -> some View {
+        if let ns { matchedGeometryEffect(id: id, in: ns, properties: .position) } else { self }
+    }
+}
+
 extension NotchPhase {
     /// A voice turn, from your first word to the answer: the phases whose marks morph into each other.
     var isTurn: Bool {

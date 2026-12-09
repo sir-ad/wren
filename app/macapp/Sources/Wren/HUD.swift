@@ -180,9 +180,11 @@ struct HeroRow: View {
                         .foregroundColor(color.opacity(0.85))
                         .lineLimit(subtitleLines)
                         .fixedSize(horizontal: false, vertical: true)
+                        .id(subtitle)
+                        .transition(.swap)   // "Thinking…" gives way to "From your calendar", never on top of it
                 }
             }
-            .matched(PageHeaderID.title, in: ns)
+            .morphMoving(PageHeaderID.title, in: ns)   // moves into place at its own width (no reflow on the way)
             Spacer(minLength: 0)
             if let readout {
                 Text(readout)
