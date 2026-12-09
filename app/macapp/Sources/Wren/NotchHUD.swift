@@ -1605,7 +1605,7 @@ struct Island: View {
                     RestAvatar(model: model, onOpen: onToggle)   // Wren's face at rest (Avatar.swift)
                         .matchedGeometryEffect(id: "avatar", in: avatarNS)
                 } else {
-                    Reactor(mode: compactMode, color: compactColor, size: 24,
+                    Reactor(mode: compactMode, color: compactColor, size: IslandMetrics.pillMark,
                             running: model.visible && model.phase != .rest)
                         .morph(MorphID.mark, in: headerNS, model.phase.isTurn)   // grows into the hero's mark
                 }
@@ -1632,7 +1632,7 @@ struct Island: View {
             // Your words become the hero's title when the sheet opens (IslandMorph).
             if model.heard.isEmpty { label("Listening").transition(.swap).morph(MorphID.title, in: headerNS) } else {
                 Text(model.heard.split(separator: " ").suffix(14).joined(separator: " "))
-                    .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                    .font(.hud(.body, .medium)).foregroundColor(.white.opacity(0.9))
                     .lineLimit(1).truncationMode(.head)
                     .transition(.swap)
                     .morph(MorphID.title, in: headerNS)
@@ -1653,7 +1653,7 @@ struct Island: View {
         case .dictFailed(let s): label(s, color: amber)
         case .rest:
             if let t = restLabel {
-                Text(t).font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.85))
+                Text(t).font(.hud(.body, .medium)).foregroundColor(.white.opacity(0.85))
                     .lineLimit(1).transition(.opacity)
             } else if model.moment != nil {
                 label("Wren")
@@ -1675,7 +1675,7 @@ struct Island: View {
     }
 
     private func label(_ s: String, color: Color = .white.opacity(0.88)) -> some View {
-        Text(s).font(.system(size: 12, weight: .semibold)).foregroundColor(color)
+        Text(s).font(.hud(.body, .semibold)).foregroundColor(color)
             .lineLimit(1).transition(.opacity)
     }
 
@@ -1684,8 +1684,8 @@ struct Island: View {
         case .listening: Bars(color: coral)
         case .dictating: Bars(color: mint)
         case .dictProcessing, .transcribing: Spinner()
-        case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundColor(mint)
-        case .dictFailed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundColor(amber)
+        case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(mint)
+        case .dictFailed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(amber)
         case .speaking: Bars(color: ion)
         case .thinking:
             HStack(spacing: 7) {
@@ -1695,11 +1695,11 @@ struct Island: View {
         case .done where model.followUp:
             HStack(spacing: 5) {
                 Circle().fill(coral).frame(width: 6, height: 6)
-                Text("Listening…").font(.system(size: 10.5, weight: .semibold)).foregroundColor(coral.opacity(0.9))
+                Text("Listening…").font(.hud(.caption, .semibold)).foregroundColor(coral.opacity(0.9))
             }
         case .done:
-            Text("⌥ to reply").font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.4))
-        case .attention: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(amber)
+            Text("⌥ to reply").font(.hud(.caption, .medium)).foregroundColor(.white.opacity(0.4))
+        case .attention: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: Typo.metaSize)).foregroundColor(amber)
         case .rest where model.meeting.active && model.isOpen:
             InCallDot()
         case .rest:
@@ -1711,7 +1711,7 @@ struct Island: View {
             RadarDot()
             if !model.cards.isEmpty {
                 Text("\(model.cards.count)")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.hud(.caption, .bold))
                     .foregroundColor(.black)
                     .contentTransition(.numericText())
                     .frame(minWidth: 16, minHeight: 16)
@@ -1806,7 +1806,7 @@ struct Island: View {
             }
             switch model.phase {
             case .attention(let msg):
-                Text(msg).font(.system(size: 13)).foregroundColor(.white.opacity(0.9))
+                Text(msg).font(.system(size: Typo.bodySize)).foregroundColor(.white.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
             case .thinking:
                 TraceList(steps: model.trace, color: heroColor).transition(.swap)
@@ -1824,7 +1824,7 @@ struct Island: View {
             case .rest where model.tourOn:
                 FirstRunView(tour: FirstRun.shared, keyName: model.pttName)
             case .rest where model.moment != nil:
-                if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
+                if let q = model.moment?.quote { QuoteView(quote: q, size: Typo.quoteSize, dim: false) }
             case .rest:
                 // v6 pages (Pages.swift): Home = NOW · NEXT · LAST (Home.swift), the ask field and cards; Agents; Shelf.
                 IslandPages(model: model, level: level) {
@@ -1842,10 +1842,10 @@ struct Island: View {
     @ViewBuilder private var heardLine: some View {
         if !model.heard.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "waveform").font(.system(size: 10, weight: .semibold))
+                Image(systemName: "waveform").font(.system(size: Typo.microSize, weight: .semibold))
                     .foregroundColor(.white.opacity(0.35))
                 Text(model.heard)
-                    .font(.system(size: 12))
+                    .font(.hud(.body, .regular))
                     .foregroundColor(.white.opacity(0.5))
                     .lineLimit(2)
             }
@@ -1894,17 +1894,17 @@ struct Island: View {
     @ViewBuilder private var insightList: some View {
         if model.meeting.active && !model.insights.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("From this meeting").font(.system(size: 12, weight: .semibold)).foregroundColor(.white.opacity(0.7))
+                Text("From this meeting").font(.hud(.body, .semibold)).foregroundColor(.white.opacity(0.7))
                 ForEach(model.insights.prefix(5)) { ins in
                     Button { onAsk("From the meeting I'm in: \(ins.text) Tell me more, briefly.") } label: {
                         HStack(alignment: .top, spacing: 9) {
-                            Image(systemName: ins.symbol).font(.system(size: 11, weight: .semibold))
+                            Image(systemName: ins.symbol).font(.system(size: Typo.metaSize, weight: .semibold))
                                 .foregroundColor(ins.kind == "risk" ? amber : model.dayPhase.accent).frame(width: 16)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(ins.text).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.88))
+                                Text(ins.text).font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.88))
                                     .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                                 if let src = ins.source, !src.isEmpty, src != "null" {
-                                    Text((src as NSString).lastPathComponent).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.35))
+                                    Text((src as NSString).lastPathComponent).font(.hud(.caption, .regular)).foregroundColor(.white.opacity(0.35))
                                 }
                             }
                             Spacer(minLength: 0)
@@ -1929,20 +1929,20 @@ struct Island: View {
                 HStack(spacing: 14) {
                     HStack(spacing: 7) {
                         Keycap(text: model.pttName)
-                        Text("Ask Wren").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                        Text("Ask Wren").font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.62))
                     }
                     HStack(spacing: 7) {
                         Keycap(text: FnMonitor.key.name)
-                        Text("Dictate anywhere").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                        Text("Dictate anywhere").font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.62))
                     }
                     FindKey()   // "/ Every command" (Findable.swift)
                 }
             }
             if !model.reply.isEmpty {
                 if !home { HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "arrow.turn.down.right").font(.system(size: Typo.microSize, weight: .semibold))
                         .foregroundColor(.white.opacity(0.3))
-                    Text(model.reply).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                    Text(model.reply).font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.62))
                         .lineLimit(3)
                 } }
             } else if !model.meeting.active {
@@ -1964,7 +1964,7 @@ struct Island: View {
             if pendingDrafts > 0 {
                 Text(pendingDrafts == 1 ? "1 draft is waiting for you. Nothing is sent until you approve it."
                                         : "\(pendingDrafts) drafts are waiting for you. Nothing is sent until you approve.")
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.58))
+                    .font(.system(size: Typo.metaSize)).foregroundColor(.white.opacity(0.58))
             }
         }
     }
@@ -1973,15 +1973,15 @@ struct Island: View {
     private var meetingRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "phone.fill")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: Typo.metaSize, weight: .semibold))
                 .foregroundColor(mint)
                 .frame(width: 26, height: 26)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(mint.opacity(0.14)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.meeting.title ?? "Call in \(model.meeting.app ?? "progress")")
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
+                    .font(.hud(.body, .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
                 Text("\(model.meeting.app ?? "Call") · answers stay on screen · hidden when you share")
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
+                    .font(.system(size: Typo.metaSize)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
@@ -2222,15 +2222,15 @@ struct MomentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: moment.symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
-                Text(moment.title).font(.system(size: 15.5, weight: .semibold)).foregroundColor(.white.opacity(0.95))
+                Image(systemName: moment.symbol).font(.system(size: Typo.bodySize, weight: .semibold)).foregroundColor(accent)
+                Text(moment.title).font(.system(size: Typo.titleSize, weight: .semibold)).foregroundColor(.white.opacity(0.95))
                     .lineLimit(1)
             }
             if let line = moment.line {
-                Text(line).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.66))
+                Text(line).font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.66))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let q = moment.quote { QuoteView(quote: q, size: 14, dim: false).padding(.top, 2) }
+            if let q = moment.quote { QuoteView(quote: q, size: Typo.quoteSize, dim: false).padding(.top, 2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2265,7 +2265,7 @@ struct SuggestionChip: View {
     var body: some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: Typo.metaSize, weight: .medium))
                 .foregroundColor(.white.opacity(hover ? 0.92 : 0.66))
                 .lineLimit(1)
                 .fixedSize()   // a chip is never cut mid-word; labels are kept short instead
@@ -2321,11 +2321,11 @@ struct ActivityRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: activity.symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.hud(.body, .semibold))
                 .foregroundColor(ion)
                 .frame(width: 26, height: 26)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ion.opacity(0.14)))
-            Shimmer(text: activity.text, base: .white.opacity(0.75), size: 13)
+            Shimmer(text: activity.text, base: .white.opacity(0.75), size: Typo.bodySize)
             Spacer(minLength: 0)
         }
         .id(activity.text)
@@ -2342,8 +2342,8 @@ struct PillButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-                Text(title).font(.system(size: 11.5, weight: .medium))
+                Image(systemName: symbol).font(.system(size: Typo.microSize, weight: .semibold))
+                Text(title).font(.hud(.footnote, .medium))
             }
             .foregroundColor(.white.opacity(hover ? 0.95 : 0.7))
             .padding(.horizontal, 10).padding(.vertical, 5)
@@ -2362,8 +2362,8 @@ struct ApproveButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-                Text(title).font(.system(size: 11.5, weight: .semibold))
+                Image(systemName: "checkmark").font(.system(size: Typo.microSize, weight: .bold))
+                Text(title).font(.hud(.footnote, .semibold))
             }
             .foregroundColor(.black.opacity(0.85))
             .padding(.horizontal, 11).padding(.vertical, 5)
@@ -2392,7 +2392,7 @@ struct Elapsed: View {
         TimelineView(.periodic(from: .now, by: 1)) { tl in
             let s = Int(tl.date.timeIntervalSince(since ?? tl.date))
             Text(s < 60 ? "\(s)s" : "\(s / 60)m \(s % 60)s")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .font(.hud(.caption, .medium).monospacedDigit())
                 .foregroundColor(.white.opacity(0.38))
                 .contentTransition(.numericText())
         }
@@ -2403,7 +2403,7 @@ struct Keycap: View {
     var text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(.hud(.caption, .semibold))
             .foregroundColor(.white.opacity(0.8))
             .padding(.horizontal, 6).padding(.vertical, 2.5)
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.1)))
@@ -2445,21 +2445,21 @@ struct CardRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: style.0)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.hud(.footnote, .semibold))
                     .foregroundColor(style.1)
                     .frame(width: 26, height: 26)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(style.1.opacity(0.15)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(card.title).font(.system(size: 12.5, weight: .semibold))
+                    Text(card.title).font(.hud(.body, .semibold))
                         .foregroundColor(.white.opacity(0.92)).lineLimit(1)
                     if let s = card.subtitle {
-                        Text(s).font(.system(size: 11)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
+                        Text(s).font(.system(size: Typo.metaSize)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
                 if hover {
                     Button(action: onClose) {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                        Image(systemName: "xmark").font(.system(size: Typo.microSize, weight: .bold))
                             .foregroundColor(.white.opacity(0.55))
                             .frame(width: 18, height: 18)
                             .background(Circle().fill(Color.white.opacity(0.1)))
@@ -2471,8 +2471,8 @@ struct CardRow: View {
                     // The call link from your calendar: one click, no hunting in Teams.
                     Button(action: onTap) {
                         HStack(spacing: 5) {
-                            Image(systemName: "video.fill").font(.system(size: 9.5, weight: .bold))
-                            Text("Join").font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: "video.fill").font(.system(size: Typo.microSize, weight: .bold))
+                            Text("Join").font(.hud(.footnote, .semibold))
                         }
                         .foregroundColor(.black)
                         .padding(.horizontal, 10).padding(.vertical, 4)
@@ -2483,12 +2483,12 @@ struct CardRow: View {
                     .accessibilityLabel("Join \(card.title)")
                 } else {
                     Image(systemName: card.url != nil ? "arrow.up.right" : (open ? "chevron.up" : "chevron.down"))
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: Typo.microSize, weight: .bold))
                         .foregroundColor(.white.opacity(card.url != nil || card.body != nil ? 0.5 : 0))
                 }
             }
             if open, let b = card.body {
-                Text(b).font(.system(size: 12)).lineSpacing(2)
+                Text(b).font(.hud(.body, .regular)).lineSpacing(2)
                     .foregroundColor(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -2499,12 +2499,12 @@ struct CardRow: View {
                 HStack(spacing: 8) {
                     if busy {
                         Spinner()
-                        Text("Working…").font(.system(size: 11.5, weight: .medium)).foregroundColor(.white.opacity(0.55))
+                        Text("Working…").font(.hud(.footnote, .medium)).foregroundColor(.white.opacity(0.55))
                     } else {
                         ApproveButton(title: card.action ?? "Approve", action: onApprove)
                         PillButton(title: "Skip", symbol: "xmark", action: onSkip)
                         if card.body != nil && !open {
-                            Text("Click to read the draft").font(.system(size: 10.5)).foregroundColor(.white.opacity(0.32))
+                            Text("Click to read the draft").font(.hud(.caption, .regular)).foregroundColor(.white.opacity(0.32))
                         }
                     }
                     Spacer(minLength: 0)
@@ -2568,15 +2568,15 @@ struct AskField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "text.cursor").font(.system(size: 11, weight: .semibold))
+            Image(systemName: "text.cursor").font(.system(size: Typo.metaSize, weight: .semibold))
                 .foregroundColor(.white.opacity(focused ? 0.7 : 0.35))
             TextField(placeholder, text: $model.askText, onEditingChanged: { focused = $0 }, onCommit: submit)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(.hud(.body, .regular))
                 .foregroundColor(.white.opacity(0.92))
             if !model.askText.isEmpty {
                 Button(action: submit) {
-                    Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold)).foregroundColor(.black)
+                    Image(systemName: "arrow.up").font(.system(size: Typo.microSize, weight: .bold)).foregroundColor(.black)
                         .frame(width: 20, height: 20).background(Circle().fill(Color(red: 0.42, green: 0.84, blue: 1.0)))
                 }
                 .buttonStyle(.plain)

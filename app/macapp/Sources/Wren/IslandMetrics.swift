@@ -110,6 +110,8 @@ enum IslandMetrics {
     static let heroMarkQuiet: CGFloat = 40
     /// A compact page header's mark (Agents, Shelf).
     static let headerMark: CGFloat = 28
+    /// The eyes in the listening and thinking pill (they grow into `heroMark` as the sheet opens).
+    static let pillMark: CGFloat = 24
     /// A chip's padding (the "from Mail" tag).
     static let chipPadH: CGFloat = 7
     static let chipPadV: CGFloat = 2
@@ -180,7 +182,9 @@ enum Typo {
     static let answer = Font.system(size: titleSize, weight: .regular)
     static let answerLineSpacing: CGFloat = 4.5
     /// A quote in New York italic, at the size its context asks for (14 in a moment, 15 on the focus panel, 12.5 dimmed).
-    static func quote(_ size: CGFloat = 14) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
+    /// A quote in a moment or the evening hint.
+    static let quoteSize: CGFloat = 14
+    static func quote(_ size: CGFloat = quoteSize) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
 }
 
 extension View {
