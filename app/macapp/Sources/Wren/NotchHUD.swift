@@ -212,6 +212,10 @@ final class NotchModel: ObservableObject {
     @Published var noNotch = false
     @Published var nextUp: String?     // "18:30 Standup", for the resting pill
     var barHeight: CGFloat = 32
+    /// The screen's visible height, for the answer budget (AnswerView.swift).
+    @Published var screenHeight: CGFloat = 900
+    /// Home's "Last" → Open: the last answer back in the island (wired by the HUD).
+    var onOpenAnswer: () -> Void = {}
 
     @Published var pinned = false           // clicked open: stays until clicked again / Esc
 
@@ -325,6 +329,11 @@ final class WrenHUD {
         // `--island-gallery`: the gallery window instead of the real notch panel (IslandGallery.swift).
         if IslandGallery.requested { DispatchQueue.main.async { IslandGallery.show() }; return }
         DispatchQueue.main.async { self.setUp() }
+        model.onOpenAnswer = { [weak self] in
+            guard let self, !self.model.reply.isEmpty else { return }
+            self.setPhase(.done)
+            self.scheduleCollapse(after: 25)
+        }
     }
 
     /// No sounds while sharing or in a call (they'd be heard by everyone).
@@ -896,6 +905,7 @@ final class WrenHUD {
         model.narrowScreen = s.frame.width < 1500
         let bar = s.frame.maxY - s.visibleFrame.maxY
         model.barHeight = max(24, s.safeAreaInsets.top > 0 ? s.safeAreaInsets.top : bar)
+        model.screenHeight = s.visibleFrame.height
         if let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, s.safeAreaInsets.top > 0 {
             model.notchWidth = s.frame.width - l.width - r.width
         } else {
@@ -1372,9 +1382,6 @@ enum Motion {
     static let hoverExit: TimeInterval = 0.10
     /// The drop shelf closes this long after a drag leaves it.
     static let dropClose: TimeInterval = 0.50
-    /// Marquee: pause at each end, and points per second (only while hovered).
-    static let marqueePause: TimeInterval = 0.6
-    static let marqueeSpeed: CGFloat = 28
 }
 
 /// The block that enters or leaves the island: scale 0.92 from the top, blur 6 → 0, with opacity.
@@ -1447,11 +1454,6 @@ struct NotchRoot: View {
     }
 }
 
-private struct HeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
 private struct RectKey: PreferenceKey {
     static var defaultValue: CGRect = .zero
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
@@ -1483,6 +1485,8 @@ struct Island: View {
         if model.noNotch, model.phase == .rest, !model.isOpen { return 2 * IslandMetrics.wingLeft.upperBound }
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
         if model.isOpen, model.phase == .rest { return IslandMetrics.expandedSize.width }   // v6 Home: 600 wide
+        if model.isOpen, model.phase == .speaking || model.phase == .done,
+           IslandMetrics.answerWide(reply: model.reply, typed: model.speakSilently) { return IslandMetrics.expandedSize.width }
         if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
         if model.phase.isDictation { return base + 190 }
         // While you're talking, room for your words (a live moment, not the resting width the menu bar cares about).
@@ -1633,7 +1637,7 @@ struct Island: View {
                     .lineLimit(1).truncationMode(.head)
             }
         case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55))
-        case .thinking: wrenLabel("Working")
+        case .thinking: wrenLabel(model.activity?.text ?? "Thinking")
         case .speaking: wrenLabel("Wren")
         case .done: wrenLabel("Wren")
         case .attention: label("Needs you", color: amber)
@@ -1728,10 +1732,13 @@ struct Island: View {
         switch model.phase {
         case .thinking:
             return (.thinking, heard ?? "Working on it", (model.activity?.text ?? "Thinking") + "…")
-        case .speaking: return (.speaking, heard ?? "Wren", model.answeredOnDevice ? "Speaking · on-device" : "Speaking")
+        case .speaking:
+            return (.speaking, heard ?? "Wren",
+                    AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice, fallback: "Speaking"))
         case .done:
             let how = model.actionDone == true ? "Done on your Mac" : model.actionDone == false ? "Couldn't do that"
-                : model.answeredOnDevice ? "Answered on-device · private" : (model.speakSilently ? "Answered on screen" : "Answered")
+                : AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice,
+                                        fallback: model.speakSilently ? "Answered on screen" : "Answered")
             return (.done, heard ?? "Done", how)
         case .attention: return (.attention, "Needs you", nil)
         case .listening where heard != nil: return (.listening, heard!, "Listening")
@@ -1802,7 +1809,10 @@ struct Island: View {
             case .thinking:
                 TraceList(steps: model.trace, color: heroColor)
             case .speaking, .done:
-                ReplyText(text: model.reply)
+                AnswerView(text: model.reply,
+                           room: IslandMetrics.answerRoom(screen: model.screenHeight, bar: model.barHeight,
+                                                          done: model.phase == .done, widgets: !model.widgets.isEmpty),
+                           streaming: model.phase == .speaking)
                 if !model.widgets.isEmpty { FittedWidgets(widgets: model.widgets) }
                 if model.phase == .done {
                     actions
@@ -2319,49 +2329,6 @@ struct ActivityRow: View {
     }
 }
 
-struct ReplyText: View {
-    var text: String
-    @State private var height: CGFloat = 20
-    private let maxH: CGFloat = 168
-
-    /// Light markdown (bold, italics, `code`, links) while keeping line breaks.
-    private var rendered: AttributedString {
-        let t = text.isEmpty ? " " : text
-        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: t, options: opts)) ?? AttributedString(t)
-    }
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                Text(rendered)
-                    .font(Typo.answer)
-                    .lineSpacing(Typo.answerLineSpacing)
-                    .foregroundColor(.white.opacity(0.93))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .environment(\.openURL, OpenURLAction { url in
-                        url.scheme?.lowercased() == "https" ? .systemAction : .discarded
-                    })
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: HeightKey.self, value: g.size.height)
-                    })
-                    .id("end")
-            }
-            .onPreferenceChange(HeightKey.self) { h in
-                withAnimation(.easeOut(duration: 0.18)) { height = min(max(h, 18), maxH) }
-            }
-            .frame(height: height)
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                         .init(color: .black, location: 0.85),
-                                         .init(color: .black.opacity(text.count > 260 ? 0.2 : 1), location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
-            .onChange(of: text) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-        }
-    }
-}
-
 struct PillButton: View {
     var title: String
     var symbol: String
@@ -2611,7 +2578,7 @@ struct AskField: View {
                 .buttonStyle(.plain)
                 .transition(.scale.combined(with: .opacity))
             } else {
-                Text("silent reply").font(.system(size: 10)).foregroundColor(.white.opacity(0.25))
+                Text("Answers on screen").font(Typo.micro).foregroundStyle(IslandInk.micro)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)

@@ -146,10 +146,16 @@ struct HomeZones: View {
         }
     }
 
+    /// The last answer: two lines of its words (no marks), ending in an ellipsis; Open shows all of it in the island.
     private var lastRow: some View {
         row {
-            MarqueeLine(text: model.reply.replacingOccurrences(of: "\n", with: " "), running: model.hovering || model.pinned)
-                .frame(maxWidth: .infinity)
+            Text(AnswerMarkdown.plain(model.reply))
+                .font(Typo.body).foregroundStyle(IslandInk.body.opacity(IslandMetrics.lastLineOpacity))
+                .lineLimit(2).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            action("Open", symbol: "arrow.up.left.and.arrow.down.right", color: HUDColor.primary) { model.onOpenAnswer() }
+                .accessibilityLabel("Open the last answer")
             action("Copy", symbol: "doc.on.doc", color: IslandInk.title) {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(model.reply, forType: .string)
@@ -176,47 +182,5 @@ struct IslandActionStyle: ButtonStyle {
             .padding(.horizontal, IslandMetrics.gap * 2).padding(.vertical, IslandMetrics.gap - 1)
             .background(Capsule().fill(configuration.isPressed ? IslandMetrics.fill3 : IslandMetrics.fill2))
             .animation(Motion.state, value: configuration.isPressed)
-    }
-}
-
-/// One line that scrolls sideways when it is longer than its box (plans §5). It rests `Motion.marqueePause` at each
-/// end and moves at `Motion.marqueeSpeed`. It runs only while the island is hovered (`running`): at rest, or with
-/// the pointer away, the line is still and starts from its beginning.
-struct MarqueeLine: View {
-    let text: String
-    var running: Bool
-
-    var body: some View {
-        GeometryReader { g in
-            let textW = (text as NSString).size(withAttributes: [.font: Typo.nsBody]).width
-            let overflow = max(0, textW - g.size.width)
-            TimelineView(.animation(minimumInterval: 1.0 / IslandMetrics.marqueeFPS, paused: !running || overflow == 0 || Motion.reduce)) { tl in
-                Text(text)
-                    .font(Typo.body).foregroundStyle(IslandInk.body.opacity(IslandMetrics.lastLineOpacity))
-                    .fixedSize()
-                    .offset(x: running && !Motion.reduce ? -Self.offset(tl.date, overflow: overflow) : 0)
-                    .frame(width: g.size.width, alignment: .leading)
-            }
-            .clipped()
-            .mask(overflow > 0 ? AnyView(fade) : AnyView(Rectangle()))
-        }
-        .frame(height: IslandMetrics.lineHeight)
-    }
-
-    /// A soft fade at the right edge tells you there is more.
-    private var fade: some View {
-        LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.9), .init(color: .clear, location: 1)],
-                       startPoint: .leading, endPoint: .trailing)
-    }
-
-    /// How far the text has moved: rest, travel to the end, rest, then start over.
-    static func offset(_ date: Date, overflow: CGFloat) -> CGFloat {
-        guard overflow > 0 else { return 0 }
-        let travel = Double(overflow / Motion.marqueeSpeed)
-        let cycle = Motion.marqueePause + travel + Motion.marqueePause
-        let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: cycle)
-        if t < Motion.marqueePause { return 0 }
-        if t > Motion.marqueePause + travel { return overflow }
-        return CGFloat(t - Motion.marqueePause) * Motion.marqueeSpeed
     }
 }

@@ -218,6 +218,8 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - **Reactor:** the core has eyes, a segmented ring, and fine ticks that become a live audio spectrum. Arcs orbit while Wren works.
   - **Hero row:** every open state leads with what you asked or what's happening, then the answer.
   - **Live trace:** the steps Wren is taking, ticked off as it goes.
+  - **Answers that read well:** headings, lists, tables, quotes and code show as such. A long answer grows the notch to about 60% of your screen before it scrolls, and long or typed answers use the full width. Under your question, Wren says what the answer is from ("From your calendar and your mail", "Thought deeper · from the web", "Private · on your Mac").
+  - **Last answer:** on Home, two lines of the last answer with **Open** (the whole answer back in the notch) and **Copy**.
   - **Ears:** a WREN wordmark and the time.
   - **Power-on:** a single scan sweep on open.
 - **Clicking:** a near-invisible strip over the top centre catches clicks, so they no longer fall through to the app underneath. Hover wakes the notch through events, with no polling at rest. Click to pin it open; click anywhere else or press Esc to close.

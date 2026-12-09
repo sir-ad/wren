@@ -85,9 +85,7 @@ enum IslandMetrics {
     static let rowGap: CGFloat = 10
     static let rowInset: CGFloat = 12
     static let actionGlyph: CGFloat = 10
-    static let lineHeight: CGFloat = 18
     static let lastLineOpacity: Double = 0.8
-    static let marqueeFPS: Double = 30
     /// The solid disc of an agent asking.
     static let askMark: CGFloat = 18
     /// The little state dot beside a label.
@@ -183,8 +181,6 @@ enum Typo {
     static let answerLineSpacing: CGFloat = 4.5
     /// A quote in New York italic, at the size its context asks for (14 in a moment, 15 on the focus panel, 12.5 dimmed).
     static func quote(_ size: CGFloat = 14) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
-    /// `body` for measuring text (the marquee): the same size, weight and design as `Typo.body`.
-    static var nsBody: NSFont { NSFont.systemFont(ofSize: bodySize, weight: .medium) }
 }
 
 extension View {

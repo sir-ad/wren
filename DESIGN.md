@@ -382,7 +382,7 @@ Depth is light over dark, not shadow.
 - **Responsive family** (springs, interruptible). The token is `enum Motion` in `NotchHUD.swift`; don't redefine it:
   - `Motion.open` `spring(0.42, 0.80)` (the shape grows); `Motion.close` `spring(0.45, 1.0)` (shrinks, no overshoot); `Motion.state` `spring(0.3, 0.9)`; `Motion.interactive` `spring(0.38, 0.80)` (drag, swipe, hover nudge); `Motion.content` `.smooth(0.35)` (ease-in-out on macOS 13).
   - `AnyTransition.islandIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn` (an animation, 0.06 s after the shape) or `Motion.rowIn(i)` for list rows.
-  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`). The marquee rests 0.6 s at each end and moves 28 pt/s, only while hovered (`Motion.marqueePause`, `marqueeSpeed`).
+  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`).
   - Nothing lasts longer than 2 s, except the ambient glow loop. Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
   - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 11 medium, sentence case, at the tertiary level. Chip and card fills are warm ink at 6 / 10 / 16 % (`fill1/2/3`), inside a `Line.subtle` hairline (`.islandSurface()`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
   - **v7r refinements:** a wing never shows an ellipsis (the right wing takes the project's first word or the title's first word when ≤ 7 characters, else the count, else only the icon: `Moment.wingLabel`). The greeting is Home's; Agents and Shelf get a one-line `Typo.title` header ("Agents · 4") with the eyes mark, matched to the Home hero (`PageHeader`, `matchedGeometryEffect`). The rule under the header is a full-width hairline at `fill1` (no accent tick). The closed notch stays bare; eyes **peek** in the left wing only for a mood moment (agent done ^ ^ 1.2 s, needs you amber with a double blink, a click that closed the sheet), then go; Reduce Motion fades. `NowPlaying` carries `artwork` and `dominant`; the album mark shows the 20 pt cover (radius 4) with a blur-10, 35 % glow in the cover's colour. Quote, answer and chip text use `Typo.quote/answer/meta`.
@@ -450,6 +450,22 @@ Anatomy: per step a marker (tick when done, ring + dot when current), an SF Symb
 | empty | a single current step: "Thinking" |
 
 A11y: each step reads "Done: …" or "Now: …". Do use specific progress text ("Reading 3 Jira tickets"). Don't show more than this turn's steps.
+
+### Answer (`AnswerView`, `AnswerBlockView`, `AnswerView.swift`)
+An answer on screen, by block. Paragraphs in `Typo.answer` (15 regular, line spacing `Typo.answerLineSpacing`), `IslandInk.body`. Headings: levels 1–2 `Typo.title`, 3–6 `Typo.body` semibold. List items: a marker column (`•`, `1.`, `○`/`✓` for tasks) of `IslandMetrics.answerMarker` in `IslandInk.meta`, nested items step in `answerIndent`. Quotes: `Typo.quote`, `HUDInk.secondary`, stepped in, no bar. Code blocks: `.hud(.body)` monospaced on `islandSurface()`; inline `code` in `.hud(.callout)` monospaced. Tables: a `Grid`, header row semibold. Space above a block: 16 before a heading, 6 after one, 4 between list items, 12 between paragraphs (`answerParagraphGap`). Links open only if https.
+
+| State | Look |
+|---|---|
+| short | the island fits the answer; a spoken short answer keeps the narrow sheet |
+| long / structured / typed | the sheet is the full expanded width (`answerWide`: typed, over 280 characters, or anything but paragraphs) |
+| past the budget | the island grows to `answerBudget` (60% of the screen's visible height, 320–680 pt), then the answer scrolls; its lower edge fades over 28 pt and the last line can scroll clear of the fade |
+| with widgets | the answer keeps 168 pt and the widgets get the rest |
+| streaming | each new paragraph or item fades in (`Motion.content`); the one being written shows plain and stays in view |
+| Reduce Motion | no fade, no animated growth |
+
+Hero line under the question (`AnswerSource`): what the answer is from, not how it was made: "From your calendar", "From your calendar and your mail", "From …, … and 2 more", "Thought deeper · from the web", "Private · on your Mac". With no source in the trace: "Speaking", "Answered", "Answered on screen".
+
+A11y: the answer reads as one text, without the marks. Do let a long answer grow before it scrolls. Don't put a box with its own cap inside the island. Gallery: "Voice: a turn, end to end".
 
 ### Card (`GlassCard`, `Cards.swift`; notch cards in `NotchHUD.swift`)
 Anatomy: header (22 pt reactor without eyes · title `body` semibold · pin and close `IconButton`s) · body (`callout`, `HUDInk.primary`, selectable) · widgets. 380 pt wide, `HUDRadius.lg`, `HUDSpace.lg` padding, glass + card scrim + hairline edge.
@@ -674,6 +690,7 @@ A contract, not a goal. A component that breaks it isn't done.
 - A mouth, limbs or speech bubbles on the reactor.
 
 ## Change log
+- **2026-12-09 · v8.4.** Answers read well (Phase 3, step 2): `AnswerView` replaces `ReplyText`. Markdown by block (headings, lists, quotes, code, tables, rules); the island grows with an answer up to `IslandMetrics.answerBudget` and then scrolls with a fade, instead of a 168 pt box; long, structured and typed answers use the full 600 pt width; new paragraphs fade in while an answer streams. The hero line says what an answer is from (`AnswerSource`). Home's "Last" is two lines with Open (the answer back in the island) and Copy; the hover marquee and its tokens are gone. Labels: the closed thinking label is the current step, not "Working"; the ask field's hint is "Answers on screen". Gallery: "Voice: a turn, end to end".
 
 - **2026-12-08 · v8.3.** Touch Bar line: one label (system font, truncating at the head so the newest words show, 160–460 pt, low visibility priority) with what Wren hears, writes down or answers; Stop has high priority so the line gives way first. The Control Strip key is mint (`HUDColor.State.dictation`) while you dictate. The bar opens for a turn or a dictation and closes after (`touchBar.live`), not in a call (the call app's mute key) and never while presenting. Markdown marks are dropped. Updates are capped at about 8 a second. `Wren --touch-bar-preview` is the Touch Bar's gallery.
 - **2026-12-07 · v8.2.** Touch Bar surface: a Control Strip key tinted by state (`HUDColor.State.listening`, `HUDColor.primary`, `HUDColor.State.attention`; still, no animation) and a context bar of SF Symbol + title keys from `ContextActions` (at most six; "Hold to talk" first in `HUDColor.primary`; a waiting agent in amber). During a turn the bar shows only Stop. While presenting it offers nothing private. Keys only open, ask or draft. The notch's chips under "Ask Wren anything…" come from the same list (`ContextChip`).
