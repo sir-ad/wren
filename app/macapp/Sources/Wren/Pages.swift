@@ -100,8 +100,7 @@ struct PageHeader: View {
 
     var body: some View {
         HStack(spacing: IslandMetrics.rowGap) {
-            FilamentMark(mode: .idle, height: IslandMetrics.headerMark, running: false)
-                .matched(PageHeaderID.mark, in: ns)
+            // A page is at rest: no mark, the title leads.
             Text(count > 0 ? "\(page.title) · \(count)" : page.title)
                 .typoTitle().lineLimit(1).islandNumber()
                 .matched(PageHeaderID.title, in: ns)

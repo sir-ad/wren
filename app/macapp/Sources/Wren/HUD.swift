@@ -148,9 +148,11 @@ struct HeroRow: View {
 
     private var compactBody: some View {
         HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
-            FilamentMark(mode: mode, height: IslandMetrics.headerMark, running: false)
-                .matched(PageHeaderID.mark, in: ns)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + IslandMetrics.gap }
+            if FilamentMode(mode) != .rest {   // at rest there is no mark, and no gap for one: the title leads
+                FilamentMark(mode: mode, height: IslandMetrics.headerMark, running: false)
+                    .matched(PageHeaderID.mark, in: ns)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + IslandMetrics.gap }
+            }
             HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
                 Text(title).font(Typo.title).foregroundColor(.white.opacity(0.96)).lineLimit(1)
                 if let subtitle {
@@ -165,9 +167,11 @@ struct HeroRow: View {
 
     private var fullBody: some View {
         HStack(alignment: .center, spacing: IslandMetrics.pad) {
-            FilamentMark(mode: mode, height: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
-                .matched(PageHeaderID.mark, in: ns)
-                .morph(MorphID.ear, in: ear, toEar)
+            if FilamentMode(mode) != .rest {
+                FilamentMark(mode: mode, height: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
+                    .matched(PageHeaderID.mark, in: ns)
+                    .morph(MorphID.ear, in: ear, toEar)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(quiet ? Typo.body : Typo.title)
@@ -305,18 +309,8 @@ struct Glass: NSViewRepresentable {
     func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
-/// Black where it meets the notch, frosted glass as it opens downward.
+/// One material, open or closed: opaque black, so the island reads as part of the hardware, never a window.
 struct NotchSurface: View {
     var open: Bool
-    var body: some View {
-        ZStack {
-            Color.black
-            if open {
-                Glass().transition(.opacity)
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.9), location: 0.12),
-                                       .init(color: .black.opacity(0.55), location: 0.45), .init(color: .black.opacity(0.62), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-        }
-    }
+    var body: some View { Color.black }
 }

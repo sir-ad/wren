@@ -1412,16 +1412,8 @@ let violet = Color(red: 0.70, green: 0.58, blue: 1.0)
 let mint = Color(red: 0.45, green: 0.90, blue: 0.62)
 
 extension DayPhase {
-    /// The light of the moment (see DESIGN.md).
-    var accent: Color {
-        switch self {
-        case .dawn: return Color(red: 1.0, green: 0.72, blue: 0.55)
-        case .day: return ion
-        case .golden: return Color(red: 1.0, green: 0.70, blue: 0.36)
-        case .dusk: return Color(red: 0.86, green: 0.55, blue: 0.95)
-        case .night: return Color(red: 0.55, green: 0.62, blue: 1.0)
-        }
-    }
+    /// Colour carries meaning only, never the time of day (PRODUCT.md): every phase draws in the same neutral ink.
+    var accent: Color { HUDInk.base.opacity(0.7) }
 }
 
 struct NotchRoot: View {
@@ -1590,19 +1582,13 @@ struct Island: View {
     private var header: some View {
         HStack(spacing: 8) {
             if model.isOpen {
-                if model.phase == .rest {
-                    RestAvatar(model: model, onOpen: onToggle).matchedGeometryEffect(id: "avatar", in: avatarNS)
-                }
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
                 LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
                     .transition(.peek)
             } else {
                 // Still when it's just showing a label (e.g. "In 2 min · Standup"): no idle ticking.
-                if model.phase == .rest {
-                    RestAvatar(model: model, onOpen: onToggle)   // Wren's face at rest (Avatar.swift)
-                        .matchedGeometryEffect(id: "avatar", in: avatarNS)
-                } else {
+                if model.phase != .rest {   // at rest the notch is alone: no face, no mark
                     FilamentMark(mode: compactMode, height: IslandMetrics.pillMark,
                                  running: model.visible && model.phase != .rest)
                         .morph(MorphID.mark, in: headerNS, model.phase.isTurn)   // grows into the hero's mark
