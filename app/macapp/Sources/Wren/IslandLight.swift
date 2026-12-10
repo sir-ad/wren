@@ -19,6 +19,8 @@ struct IslandLight: View {
     var bottomRadius: CGFloat
     /// The island is on screen: nothing runs while it's hidden.
     var active: Bool
+    /// A Mac without a notch: the island floats as its own rounded shape.
+    var floating = false
 
     /// One light: the filament already carries listening, thinking and speaking, so the edge lights only when
     /// something needs you, where a glance from the corner of your eye matters. (VoiceEdge and SweepEdge stay for
@@ -41,7 +43,7 @@ struct IslandLight: View {
     }
 
     var body: some View {
-        let shape = NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+        let shape = NotchShape(topRadius: topRadius, bottomRadius: bottomRadius, floating: floating)
         let color = Self.tint(phase, accent: accent)
         Group {
             switch Self.kind(phase) {

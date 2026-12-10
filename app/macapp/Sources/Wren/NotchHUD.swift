@@ -299,7 +299,7 @@ final class NotchModel: ObservableObject {
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil || tourOn
             || (imminentCard != nil && !meeting.active) || liveStrip != nil || island.slots.contains { $0.kind != .card }
-            || (noNotch && !meeting.active) || cueLinger || shelfHover || (eyesPeek != nil && !noNotch)
+            || cueLinger || shelfHover || (eyesPeek != nil && !noNotch)
     }
 }
 
@@ -1492,7 +1492,11 @@ struct Island: View {
     // Closed, the shape copies the hardware notch (small concave ears at the top,
     // tight bottom corners); open, both radii grow so it reads as a sheet.
     // Values match the open-source notch apps' measured hardware fit (closed 6/14, open 19/24).
-    private var bottomRadius: CGFloat { model.isOpen ? IslandMetrics.expandedBottom : (slimMeeting ? 4 : IslandMetrics.restBottom) }
+    private var bottomRadius: CGFloat {
+        if model.noNotch && !model.isOpen { return .greatestFiniteMagnitude }   // floating and closed: a capsule
+        return model.isOpen ? IslandMetrics.expandedBottom : (slimMeeting ? 4 : IslandMetrics.restBottom)
+    }
+    private var islandShape: NotchShape { NotchShape(topRadius: topRadius, bottomRadius: bottomRadius, floating: model.noNotch) }
     private var topRadius: CGFloat { model.isOpen ? IslandMetrics.expandedTop : IslandMetrics.restTop }
 
     private var pendingDrafts: Int { model.cards.filter { $0.draft != nil }.count }
@@ -1543,23 +1547,23 @@ struct Island: View {
         .colorMultiply(model.dayPhase == .night ? Color(white: 0.84) : .white) // dimmer at night
         .background(
             NotchSurface(open: model.isOpen)
-                .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+                .clipShape(islandShape)
                 // Real depth only when it's a sheet over your work; none when it's part of the notch.
-                .shadow(color: .black.opacity(model.isOpen ? 0.45 : 0), radius: 18, y: 8)
+                .shadow(color: .black.opacity(model.isOpen || model.noNotch ? 0.45 : 0), radius: 18, y: 8)   // floating: always lifted
         )
         .overlay(
             // A flat hairline so the open sheet still has an edge over dark wallpapers.
-            NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+            islandShape
                 .stroke(LinearGradient(colors: [model.dayPhase.accent.opacity(model.isOpen ? 0.1 : 0),
                                                 Color.white.opacity(model.isOpen ? 0.16 : 0)],
                                        startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         )
-        .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+        .clipShape(islandShape)
         .overlay(IslandKeyline(tint: model.compactRest ? model.island.tint : nil, topRadius: topRadius, bottomRadius: bottomRadius))
-        .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+        .lightCue(model.cue, active: model.visible, in: islandShape)
         // The edge carries the state in one colour: your voice, the thinking sweep, Wren's voice, steady amber (IslandLight.swift).
         .overlay(IslandLight(phase: model.phase, accent: model.dayPhase.accent, topRadius: topRadius,
-                             bottomRadius: bottomRadius, active: model.visible))
+                             bottomRadius: bottomRadius, active: model.visible, floating: model.noNotch))
         .opacity(model.visible ? 1 : 0)
         .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
         .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)
@@ -1576,6 +1580,7 @@ struct Island: View {
                 .offset(x: width, y: (model.barHeight - IslandMetrics.bubbleSize) / 2)
         }
         .offset(x: model.restShift)   // left ear only: keep the gap on the hardware notch
+        .padding(.top, model.noNotch ? model.barHeight + IslandMetrics.floatGap : 0)   // no notch: float below the menu bar
     }
 
     // Header: left ear | (notch gap) | right ear, exactly menu-bar height.
@@ -2015,6 +2020,8 @@ struct Island: View {
 struct NotchShape: Shape {
     var topRadius: CGFloat
     var bottomRadius: CGFloat
+    /// No notch to grow from: a rounded shape of its own (a capsule when short), not a fake notch.
+    var floating = false
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(topRadius, bottomRadius) }
@@ -2022,6 +2029,9 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        if floating {
+            return RoundedRectangle(cornerRadius: min(bottomRadius, rect.height / 2), style: .continuous).path(in: rect)
+        }
         let t = min(topRadius, rect.width / 4)
         let b = min(bottomRadius, rect.height / 2, (rect.width - 2 * t) / 2)
         var p = Path()

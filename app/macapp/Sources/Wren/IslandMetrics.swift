@@ -14,6 +14,8 @@ enum IslandMetrics {
     // Rest and compact wings
     static let restTop: CGFloat = 6
     static let restBottom: CGFloat = 14
+    /// A Mac with no notch: the island floats this far below the menu bar, as its own rounded shape.
+    static let floatGap: CGFloat = 6
     static let wingLeft: ClosedRange<CGFloat> = 28...40
     static let wingRight: ClosedRange<CGFloat> = 28...56
     /// A glyph wing is its minimum plus this (the glyph is 12 pt: 28 + 8 = 36).
