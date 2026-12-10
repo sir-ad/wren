@@ -1548,7 +1548,6 @@ struct Island: View {
         )
         .scaleEffect(1 + pull * 0.01, anchor: .top)
         .animation(Motion.state, value: width)   // widgets arriving widen the sheet smoothly, not in a snap
-        .overlay(ScanSweep(color: model.dayPhase.accent, trigger: model.isOpen))
         .colorMultiply(model.dayPhase == .night ? Color(white: 0.84) : .white) // dimmer at night
         .background(
             NotchSurface(open: model.isOpen)
@@ -1594,7 +1593,6 @@ struct Island: View {
                 if model.phase == .rest {
                     RestAvatar(model: model, onOpen: onToggle).matchedGeometryEffect(id: "avatar", in: avatarNS)
                 }
-                Wordmark(color: model.dayPhase.accent).transition(AnyTransition.islandIn.animation(Motion.contentIn))
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
                 LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
@@ -1605,8 +1603,8 @@ struct Island: View {
                     RestAvatar(model: model, onOpen: onToggle)   // Wren's face at rest (Avatar.swift)
                         .matchedGeometryEffect(id: "avatar", in: avatarNS)
                 } else {
-                    Reactor(mode: compactMode, color: compactColor, size: IslandMetrics.pillMark,
-                            running: model.visible && model.phase != .rest)
+                    FilamentMark(mode: compactMode, height: IslandMetrics.pillMark,
+                                 running: model.visible && model.phase != .rest)
                         .morph(MorphID.mark, in: headerNS, model.phase.isTurn)   // grows into the hero's mark
                 }
                 leftLabel

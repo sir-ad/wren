@@ -36,7 +36,7 @@ enum IslandGallery {
     static var requested: Bool { CommandLine.arguments.contains("--island-gallery") }
 
     /// Objective-C names of providers other threads register (see the header). S3: avatar moods, agent rows.
-    static let providerNames = ["WrenGalleryVoice", "WrenGalleryAvatar", "WrenGalleryAgents", "WrenGalleryContextChips", "WrenGalleryFindable"]
+    static let providerNames = ["WrenGalleryVoice", "WrenGalleryAvatar", "WrenGalleryAgents", "WrenGalleryContextChips", "WrenGalleryFindable", "WrenGalleryFilament"]
 
     private static var window: NSWindow?
 
@@ -93,8 +93,12 @@ struct GalleryView: View {
     var expanded = false
 
     @MainActor private var sections: [(String, [GalleryTile])] {
-        var out = GalleryFixtures.sections()
-        for name in IslandGallery.providerNames {
+        // `--only <Provider>` (e.g. `--only WrenGalleryFilament`) renders one provider in seconds, not the whole gallery.
+        let args = CommandLine.arguments
+        let only = args.firstIndex(of: "--only").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        // …or a built-in section whose title starts with it (e.g. `--only "Open:"`).
+        var out = GalleryFixtures.sections().filter { only == nil || $0.0.hasPrefix(only!) }
+        for name in IslandGallery.providerNames where only == nil || name == only {
             guard let cls = NSClassFromString(name) as? GalleryProvider.Type else { continue }
             let p = cls.init()
             out.append((p.galleryTitle, p.galleryTiles()))

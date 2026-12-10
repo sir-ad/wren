@@ -148,7 +148,7 @@ struct HeroRow: View {
 
     private var compactBody: some View {
         HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
-            Reactor(mode: mode, color: color, size: IslandMetrics.headerMark, running: false)
+            FilamentMark(mode: mode, height: IslandMetrics.headerMark, running: false)
                 .matched(PageHeaderID.mark, in: ns)
                 .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + IslandMetrics.gap }
             HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
@@ -165,7 +165,7 @@ struct HeroRow: View {
 
     private var fullBody: some View {
         HStack(alignment: .center, spacing: IslandMetrics.pad) {
-            Reactor(mode: mode, color: color, size: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
+            FilamentMark(mode: mode, height: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
                 .matched(PageHeaderID.mark, in: ns)
                 .morph(MorphID.ear, in: ear, toEar)
             VStack(alignment: .leading, spacing: 4) {
