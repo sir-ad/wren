@@ -198,7 +198,7 @@ struct ShelfPage: View {
                             }
                             .padding(.horizontal, IslandMetrics.rowInset)
                             .frame(height: IslandMetrics.rowHeight)
-                            .islandSurface()
+                            .islandRowLine()
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

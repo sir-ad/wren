@@ -202,6 +202,13 @@ extension View {
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(IslandMetrics.hairline, lineWidth: IslandMetrics.hairlineWidth))
     }
+    /// A row is a line, not a box: no fill or border at rest, the first fill only while hovered or pressed. The
+    /// content keeps its inset and the row bleeds out by the same amount, so its text lines up with the zone labels.
+    func islandRowLine(hover: Bool = false, radius: CGFloat = IslandMetrics.rowRadius,
+                       bleed: CGFloat = IslandMetrics.rowInset) -> some View {
+        background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hover ? IslandMetrics.fill1 : .clear))
+            .padding(.horizontal, -bleed)
+    }
     /// A changing number: tabular digits that roll instead of cut.
     func islandNumber() -> some View { monospacedDigit().contentTransition(.numericText()) }
 }

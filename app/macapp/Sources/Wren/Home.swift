@@ -61,8 +61,7 @@ struct HomeZones: View {
 
     private func zone<C: View>(_ title: String, @ViewBuilder _ content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: IslandMetrics.gap) {
-            Text(title).typoMicro()
-                .padding(.leading, IslandMetrics.gap)
+            Text(title).typoMicro()   // on the column's edge, with the rows' text
             content()
         }
     }
@@ -86,7 +85,7 @@ struct HomeZones: View {
                             .animation(Motion.rowIn(i), value: s.state)
                     }
                     if nowMore > 0 {
-                        Text("+\(nowMore) more").typoMeta().islandNumber().padding(.leading, IslandMetrics.gap)
+                        Text("+\(nowMore) more").typoMeta().islandNumber()
                     }
                 }
             }
@@ -108,12 +107,12 @@ struct HomeZones: View {
         }
     }
 
-    /// The shared row chrome: 44 pt, concentric radius, the first fill, 14 pt either side of the content.
+    /// The shared row chrome: 44 pt, a plain line (no box), its text on the column's edge.
     private func row<C: View>(@ViewBuilder _ content: () -> C) -> some View {
         HStack(spacing: IslandMetrics.rowGap) { content() }
             .padding(.horizontal, IslandMetrics.rowInset)
             .frame(height: IslandMetrics.rowHeight)
-            .islandSurface()
+            .islandRowLine()
     }
 
     @ViewBuilder private func nextRow(_ slot: MomentSlot) -> some View {
@@ -154,7 +153,7 @@ struct HomeZones: View {
                 .lineLimit(2).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            action("Open", symbol: "arrow.up.left.and.arrow.down.right", color: HUDColor.primary) { model.onOpenAnswer() }
+            action("Open", symbol: "arrow.up.left.and.arrow.down.right", color: IslandInk.title) { model.onOpenAnswer() }
                 .accessibilityLabel("Open the last answer")
             action("Copy", symbol: "doc.on.doc", color: IslandInk.title) {
                 NSPasteboard.general.clearContents()
