@@ -339,7 +339,7 @@ enum GalleryFixtures {
                 ]
             },
             open("Shelf page: empty", inputs()) { $0.page = .shelf },
-            open("Light: the thinking sweep, one colour", size: CGSize(width: 680, height: 220), inputs()) { m in
+            open("Thinking: one light, the filament (no edge glow)", size: CGSize(width: 680, height: 220), inputs()) { m in
                 m.hovering = false; m.phase = .thinking; m.heard = "What's on my plate this afternoon?"
                 m.turnStart = Date().addingTimeInterval(-6); m.activity = NotchActivity(symbol: "calendar", text: "Reading your calendar")
             },

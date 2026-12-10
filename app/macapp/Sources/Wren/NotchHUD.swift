@@ -1665,21 +1665,17 @@ struct Island: View {
 
     @ViewBuilder private var rightAccessory: some View {
         switch model.phase {
-        case .listening: Bars(color: coral)
-        case .dictating: Bars(color: mint)
+        // The filament on the left carries the state; the right says only time or what a key does.
+        case .listening, .dictating: Elapsed(since: model.turnStart)
         case .dictProcessing, .transcribing: Spinner()
-        case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(mint)
+        case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(IslandInk.title)
         case .dictFailed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(amber)
-        case .speaking: Bars(color: ion)
-        case .thinking:
-            HStack(spacing: 7) {
-                Elapsed(since: model.turnStart)
-                Spinner()
-            }
+        case .speaking: Text("Esc to stop").typoMeta()
+        case .thinking: Elapsed(since: model.turnStart)
         case .done where model.followUp:
             HStack(spacing: 5) {
-                Circle().fill(coral).frame(width: 6, height: 6)
-                Text("Listening…").font(.hud(.caption, .semibold)).foregroundColor(coral.opacity(0.9))
+                Circle().fill(IslandColor.listening).frame(width: 6, height: 6)
+                Text("Listening…").font(.hud(.caption, .semibold)).foregroundColor(IslandColor.listening)
             }
         case .done:
             Text("⌥ to reply").font(.hud(.caption, .medium)).foregroundColor(.white.opacity(0.4))
@@ -1689,7 +1685,7 @@ struct Island: View {
         case .rest:
             HStack(spacing: 6) {
             if model.attending {
-                Circle().fill(coral.opacity(0.85)).frame(width: 5, height: 5)
+                Circle().fill(IslandColor.listening).frame(width: 5, height: 5)
                     .help("Listening for your voice (say \"that's all\" to stop)")
             }
             RadarDot()

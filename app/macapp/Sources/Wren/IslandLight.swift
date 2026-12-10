@@ -1,11 +1,9 @@
 // IslandLight: the island's edge carries the state, in one colour at a time (Phase 3, step 4).
 //
 // Replaces the thinking Aura (four blurred strokes of a rotating rainbow, at 30 fps, while thinking or speaking).
-//   - Listening and dictating: the edge brightens with your voice (the mic level).
-//   - Thinking: one highlight sweeps around the edge.
-//   - Speaking: the edge follows Wren's voice (the speaker level).
-//   - Needs you (attention): steady amber. Nothing loops.
-//   - Everything else: no edge light (cues still flash: LightCue.swift).
+//   - Needs you (attention): a steady edge. Nothing loops.
+//   - Everything else: no edge light. Listening, thinking and speaking are carried by the filament alone
+//     (Filament.swift), so there is one light, not two (cues still flash: LightCue.swift).
 // Frames only while something changes: the voice states redraw when the level does, the sweep runs at 30 fps while
 // thinking and stops by itself after a minute, the steady light is one frame. Reduce Motion: a still edge.
 
@@ -15,17 +13,18 @@ struct IslandLight: View {
     enum Kind: Equatable { case voice, sweep, steady }
 
     var phase: NotchPhase
-    /// The light of the moment (`DayPhase.accent`): Wren's own colour while it thinks and speaks.
+    /// Wren's own ink while it thinks and speaks (`DayPhase.accent`, now one neutral for every phase).
     var accent: Color
     var topRadius: CGFloat
     var bottomRadius: CGFloat
     /// The island is on screen: nothing runs while it's hidden.
     var active: Bool
 
+    /// One light: the filament already carries listening, thinking and speaking, so the edge lights only when
+    /// something needs you, where a glance from the corner of your eye matters. (VoiceEdge and SweepEdge stay for
+    /// the cue styles.)
     static func kind(_ p: NotchPhase) -> Kind? {
         switch p {
-        case .listening, .dictating, .speaking: return .voice
-        case .transcribing, .thinking, .dictProcessing: return .sweep
         case .attention: return .steady
         default: return nil
         }
@@ -35,7 +34,7 @@ struct IslandLight: View {
     static func tint(_ p: NotchPhase, accent: Color, style: GlowStyle = .current) -> Color {
         switch p {
         case .listening: return style == .aurora ? IslandColor.listening : style.color(.error)
-        case .dictating, .dictProcessing: return style == .aurora ? HUDColor.State.dictation : style.color(.done)
+        case .dictating, .dictProcessing: return style == .aurora ? IslandColor.listening : style.color(.done)   // the mic is open: orange, like listening
         case .attention: return style.color(.needsYou)
         default: return style == .aurora ? accent : style.color(.ack)
         }

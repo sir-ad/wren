@@ -126,10 +126,10 @@ enum IslandColor {
     static let asking = HUDColor.amber
     /// Done, good, a meeting about to start.
     static let done = HUDColor.mint
-    /// Listening, recording, or an error.
-    static let listening = HUDColor.coral
-    /// Wren itself, thinking, an agent working.
-    static let thinking = HUDColor.ion
+    /// Wren hears you (listening, dictating, taking notes): the system's mic-in-use orange, so it means one thing.
+    static let listening = Color(nsColor: .systemOrange)
+    /// Wren itself, thinking, an agent working: neutral ink. Working isn't an alarm, so it gets no colour.
+    static let thinking = HUDInk.base.opacity(0.7)
     /// Memory and people waiting on you.
     static let memory = HUDColor.violet
 
