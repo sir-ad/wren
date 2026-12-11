@@ -138,6 +138,9 @@ struct HeroRow: View {
     var ns: Namespace.ID? = nil
     /// One line at header size (the eyes mark, the title, the subtitle beside it): the sheet is out of room.
     var compact = false
+    /// IslandMorph: after an answer, the mark flies back to the ear at rest (`MorphID.ear` in this namespace).
+    var ear: Namespace.ID? = nil
+    var toEar = false
 
     var body: some View {
         if compact { compactBody } else { fullBody }
@@ -145,9 +148,11 @@ struct HeroRow: View {
 
     private var compactBody: some View {
         HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
-            Reactor(mode: mode, color: color, size: IslandMetrics.headerMark, running: false)
-                .matched(PageHeaderID.mark, in: ns)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + IslandMetrics.gap }
+            if FilamentMode(mode) != .rest {   // at rest there is no mark, and no gap for one: the title leads
+                FilamentMark(mode: mode, height: IslandMetrics.headerMark, running: false)
+                    .matched(PageHeaderID.mark, in: ns)
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + IslandMetrics.gap }
+            }
             HStack(alignment: .firstTextBaseline, spacing: IslandMetrics.rowGap) {
                 Text(title).font(Typo.title).foregroundColor(.white.opacity(0.96)).lineLimit(1)
                 if let subtitle {
@@ -162,8 +167,11 @@ struct HeroRow: View {
 
     private var fullBody: some View {
         HStack(alignment: .center, spacing: IslandMetrics.pad) {
-            Reactor(mode: mode, color: color, size: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
-                .matched(PageHeaderID.mark, in: ns)
+            if FilamentMode(mode) != .rest {
+                FilamentMark(mode: mode, height: quiet ? IslandMetrics.heroMarkQuiet : IslandMetrics.heroMark, running: running)
+                    .matched(PageHeaderID.mark, in: ns)
+                    .morph(MorphID.ear, in: ear, toEar)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(quiet ? Typo.body : Typo.title)
@@ -176,9 +184,11 @@ struct HeroRow: View {
                         .foregroundColor(color.opacity(0.85))
                         .lineLimit(subtitleLines)
                         .fixedSize(horizontal: false, vertical: true)
+                        .id(subtitle)
+                        .transition(.swap)   // "Thinking…" gives way to "From your calendar", never on top of it
                 }
             }
-            .matched(PageHeaderID.title, in: ns)
+            .morphMoving(PageHeaderID.title, in: ns)   // moves into place at its own width (no reflow on the way)
             Spacer(minLength: 0)
             if let readout {
                 Text(readout)
@@ -231,8 +241,8 @@ struct ScanSweep: View {
         .onChange(of: trigger) { _, on in
             guard on, !Motion.reduce else { return }
             y = -0.1; alpha = 1
-            withAnimation(.easeOut(duration: 0.75)) { y = 1.1 }
-            withAnimation(.easeIn(duration: 0.3).delay(0.5)) { alpha = 0 }
+            withAnimation(Motion.sweep) { y = 1.1 }
+            withAnimation(Motion.sweepFade) { alpha = 0 }
         }
     }
 }
@@ -299,18 +309,8 @@ struct Glass: NSViewRepresentable {
     func updateNSView(_ v: NSVisualEffectView, context: Context) {}
 }
 
-/// Black where it meets the notch, frosted glass as it opens downward.
+/// One material, open or closed: opaque black, so the island reads as part of the hardware, never a window.
 struct NotchSurface: View {
     var open: Bool
-    var body: some View {
-        ZStack {
-            Color.black
-            if open {
-                Glass().transition(.opacity)
-                LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black.opacity(0.9), location: 0.12),
-                                       .init(color: .black.opacity(0.55), location: 0.45), .init(color: .black.opacity(0.62), location: 1)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-        }
-    }
+    var body: some View { Color.black }
 }

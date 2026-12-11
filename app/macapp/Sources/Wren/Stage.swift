@@ -126,7 +126,7 @@ final class Stage {
         model.revealAll = !spoken
         withAnimation(.spring(response: 0.5, dampingFraction: 0.86)) { model.blocks = blocks }
         wrenLog("stage: \(blocks.count) block(s) · \(model.title)")
-        if !isBlocked() { show() }
+        if !isBlocked() && !CommandCenter.shared.isVisible { show() }   // the Room docks the scene: no second copy floating
     }
 
     /// The speaker started sentence `index` of this answer.

@@ -108,6 +108,8 @@ final class NotchModel: ObservableObject {
     @Published var music: NowPlaying?
     @Published var musicPeek = false
     @Published var agents = AgentSnapshot()          // AgentWatch.swift
+    @Published var contextActions: [ContextAction] = []   // ContextActions.swift: the chips for the app you were in
+    var onContextAction: (ContextAction) -> Void = { _ in }
     @Published var hint: NotchHint?
     @Published var insights: [MeetingInsight] = []      // this call's live intelligence
     @Published var meetingSpan: (start: Date, end: Date)?
@@ -210,6 +212,10 @@ final class NotchModel: ObservableObject {
     @Published var noNotch = false
     @Published var nextUp: String?     // "18:30 Standup", for the resting pill
     var barHeight: CGFloat = 32
+    /// The screen's visible height, for the answer budget (AnswerView.swift).
+    @Published var screenHeight: CGFloat = 900
+    /// Home's "Last" → Open: the last answer back in the island (wired by the HUD).
+    var onOpenAnswer: () -> Void = {}
 
     @Published var pinned = false           // clicked open: stays until clicked again / Esc
 
@@ -293,7 +299,7 @@ final class NotchModel: ObservableObject {
         // can't be reliably blocked, so the only safe notch during a call is no window at all.
         return phase != .rest || hovering || peeking || pinned || moment != nil || tourOn
             || (imminentCard != nil && !meeting.active) || liveStrip != nil || island.slots.contains { $0.kind != .card }
-            || (noNotch && !meeting.active) || cueLinger || shelfHover || (eyesPeek != nil && !noNotch)
+            || cueLinger || shelfHover || (eyesPeek != nil && !noNotch)
     }
 }
 
@@ -323,6 +329,11 @@ final class WrenHUD {
         // `--island-gallery`: the gallery window instead of the real notch panel (IslandGallery.swift).
         if IslandGallery.requested { DispatchQueue.main.async { IslandGallery.show() }; return }
         DispatchQueue.main.async { self.setUp() }
+        model.onOpenAnswer = { [weak self] in
+            guard let self, !self.model.reply.isEmpty else { return }
+            self.setPhase(.done)
+            self.scheduleCollapse(after: 25)
+        }
     }
 
     /// No sounds while sharing or in a call (they'd be heard by everyone).
@@ -397,7 +408,7 @@ final class WrenHUD {
 
     func addWidgets(_ ws: [WrenWidget]) {
         DispatchQueue.main.async {
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            withAnimation(Motion.content) {
                 self.model.widgets = Array((self.model.widgets + ws).suffix(3))
             }
         }
@@ -421,7 +432,7 @@ final class WrenHUD {
 
     func setActivity(_ activity: NotchActivity?) {
         DispatchQueue.main.async {
-            withAnimation(.easeOut(duration: 0.2)) {
+            withAnimation(Motion.state) {
                 self.model.activity = activity
                 if let a = activity, self.model.trace.last?.text != a.text {
                     self.model.trace = Array((self.model.trace + [a]).suffix(5))
@@ -515,7 +526,7 @@ final class WrenHUD {
     func setMeeting(_ st: MeetingState) {
         DispatchQueue.main.async {
             let started = st.active && !self.model.meeting.active
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.9)) { self.model.meeting = st }
+            withAnimation(Motion.state) { self.model.meeting = st }
             self.refreshMeetingSpan()
             self.meetingTimer?.invalidate()
             if st.active {
@@ -849,7 +860,7 @@ final class WrenHUD {
 
         cards.onChange = { [weak self] list, added in
             guard let self else { return }
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.84)) { self.model.cards = list }
+            withAnimation(Motion.content) { self.model.cards = list }
             let inCall = self.model.meeting.active
             if self.model.imminentCard != nil && !inCall { self.ensureOnScreen() }
             // New cards wait quietly during a call (the right ear badge shows on hover).
@@ -894,6 +905,7 @@ final class WrenHUD {
         model.narrowScreen = s.frame.width < 1500
         let bar = s.frame.maxY - s.visibleFrame.maxY
         model.barHeight = max(24, s.safeAreaInsets.top > 0 ? s.safeAreaInsets.top : bar)
+        model.screenHeight = s.visibleFrame.height
         if let l = s.auxiliaryTopLeftArea, let r = s.auxiliaryTopRightArea, s.safeAreaInsets.top > 0 {
             model.notchWidth = s.frame.width - l.width - r.width
         } else {
@@ -1082,7 +1094,7 @@ final class WrenHUD {
         let line = up.map { $0.start <= now ? "Now · \($0.title)" : "\(tf.string(from: $0.start)) \($0.title)" }
         if model.nextUp != line { model.nextUp = line }
         let p = Daylight.shared.phase()
-        if model.dayPhase != p { withAnimation(.easeInOut(duration: 1.2)) { model.dayPhase = p } }
+        if model.dayPhase != p { withAnimation(Motion.ambient) { model.dayPhase = p } }
     }
 
     private var meetingTimer: Timer?
@@ -1253,7 +1265,7 @@ final class WrenHUD {
         if let u = card.url, let url = URL(string: u), url.scheme?.lowercased() == "https" {
             NSWorkspace.shared.open(url)
         } else {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            withAnimation(Motion.state) {
                 model.openCard = model.openCard == card.id ? nil : card.id
             }
         }
@@ -1370,9 +1382,6 @@ enum Motion {
     static let hoverExit: TimeInterval = 0.10
     /// The drop shelf closes this long after a drag leaves it.
     static let dropClose: TimeInterval = 0.50
-    /// Marquee: pause at each end, and points per second (only while hovered).
-    static let marqueePause: TimeInterval = 0.6
-    static let marqueeSpeed: CGFloat = 28
 }
 
 /// The block that enters or leaves the island: scale 0.92 from the top, blur 6 → 0, with opacity.
@@ -1403,16 +1412,8 @@ let violet = Color(red: 0.70, green: 0.58, blue: 1.0)
 let mint = Color(red: 0.45, green: 0.90, blue: 0.62)
 
 extension DayPhase {
-    /// The light of the moment (see DESIGN.md).
-    var accent: Color {
-        switch self {
-        case .dawn: return Color(red: 1.0, green: 0.72, blue: 0.55)
-        case .day: return ion
-        case .golden: return Color(red: 1.0, green: 0.70, blue: 0.36)
-        case .dusk: return Color(red: 0.86, green: 0.55, blue: 0.95)
-        case .night: return Color(red: 0.55, green: 0.62, blue: 1.0)
-        }
-    }
+    /// Colour carries meaning only, never the time of day (PRODUCT.md): every phase draws in the same neutral ink.
+    var accent: Color { HUDInk.base.opacity(0.7) }
 }
 
 struct NotchRoot: View {
@@ -1443,11 +1444,6 @@ struct NotchRoot: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .coordinateSpace(name: "root")
     }
-}
-
-private struct HeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
 private struct RectKey: PreferenceKey {
@@ -1481,6 +1477,8 @@ struct Island: View {
         if model.noNotch, model.phase == .rest, !model.isOpen { return 2 * IslandMetrics.wingLeft.upperBound }
         let base = model.notchWidth > 0 ? model.notchWidth + 84 : 136
         if model.isOpen, model.phase == .rest { return IslandMetrics.expandedSize.width }   // v6 Home: 600 wide
+        if model.isOpen, model.phase == .speaking || model.phase == .done,
+           IslandMetrics.answerWide(reply: model.reply, typed: model.speakSilently) { return IslandMetrics.expandedSize.width }
         if model.isOpen { return max(model.widgets.isEmpty ? 440 : 480, model.notchWidth + 230) }
         if model.phase.isDictation { return base + 190 }
         // While you're talking, room for your words (a live moment, not the resting width the menu bar cares about).
@@ -1494,7 +1492,11 @@ struct Island: View {
     // Closed, the shape copies the hardware notch (small concave ears at the top,
     // tight bottom corners); open, both radii grow so it reads as a sheet.
     // Values match the open-source notch apps' measured hardware fit (closed 6/14, open 19/24).
-    private var bottomRadius: CGFloat { model.isOpen ? IslandMetrics.expandedBottom : (slimMeeting ? 4 : IslandMetrics.restBottom) }
+    private var bottomRadius: CGFloat {
+        if model.noNotch && !model.isOpen { return .greatestFiniteMagnitude }   // floating and closed: a capsule
+        return model.isOpen ? IslandMetrics.expandedBottom : (slimMeeting ? 4 : IslandMetrics.restBottom)
+    }
+    private var islandShape: NotchShape { NotchShape(topRadius: topRadius, bottomRadius: bottomRadius, floating: model.noNotch) }
     private var topRadius: CGFloat { model.isOpen ? IslandMetrics.expandedTop : IslandMetrics.restTop }
 
     private var pendingDrafts: Int { model.cards.filter { $0.draft != nil }.count }
@@ -1542,30 +1544,26 @@ struct Island: View {
         )
         .scaleEffect(1 + pull * 0.01, anchor: .top)
         .animation(Motion.state, value: width)   // widgets arriving widen the sheet smoothly, not in a snap
-        .overlay(ScanSweep(color: model.dayPhase.accent, trigger: model.isOpen))
         .colorMultiply(model.dayPhase == .night ? Color(white: 0.84) : .white) // dimmer at night
         .background(
             NotchSurface(open: model.isOpen)
-                .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+                .clipShape(islandShape)
                 // Real depth only when it's a sheet over your work; none when it's part of the notch.
-                .shadow(color: .black.opacity(model.isOpen ? 0.45 : 0), radius: 18, y: 8)
+                .shadow(color: .black.opacity(model.isOpen || model.noNotch ? 0.45 : 0), radius: 18, y: 8)   // floating: always lifted
         )
         .overlay(
             // A flat hairline so the open sheet still has an edge over dark wallpapers.
-            NotchShape(topRadius: topRadius, bottomRadius: bottomRadius)
+            islandShape
                 .stroke(LinearGradient(colors: [model.dayPhase.accent.opacity(model.isOpen ? 0.1 : 0),
                                                 Color.white.opacity(model.isOpen ? 0.16 : 0)],
                                        startPoint: .top, endPoint: .bottom), lineWidth: 0.7)
         )
-        .clipShape(NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
+        .clipShape(islandShape)
         .overlay(IslandKeyline(tint: model.compactRest ? model.island.tint : nil, topRadius: topRadius, bottomRadius: bottomRadius))
-        .lightCue(model.cue, active: model.visible, in: NotchShape(topRadius: topRadius, bottomRadius: bottomRadius))
-        .overlay {
-            // v6 D6: the thinking aura, only while Wren is thinking or speaking (Aura.swift).
-            if model.phase == .thinking || model.phase == .speaking {
-                ThinkingAura(topRadius: topRadius, bottomRadius: bottomRadius)
-            }
-        }
+        .lightCue(model.cue, active: model.visible, in: islandShape)
+        // The edge carries the state in one colour: your voice, the thinking sweep, Wren's voice, steady amber (IslandLight.swift).
+        .overlay(IslandLight(phase: model.phase, accent: model.dayPhase.accent, topRadius: topRadius,
+                             bottomRadius: bottomRadius, active: model.visible, floating: model.noNotch))
         .opacity(model.visible ? 1 : 0)
         .scaleEffect(x: model.visible || Motion.reduce ? 1 : 0.6, y: model.visible || Motion.reduce ? 1 : 0.4, anchor: .top)
         .animation(model.isOpen ? Motion.open : Motion.close, value: model.isOpen)
@@ -1582,28 +1580,23 @@ struct Island: View {
                 .offset(x: width, y: (model.barHeight - IslandMetrics.bubbleSize) / 2)
         }
         .offset(x: model.restShift)   // left ear only: keep the gap on the hardware notch
+        .padding(.top, model.noNotch ? model.barHeight + IslandMetrics.floatGap : 0)   // no notch: float below the menu bar
     }
 
     // Header: left ear | (notch gap) | right ear, exactly menu-bar height.
     private var header: some View {
         HStack(spacing: 8) {
             if model.isOpen {
-                if model.phase == .rest {
-                    RestAvatar(model: model, onOpen: onToggle).matchedGeometryEffect(id: "avatar", in: avatarNS)
-                }
-                Wordmark(color: model.dayPhase.accent).transition(AnyTransition.islandIn.animation(Motion.contentIn))
                 if let app = model.contextApp, model.phase != .rest { Chip(text: "from " + app) }
             } else if model.phase == .rest, let strip = model.liveStrip {
                 LiveStrip(content: strip, accent: model.dayPhase.accent, notchWidth: model.notchWidth)
                     .transition(.peek)
             } else {
                 // Still when it's just showing a label (e.g. "In 2 min · Standup"): no idle ticking.
-                if model.phase == .rest {
-                    RestAvatar(model: model, onOpen: onToggle)   // Wren's face at rest (Avatar.swift)
-                        .matchedGeometryEffect(id: "avatar", in: avatarNS)
-                } else {
-                    Reactor(mode: compactMode, color: compactColor, size: 24,
-                            running: model.visible && model.phase != .rest)
+                if model.phase != .rest {   // at rest the notch is alone: no face, no mark
+                    FilamentMark(mode: compactMode, height: IslandMetrics.pillMark,
+                                 running: model.visible && model.phase != .rest)
+                        .morph(MorphID.mark, in: headerNS, model.phase.isTurn)   // grows into the hero's mark
                 }
                 leftLabel
             }
@@ -1625,13 +1618,16 @@ struct Island: View {
         case .listening:
             // Live captions: the last few words as you say them.
             // Live captions fill the strip, newest words always in view (older ones fall off the front).
-            if model.heard.isEmpty { label("Listening") } else {
+            // Your words become the hero's title when the sheet opens (IslandMorph).
+            if model.heard.isEmpty { label("Listening").transition(.swap).morph(MorphID.title, in: headerNS) } else {
                 Text(model.heard.split(separator: " ").suffix(14).joined(separator: " "))
-                    .font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.9))
+                    .font(.hud(.body, .medium)).foregroundColor(.white.opacity(0.9))
                     .lineLimit(1).truncationMode(.head)
+                    .transition(.swap)
+                    .morph(MorphID.title, in: headerNS)
             }
-        case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55))
-        case .thinking: wrenLabel("Working")
+        case .transcribing: Shimmer(text: "Catching that", base: .white.opacity(0.55)).morph(MorphID.title, in: headerNS)
+        case .thinking: wrenLabel(model.activity?.text ?? "Thinking")
         case .speaking: wrenLabel("Wren")
         case .done: wrenLabel("Wren")
         case .attention: label("Needs you", color: amber)
@@ -1646,7 +1642,7 @@ struct Island: View {
         case .dictFailed(let s): label(s, color: amber)
         case .rest:
             if let t = restLabel {
-                Text(t).font(.system(size: 12, weight: .medium)).foregroundColor(.white.opacity(0.85))
+                Text(t).font(.hud(.body, .medium)).foregroundColor(.white.opacity(0.85))
                     .lineLimit(1).transition(.opacity)
             } else if model.moment != nil {
                 label("Wren")
@@ -1668,43 +1664,39 @@ struct Island: View {
     }
 
     private func label(_ s: String, color: Color = .white.opacity(0.88)) -> some View {
-        Text(s).font(.system(size: 12, weight: .semibold)).foregroundColor(color)
+        Text(s).font(.hud(.body, .semibold)).foregroundColor(color)
             .lineLimit(1).transition(.opacity)
     }
 
     @ViewBuilder private var rightAccessory: some View {
         switch model.phase {
-        case .listening: Bars(color: coral)
-        case .dictating: Bars(color: mint)
+        // The filament on the left carries the state; the right says only time or what a key does.
+        case .listening, .dictating: Elapsed(since: model.turnStart)
         case .dictProcessing, .transcribing: Spinner()
-        case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: 13)).foregroundColor(mint)
-        case .dictFailed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: 13)).foregroundColor(amber)
-        case .speaking: Bars(color: ion)
-        case .thinking:
-            HStack(spacing: 7) {
-                Elapsed(since: model.turnStart)
-                Spinner()
-            }
+        case .dictDone: Image(systemName: "checkmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(IslandInk.title)
+        case .dictFailed: Image(systemName: "exclamationmark.circle.fill").font(.system(size: Typo.bodySize)).foregroundColor(amber)
+        case .speaking: Text("Esc to stop").typoMeta()
+        case .thinking: Elapsed(since: model.turnStart)
         case .done where model.followUp:
             HStack(spacing: 5) {
-                Circle().fill(coral).frame(width: 6, height: 6)
-                Text("Listening…").font(.system(size: 10.5, weight: .semibold)).foregroundColor(coral.opacity(0.9))
+                Circle().fill(IslandColor.listening).frame(width: 6, height: 6)
+                Text("Listening…").font(.hud(.caption, .semibold)).foregroundColor(IslandColor.listening)
             }
         case .done:
-            Text("⌥ to reply").font(.system(size: 10.5, weight: .medium)).foregroundColor(.white.opacity(0.4))
-        case .attention: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundColor(amber)
+            Text("⌥ to reply").font(.hud(.caption, .medium)).foregroundColor(.white.opacity(0.4))
+        case .attention: Image(systemName: "exclamationmark.triangle.fill").font(.system(size: Typo.metaSize)).foregroundColor(amber)
         case .rest where model.meeting.active && model.isOpen:
             InCallDot()
         case .rest:
             HStack(spacing: 6) {
             if model.attending {
-                Circle().fill(coral.opacity(0.85)).frame(width: 5, height: 5)
+                Circle().fill(IslandColor.listening).frame(width: 5, height: 5)
                     .help("Listening for your voice (say \"that's all\" to stop)")
             }
             RadarDot()
             if !model.cards.isEmpty {
                 Text("\(model.cards.count)")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.hud(.caption, .bold))
                     .foregroundColor(.black)
                     .contentTransition(.numericText())
                     .frame(minWidth: 16, minHeight: 16)
@@ -1720,16 +1712,24 @@ struct Island: View {
     /// Galleries use a sample name, so screenshots never show the real account name.
     private var firstName: String { IslandGallery.requested ? "Alex" : (NSFullUserName().split(separator: " ").first.map(String.init) ?? "") }
 
+    /// A failure with a next step (Recovery.swift).
+    private var recovery: Recovery? { Recovery.of(model.phase, reply: model.reply) }
+
     /// What the hero row says for each state.
     private var hero: (ReactorMode, String, String?) {
         let heard = model.heard.isEmpty ? nil : model.heard
+        if let r = recovery { let h = r.hero(key: model.pttName); return (r == .signIn ? .attention : .idle, h.title, h.line) }
         switch model.phase {
         case .thinking:
-            return (.thinking, heard ?? "Working on it", (model.activity?.text ?? "Thinking") + "…")
-        case .speaking: return (.speaking, heard ?? "Wren", model.answeredOnDevice ? "Speaking · on-device" : "Speaking")
+            // The trace below shows the current step ("Thinking" before the first), so the hero doesn't repeat it.
+            return (.thinking, heard ?? "Working on it", nil)
+        case .speaking:
+            return (.speaking, heard ?? "Wren",
+                    AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice, fallback: nil))
         case .done:
             let how = model.actionDone == true ? "Done on your Mac" : model.actionDone == false ? "Couldn't do that"
-                : model.answeredOnDevice ? "Answered on-device · private" : (model.speakSilently ? "Answered on screen" : "Answered")
+                : AnswerSource.subtitle(trace: model.trace, onDevice: model.answeredOnDevice,
+                                        fallback: model.speakSilently ? "Answered on screen" : nil)
             return (.done, heard ?? "Done", how)
         case .attention: return (.attention, "Needs you", nil)
         case .listening where heard != nil: return (.listening, heard!, "Listening")
@@ -1787,20 +1787,29 @@ struct Island: View {
             } else {
                 HeroRow(mode: h.0, color: heroColor, title: h.1, subtitle: h.2,
                         titleLines: model.phase == .rest ? 1 : 2, subtitleLines: model.moment != nil ? 2 : 1,
-                        quiet: model.phase == .speaking || model.phase == .done, ns: headerNS,
-                        compact: level >= 4 && model.phase == .rest && model.moment == nil)
+                        quiet: (model.phase == .speaking || model.phase == .done) && recovery == nil, ns: headerNS,
+                        compact: level >= 4 && model.phase == .rest && model.moment == nil,
+                        ear: avatarNS, toEar: model.phase == .speaking || model.phase == .done)
             }
             if !(model.phase == .rest && model.moment != nil && model.moment?.quote == nil) {
                 HUDRule()
             }
             switch model.phase {
+            case .attention where recovery == .signIn:
+                SignInSteps(accent: heroColor)
             case .attention(let msg):
-                Text(msg).font(.system(size: 13)).foregroundColor(.white.opacity(0.9))
+                Text(msg).font(.system(size: Typo.bodySize)).foregroundColor(.white.opacity(0.9))
                     .fixedSize(horizontal: false, vertical: true)
             case .thinking:
-                TraceList(steps: model.trace, color: heroColor)
+                TraceList(steps: model.trace, color: heroColor).transition(.swap)
+            case .done where recovery == .unheard:
+                AskField(model: model, placeholder: Recovery.typeInstead, onAsk: onAsk)
             case .speaking, .done:
-                ReplyText(text: model.reply)
+                AnswerView(text: model.reply,
+                           room: IslandMetrics.answerRoom(screen: model.screenHeight, bar: model.barHeight,
+                                                          done: model.phase == .done, widgets: !model.widgets.isEmpty),
+                           streaming: model.phase == .speaking)
+                    .transition(.swap)
                 if !model.widgets.isEmpty { FittedWidgets(widgets: model.widgets) }
                 if model.phase == .done {
                     actions
@@ -1809,7 +1818,7 @@ struct Island: View {
             case .rest where model.tourOn:
                 FirstRunView(tour: FirstRun.shared, keyName: model.pttName)
             case .rest where model.moment != nil:
-                if let q = model.moment?.quote { QuoteView(quote: q, size: 14, dim: false) }
+                if let q = model.moment?.quote { QuoteView(quote: q, size: Typo.quoteSize, dim: false) }
             case .rest:
                 // v6 pages (Pages.swift): Home = NOW · NEXT · LAST (Home.swift), the ask field and cards; Agents; Shelf.
                 IslandPages(model: model, level: level) {
@@ -1827,10 +1836,10 @@ struct Island: View {
     @ViewBuilder private var heardLine: some View {
         if !model.heard.isEmpty {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: "waveform").font(.system(size: 10, weight: .semibold))
+                Image(systemName: "waveform").font(.system(size: Typo.microSize, weight: .semibold))
                     .foregroundColor(.white.opacity(0.35))
                 Text(model.heard)
-                    .font(.system(size: 12))
+                    .font(.hud(.body, .regular))
                     .foregroundColor(.white.opacity(0.5))
                     .lineLimit(2)
             }
@@ -1879,17 +1888,17 @@ struct Island: View {
     @ViewBuilder private var insightList: some View {
         if model.meeting.active && !model.insights.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("From this meeting").font(.system(size: 12, weight: .semibold)).foregroundColor(.white.opacity(0.7))
+                Text("From this meeting").font(.hud(.body, .semibold)).foregroundColor(.white.opacity(0.7))
                 ForEach(model.insights.prefix(5)) { ins in
                     Button { onAsk("From the meeting I'm in: \(ins.text) Tell me more, briefly.") } label: {
                         HStack(alignment: .top, spacing: 9) {
-                            Image(systemName: ins.symbol).font(.system(size: 11, weight: .semibold))
+                            Image(systemName: ins.symbol).font(.system(size: Typo.metaSize, weight: .semibold))
                                 .foregroundColor(ins.kind == "risk" ? amber : model.dayPhase.accent).frame(width: 16)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(ins.text).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.88))
+                                Text(ins.text).font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.88))
                                     .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
                                 if let src = ins.source, !src.isEmpty, src != "null" {
-                                    Text((src as NSString).lastPathComponent).font(.system(size: 10.5)).foregroundColor(.white.opacity(0.35))
+                                    Text((src as NSString).lastPathComponent).font(.hud(.caption, .regular)).foregroundColor(.white.opacity(0.35))
                                 }
                             }
                             Spacer(minLength: 0)
@@ -1907,30 +1916,31 @@ struct Island: View {
         insightList
         if agents { AgentRows(model: model) }
         if let m = model.music { NowPlayingRow(song: m, accent: model.dayPhase.accent) }
-        AskField(model: model, placeholder: model.meeting.active ? "Ask quietly…" : "Ask Wren anything…", onAsk: onAsk)
+        AskField(model: model, placeholder: model.meeting.active ? "Ask quietly, or type /" : "Ask Wren anything, or type /", onAsk: onAsk)
         if model.askText.isEmpty && chips { suggestions }
         if model.cards.isEmpty && footer {
             if !model.meeting.active {
                 HStack(spacing: 14) {
                     HStack(spacing: 7) {
                         Keycap(text: model.pttName)
-                        Text("Ask Wren").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                        Text("Ask Wren").font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.62))
                     }
                     HStack(spacing: 7) {
                         Keycap(text: FnMonitor.key.name)
-                        Text("Dictate anywhere").font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                        Text("Dictate anywhere").font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.62))
                     }
+                    FindKey()   // "/ Every command" (Findable.swift)
                 }
             }
             if !model.reply.isEmpty {
                 if !home { HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
+                    Image(systemName: "arrow.turn.down.right").font(.system(size: Typo.microSize, weight: .semibold))
                         .foregroundColor(.white.opacity(0.3))
-                    Text(model.reply).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.62))
+                    Text(model.reply).font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.62))
                         .lineLimit(3)
                 } }
             } else if !model.meeting.active {
-                QuoteView(quote: Quotes.ofTheDay(), size: 12.5, dim: true)
+                FindHint(phase: model.dayPhase)   // the quote keeps the evening; by day the "/" key says it (Findable.swift)
             }
         } else if !model.cards.isEmpty {
             ScrollView(.vertical, showsIndicators: false) {
@@ -1948,7 +1958,7 @@ struct Island: View {
             if pendingDrafts > 0 {
                 Text(pendingDrafts == 1 ? "1 draft is waiting for you. Nothing is sent until you approve it."
                                         : "\(pendingDrafts) drafts are waiting for you. Nothing is sent until you approve.")
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.58))
+                    .font(.system(size: Typo.metaSize)).foregroundColor(.white.opacity(0.58))
             }
         }
     }
@@ -1957,22 +1967,31 @@ struct Island: View {
     private var meetingRow: some View {
         HStack(spacing: 10) {
             Image(systemName: "phone.fill")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: Typo.metaSize, weight: .semibold))
                 .foregroundColor(mint)
                 .frame(width: 26, height: 26)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(mint.opacity(0.14)))
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.meeting.title ?? "Call in \(model.meeting.app ?? "progress")")
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
+                    .font(.hud(.body, .semibold)).foregroundColor(.white.opacity(0.92)).lineLimit(1)
                 Text("\(model.meeting.app ?? "Call") · answers stay on screen · hidden when you share")
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
+                    .font(.system(size: Typo.metaSize)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
             }
             Spacer(minLength: 0)
         }
     }
 
-    /// Context-aware one-tap questions (answered silently, like typed ones).
-    private var suggestions: some View {
+    /// Context-aware one-tap questions (answered silently, like typed ones): the app you were in (ContextChips),
+    /// else the fixed set below.
+    @ViewBuilder private var suggestions: some View {
+        if !ContextChips.chips(model.contextActions).isEmpty {
+            ContextChipRow(actions: model.contextActions, onTap: model.onContextAction)
+        } else {
+            fixedSuggestions
+        }
+    }
+
+    private var fixedSuggestions: some View {
         // Short labels; each sends a fuller question.
         let items: [(String, String)] = model.meeting.active
             ? [("Brief me", "Brief me on the meeting I'm in now: who's in it, what's open with them, and what I should push for."),
@@ -2001,6 +2020,8 @@ struct Island: View {
 struct NotchShape: Shape {
     var topRadius: CGFloat
     var bottomRadius: CGFloat
+    /// No notch to grow from: a rounded shape of its own (a capsule when short), not a fake notch.
+    var floating = false
 
     var animatableData: AnimatablePair<CGFloat, CGFloat> {
         get { AnimatablePair(topRadius, bottomRadius) }
@@ -2008,6 +2029,9 @@ struct NotchShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
+        if floating {
+            return RoundedRectangle(cornerRadius: min(bottomRadius, rect.height / 2), style: .continuous).path(in: rect)
+        }
         let t = min(topRadius, rect.width / 4)
         let b = min(bottomRadius, rect.height / 2, (rect.width - 2 * t) / 2)
         var p = Path()
@@ -2121,7 +2145,7 @@ struct Eyes: View {
             eye(w: w); eye(w: w)
         }
         .offset(x: offset.dx * size * 0.09, y: offset.dy * size * 0.07 - size * 0.02)
-        .animation(Motion.reduce ? nil : .spring(response: 0.18, dampingFraction: 0.8), value: expression)
+        .animation(Motion.reduce ? nil : Motion.interactive, value: expression)
     }
 
     private var offset: (dx: CGFloat, dy: CGFloat) {
@@ -2197,15 +2221,15 @@ struct MomentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Image(systemName: moment.symbol).font(.system(size: 13, weight: .semibold)).foregroundColor(accent)
-                Text(moment.title).font(.system(size: 15.5, weight: .semibold)).foregroundColor(.white.opacity(0.95))
+                Image(systemName: moment.symbol).font(.system(size: Typo.bodySize, weight: .semibold)).foregroundColor(accent)
+                Text(moment.title).font(.system(size: Typo.titleSize, weight: .semibold)).foregroundColor(.white.opacity(0.95))
                     .lineLimit(1)
             }
             if let line = moment.line {
-                Text(line).font(.system(size: 12.5)).foregroundColor(.white.opacity(0.66))
+                Text(line).font(.hud(.body, .regular)).foregroundColor(.white.opacity(0.66))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let q = moment.quote { QuoteView(quote: q, size: 14, dim: false).padding(.top, 2) }
+            if let q = moment.quote { QuoteView(quote: q, size: Typo.quoteSize, dim: false).padding(.top, 2) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -2240,7 +2264,7 @@ struct SuggestionChip: View {
     var body: some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: Typo.metaSize, weight: .medium))
                 .foregroundColor(.white.opacity(hover ? 0.92 : 0.66))
                 .lineLimit(1)
                 .fixedSize()   // a chip is never cut mid-word; labels are kept short instead
@@ -2248,7 +2272,7 @@ struct SuggestionChip: View {
                 .background(Capsule().fill(Color.white.opacity(hover ? 0.12 : 0.06)))
         }
         .buttonStyle(.plain)
-        .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hover = h } }
+        .onHover { h in withAnimation(Motion.hover) { hover = h } }
     }
 }
 
@@ -2296,58 +2320,15 @@ struct ActivityRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: activity.symbol)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.hud(.body, .semibold))
                 .foregroundColor(ion)
                 .frame(width: 26, height: 26)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ion.opacity(0.14)))
-            Shimmer(text: activity.text, base: .white.opacity(0.75), size: 13)
+            Shimmer(text: activity.text, base: .white.opacity(0.75), size: Typo.bodySize)
             Spacer(minLength: 0)
         }
         .id(activity.text)
         .transition(.opacity.combined(with: .move(edge: .bottom)))
-    }
-}
-
-struct ReplyText: View {
-    var text: String
-    @State private var height: CGFloat = 20
-    private let maxH: CGFloat = 168
-
-    /// Light markdown (bold, italics, `code`, links) while keeping line breaks.
-    private var rendered: AttributedString {
-        let t = text.isEmpty ? " " : text
-        let opts = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: t, options: opts)) ?? AttributedString(t)
-    }
-
-    var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                Text(rendered)
-                    .font(Typo.answer)
-                    .lineSpacing(Typo.answerLineSpacing)
-                    .foregroundColor(.white.opacity(0.93))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .environment(\.openURL, OpenURLAction { url in
-                        url.scheme?.lowercased() == "https" ? .systemAction : .discarded
-                    })
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: HeightKey.self, value: g.size.height)
-                    })
-                    .id("end")
-            }
-            .onPreferenceChange(HeightKey.self) { h in
-                withAnimation(.easeOut(duration: 0.18)) { height = min(max(h, 18), maxH) }
-            }
-            .frame(height: height)
-            .mask(LinearGradient(stops: [.init(color: .black, location: 0),
-                                         .init(color: .black, location: 0.85),
-                                         .init(color: .black.opacity(text.count > 260 ? 0.2 : 1), location: 1)],
-                                 startPoint: .top, endPoint: .bottom))
-            .onChange(of: text) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
-        }
     }
 }
 
@@ -2360,8 +2341,8 @@ struct PillButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: symbol).font(.system(size: 10, weight: .semibold))
-                Text(title).font(.system(size: 11.5, weight: .medium))
+                Image(systemName: symbol).font(.system(size: Typo.microSize, weight: .semibold))
+                Text(title).font(.hud(.footnote, .medium))
             }
             .foregroundColor(.white.opacity(hover ? 0.95 : 0.7))
             .padding(.horizontal, 10).padding(.vertical, 5)
@@ -2380,8 +2361,8 @@ struct ApproveButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
-                Text(title).font(.system(size: 11.5, weight: .semibold))
+                Image(systemName: "checkmark").font(.system(size: Typo.microSize, weight: .bold))
+                Text(title).font(.hud(.footnote, .semibold))
             }
             .foregroundColor(.black.opacity(0.85))
             .padding(.horizontal, 11).padding(.vertical, 5)
@@ -2410,7 +2391,7 @@ struct Elapsed: View {
         TimelineView(.periodic(from: .now, by: 1)) { tl in
             let s = Int(tl.date.timeIntervalSince(since ?? tl.date))
             Text(s < 60 ? "\(s)s" : "\(s / 60)m \(s % 60)s")
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .font(.hud(.caption, .medium).monospacedDigit())
                 .foregroundColor(.white.opacity(0.38))
                 .contentTransition(.numericText())
         }
@@ -2421,7 +2402,7 @@ struct Keycap: View {
     var text: String
     var body: some View {
         Text(text)
-            .font(.system(size: 10.5, weight: .semibold))
+            .font(.hud(.caption, .semibold))
             .foregroundColor(.white.opacity(0.8))
             .padding(.horizontal, 6).padding(.vertical, 2.5)
             .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.white.opacity(0.1)))
@@ -2463,34 +2444,36 @@ struct CardRow: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: style.0)
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(.hud(.footnote, .semibold))
                     .foregroundColor(style.1)
                     .frame(width: 26, height: 26)
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(style.1.opacity(0.15)))
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(card.title).font(.system(size: 12.5, weight: .semibold))
+                    Text(card.title).font(.hud(.body, .semibold))
                         .foregroundColor(.white.opacity(0.92)).lineLimit(1)
                     if let s = card.subtitle {
-                        Text(s).font(.system(size: 11)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
+                        Text(s).font(.system(size: Typo.metaSize)).foregroundColor(.white.opacity(0.48)).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
                 if hover {
                     Button(action: onClose) {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                        Image(systemName: "xmark").font(.system(size: Typo.microSize, weight: .bold))
                             .foregroundColor(.white.opacity(0.55))
                             .frame(width: 18, height: 18)
                             .background(Circle().fill(Color.white.opacity(0.1)))
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
                     .transition(.opacity)
                 }
                 if isJoinable {
                     // The call link from your calendar: one click, no hunting in Teams.
                     Button(action: onTap) {
                         HStack(spacing: 5) {
-                            Image(systemName: "video.fill").font(.system(size: 9.5, weight: .bold))
-                            Text("Join").font(.system(size: 11.5, weight: .semibold))
+                            Image(systemName: "video.fill").font(.system(size: Typo.microSize, weight: .bold))
+                            Text("Join").font(.hud(.footnote, .semibold))
                         }
                         .foregroundColor(.black)
                         .padding(.horizontal, 10).padding(.vertical, 4)
@@ -2501,12 +2484,12 @@ struct CardRow: View {
                     .accessibilityLabel("Join \(card.title)")
                 } else {
                     Image(systemName: card.url != nil ? "arrow.up.right" : (open ? "chevron.up" : "chevron.down"))
-                        .font(.system(size: 9.5, weight: .bold))
+                        .font(.system(size: Typo.microSize, weight: .bold))
                         .foregroundColor(.white.opacity(card.url != nil || card.body != nil ? 0.5 : 0))
                 }
             }
             if open, let b = card.body {
-                Text(b).font(.system(size: 12)).lineSpacing(2)
+                Text(b).font(.hud(.body, .regular)).lineSpacing(2)
                     .foregroundColor(.white.opacity(0.75))
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -2517,12 +2500,12 @@ struct CardRow: View {
                 HStack(spacing: 8) {
                     if busy {
                         Spinner()
-                        Text("Working…").font(.system(size: 11.5, weight: .medium)).foregroundColor(.white.opacity(0.55))
+                        Text("Working…").font(.hud(.footnote, .medium)).foregroundColor(.white.opacity(0.55))
                     } else {
                         ApproveButton(title: card.action ?? "Approve", action: onApprove)
                         PillButton(title: "Skip", symbol: "xmark", action: onSkip)
                         if card.body != nil && !open {
-                            Text("Click to read the draft").font(.system(size: 10.5)).foregroundColor(.white.opacity(0.32))
+                            Text("Click to read the draft").font(.hud(.caption, .regular)).foregroundColor(.white.opacity(0.32))
                         }
                     }
                     Spacer(minLength: 0)
@@ -2536,7 +2519,7 @@ struct CardRow: View {
             .fill(Color.white.opacity(hover ? 0.08 : 0.045)))
         .contentShape(Rectangle())
         .onTapGesture(perform: onTap)
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hover = h } }
+        .onHover { h in withAnimation(Motion.hover) { hover = h } }
     }
 }
 
@@ -2586,31 +2569,35 @@ struct AskField: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "text.cursor").font(.system(size: 11, weight: .semibold))
+            Image(systemName: "text.cursor").font(.system(size: Typo.metaSize, weight: .semibold))
                 .foregroundColor(.white.opacity(focused ? 0.7 : 0.35))
             TextField(placeholder, text: $model.askText, onEditingChanged: { focused = $0 }, onCommit: submit)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
+                .font(.hud(.body, .regular))
                 .foregroundColor(.white.opacity(0.92))
             if !model.askText.isEmpty {
                 Button(action: submit) {
-                    Image(systemName: "arrow.up").font(.system(size: 10, weight: .bold)).foregroundColor(.black)
-                        .frame(width: 20, height: 20).background(Circle().fill(Color(red: 0.42, green: 0.84, blue: 1.0)))
+                    Image(systemName: "arrow.up").font(.system(size: Typo.microSize, weight: .bold)).foregroundColor(.black)
+                        .frame(width: 20, height: 20).background(Circle().fill(model.dayPhase.accent))
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Send")
                 .transition(.scale.combined(with: .opacity))
             } else {
-                Text("silent reply").font(.system(size: 10)).foregroundColor(.white.opacity(0.25))
+                Text("Answers on screen").font(Typo.micro).foregroundStyle(IslandInk.micro)
             }
         }
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(focused ? 0.09 : 0.05)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .stroke(Color.white.opacity(focused ? 0.16 : 0.05), lineWidth: 0.6))
-        .animation(.easeOut(duration: 0.15), value: model.askText.isEmpty)
+        .animation(Motion.state, value: model.askText.isEmpty)
+        .slashCommands(model)   // "/" lists every command and this app's questions (Findable.swift)
     }
 
     private func submit() {
+        if Slash.take(model) { return }   // Return on the "/" list picks the highlighted row
         let q = model.askText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         model.askText = ""
@@ -2633,7 +2620,7 @@ struct FittedWidgets: View {
                 })
         }
         .onPreferenceChange(WidgetHeightKey.self) { h in
-            withAnimation(.easeOut(duration: 0.2)) { height = min(max(h, 30), 380) }
+            withAnimation(Motion.content) { height = min(max(h, 30), 380) }
         }
         .frame(height: height)
     }

@@ -36,7 +36,7 @@ enum IslandGallery {
     static var requested: Bool { CommandLine.arguments.contains("--island-gallery") }
 
     /// Objective-C names of providers other threads register (see the header). S3: avatar moods, agent rows.
-    static let providerNames = ["WrenGalleryAvatar", "WrenGalleryAgents"]
+    static let providerNames = ["WrenGalleryVoice", "WrenGalleryAvatar", "WrenGalleryAgents", "WrenGalleryContextChips", "WrenGalleryFindable", "WrenGalleryFilament"]
 
     private static var window: NSWindow?
 
@@ -46,6 +46,7 @@ enum IslandGallery {
         NSApp.setActivationPolicy(.regular)
         let args = CommandLine.arguments
         let scale = args.firstIndex(of: "--scale").flatMap { $0 + 1 < args.count ? Double(args[$0 + 1]) : nil } ?? 1
+        if MorphPlay.requested { MorphPlay.play(); return }   // IslandMorph.swift: a turn's transitions, to record
         if let i = args.firstIndex(of: "--png"), i + 1 < args.count {
             renderPNG(to: args[i + 1], scale: scale)
             exit(0)
@@ -92,8 +93,12 @@ struct GalleryView: View {
     var expanded = false
 
     @MainActor private var sections: [(String, [GalleryTile])] {
-        var out = GalleryFixtures.sections()
-        for name in IslandGallery.providerNames {
+        // `--only <Provider>` (e.g. `--only WrenGalleryFilament`) renders one provider in seconds, not the whole gallery.
+        let args = CommandLine.arguments
+        let only = args.firstIndex(of: "--only").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        // …or a built-in section whose title starts with it (e.g. `--only "Open:"`).
+        var out = GalleryFixtures.sections().filter { only == nil || $0.0.hasPrefix(only!) }
+        for name in IslandGallery.providerNames where only == nil || name == only {
             guard let cls = NSClassFromString(name) as? GalleryProvider.Type else { continue }
             let p = cls.init()
             out.append((p.galleryTitle, p.galleryTiles()))
@@ -265,6 +270,15 @@ enum GalleryFixtures {
         }
     }
 
+    /// A Mac without a notch (the 13" Touch Bar MacBook Pro, an external display): the island floats below the bar.
+    static func floating(_ title: String, size: CGSize = CGSize(width: 560, height: 120),
+                         configure: @escaping (NotchModel) -> Void) -> GalleryTile {
+        let m = model(inputs()) { mm in mm.notchWidth = 0; mm.noNotch = true; configure(mm) }
+        return GalleryTile(title, size: size) {
+            GalleryDesk(notch: 0, bar: bar) { island(m) }
+        }
+    }
+
     static func island(_ m: NotchModel) -> some View {
         Island(model: m, onCopy: {}, onToggle: {}, onDismiss: {}, onCard: { _ in }, onCloseCard: { _ in },
                onDraft: { _, _ in }, onAsk: { _ in })
@@ -334,11 +348,23 @@ enum GalleryFixtures {
                 ]
             },
             open("Shelf page: empty", inputs()) { $0.page = .shelf },
-            open("Aura on (thinking)", size: CGSize(width: 680, height: 220), inputs()) { m in
+            open("Thinking: one light, the filament (no edge glow)", size: CGSize(width: 680, height: 220), inputs()) { m in
                 m.hovering = false; m.phase = .thinking; m.heard = "What's on my plate this afternoon?"
                 m.turnStart = Date().addingTimeInterval(-6); m.activity = NotchActivity(symbol: "calendar", text: "Reading your calendar")
             },
         ]
-        return [("Closed island", closedTiles), ("Open: Home", homeTiles), ("Open: pages and aura", pageTiles)]
+        let floatTiles: [GalleryTile] = [
+            floating("Listening, no notch: a capsule below the menu bar") { m in
+                m.phase = .listening; m.turnStart = Date().addingTimeInterval(-2)
+            },
+            floating("Needs you, no notch", size: CGSize(width: 680, height: 240)) { m in m.phase = .attention("Claude Code needs you · payroll") },
+            floating("Thinking, no notch: opens to a rounded sheet", size: CGSize(width: 680, height: 260)) { m in
+                m.hovering = true; m.phase = .thinking; m.heard = "What's on my plate this afternoon?"
+                m.turnStart = Date().addingTimeInterval(-6); m.activity = NotchActivity(symbol: "calendar", text: "Reading your calendar")
+            },
+            floating("Home, no notch", size: CGSize(width: 680, height: 380)) { m in m.hovering = true },
+        ]
+        return [("Closed island", closedTiles), ("Open: Home", homeTiles), ("Open: pages and light", pageTiles),
+                ("No notch: the floating island", floatTiles)]
     }
 }

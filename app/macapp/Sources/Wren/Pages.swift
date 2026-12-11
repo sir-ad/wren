@@ -100,8 +100,7 @@ struct PageHeader: View {
 
     var body: some View {
         HStack(spacing: IslandMetrics.rowGap) {
-            Reactor(mode: .idle, color: color, size: IslandMetrics.headerMark, running: false)
-                .matched(PageHeaderID.mark, in: ns)
+            // A page is at rest: no mark, the title leads.
             Text(count > 0 ? "\(page.title) · \(count)" : page.title)
                 .typoTitle().lineLimit(1).islandNumber()
                 .matched(PageHeaderID.title, in: ns)
@@ -199,7 +198,7 @@ struct ShelfPage: View {
                             }
                             .padding(.horizontal, IslandMetrics.rowInset)
                             .frame(height: IslandMetrics.rowHeight)
-                            .islandSurface()
+                            .islandRowLine()
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

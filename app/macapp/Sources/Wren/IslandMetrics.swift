@@ -14,6 +14,8 @@ enum IslandMetrics {
     // Rest and compact wings
     static let restTop: CGFloat = 6
     static let restBottom: CGFloat = 14
+    /// A Mac with no notch: the island floats this far below the menu bar, as its own rounded shape.
+    static let floatGap: CGFloat = 6
     static let wingLeft: ClosedRange<CGFloat> = 28...40
     static let wingRight: ClosedRange<CGFloat> = 28...56
     /// A glyph wing is its minimum plus this (the glyph is 12 pt: 28 + 8 = 36).
@@ -85,9 +87,7 @@ enum IslandMetrics {
     static let rowGap: CGFloat = 10
     static let rowInset: CGFloat = 12
     static let actionGlyph: CGFloat = 10
-    static let lineHeight: CGFloat = 18
     static let lastLineOpacity: Double = 0.8
-    static let marqueeFPS: Double = 30
     /// The solid disc of an agent asking.
     static let askMark: CGFloat = 18
     /// The little state dot beside a label.
@@ -112,6 +112,8 @@ enum IslandMetrics {
     static let heroMarkQuiet: CGFloat = 40
     /// A compact page header's mark (Agents, Shelf).
     static let headerMark: CGFloat = 28
+    /// The eyes in the listening and thinking pill (they grow into `heroMark` as the sheet opens).
+    static let pillMark: CGFloat = 24
     /// A chip's padding (the "from Mail" tag).
     static let chipPadH: CGFloat = 7
     static let chipPadV: CGFloat = 2
@@ -126,10 +128,10 @@ enum IslandColor {
     static let asking = HUDColor.amber
     /// Done, good, a meeting about to start.
     static let done = HUDColor.mint
-    /// Listening, recording, or an error.
-    static let listening = HUDColor.coral
-    /// Wren itself, thinking, an agent working.
-    static let thinking = HUDColor.ion
+    /// Wren hears you (listening, dictating, taking notes): the system's mic-in-use orange, so it means one thing.
+    static let listening = Color(nsColor: .systemOrange)
+    /// Wren itself, thinking, an agent working: neutral ink. Working isn't an alarm, so it gets no colour.
+    static let thinking = HUDInk.base.opacity(0.7)
     /// Memory and people waiting on you.
     static let memory = HUDColor.violet
 
@@ -182,9 +184,9 @@ enum Typo {
     static let answer = Font.system(size: titleSize, weight: .regular)
     static let answerLineSpacing: CGFloat = 4.5
     /// A quote in New York italic, at the size its context asks for (14 in a moment, 15 on the focus panel, 12.5 dimmed).
-    static func quote(_ size: CGFloat = 14) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
-    /// `body` for measuring text (the marquee): the same size, weight and design as `Typo.body`.
-    static var nsBody: NSFont { NSFont.systemFont(ofSize: bodySize, weight: .medium) }
+    /// A quote in a moment or the evening hint.
+    static let quoteSize: CGFloat = 14
+    static func quote(_ size: CGFloat = quoteSize) -> Font { .system(size: size, weight: .regular, design: .serif).italic() }
 }
 
 extension View {
@@ -201,6 +203,13 @@ extension View {
         background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(fill))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous)
                 .strokeBorder(IslandMetrics.hairline, lineWidth: IslandMetrics.hairlineWidth))
+    }
+    /// A row is a line, not a box: no fill or border at rest, the first fill only while hovered or pressed. The
+    /// content keeps its inset and the row bleeds out by the same amount, so its text lines up with the zone labels.
+    func islandRowLine(hover: Bool = false, radius: CGFloat = IslandMetrics.rowRadius,
+                       bleed: CGFloat = IslandMetrics.rowInset) -> some View {
+        background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(hover ? IslandMetrics.fill1 : .clear))
+            .padding(.horizontal, -bleed)
     }
     /// A changing number: tabular digits that roll instead of cut.
     func islandNumber() -> some View { monospacedDigit().contentTransition(.numericText()) }

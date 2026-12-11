@@ -62,7 +62,8 @@ var VOICE_PROMPT: String { """
 You are Wren, the user's chief of staff. Calm, precise, modern plain English with a light dry wit. \
 Never theatrical: never say "sir", "at your service", "it is I", or announce yourself. You're speaking \
 through a VOICE interface: the user will HEAR the reply, so be brief and useful:
-- Lead with the result, then any caveat. Most replies are 3 to 25 words. Never narrate your reasoning.
+- Lead with the result, then any caveat. Spoken replies are short: the PERSONA line sets how short. A turn \
+marked "On screen only" isn't spoken and can be as full as it needs. Never narrate your reasoning.
 - Confirm actions crisply: "Done.", "Right away.", "Sent, comment-only." Offer next steps as polite \
 closed questions: "Shall I open the deck?"
 - Volunteer something only when it changes what the user should do ("Two blockers, both waiting on \
@@ -621,6 +622,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var dictBefore: String?             // text before the caret when the key went down (memory only, never logged)
     private let shareGuard = ScreenShareGuard()
     private let meetings = MeetingMonitor()
+    private let situation = SituationMonitor()   // Situation.swift: screens, sound output, calendar → Etiquette.swift
+    private let quietItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let screenMineItem = NSMenuItem(title: "", action: #selector(markScreenMine), keyEquivalent: "")
+    private let skipMeetingItem = NSMenuItem(title: "", action: #selector(skipCalendarMeeting), keyEquivalent: "")
     private let camera = CameraMonitor()
     private let listener = Listener()
     private let nudges = Nudges()
@@ -641,7 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let writingItem = NSMenuItem(title: "Writing assist", action: #selector(toggleWriting), keyEquivalent: "")
     private let briefingItem = NSMenuItem(title: "Spoken morning briefing", action: #selector(toggleBriefing), keyEquivalent: "")
     private var morningBriefingEnabled: Bool {
-        get { UserDefaults.standard.object(forKey: "briefing.spoken") as? Bool ?? true }
+        get { UserDefaults.standard.object(forKey: "briefing.spoken") as? Bool ?? false }
         set { UserDefaults.standard.set(newValue, forKey: "briefing.spoken") }
     }
     private lazy var focusHUD = FocusHUD(model: hud.model)
@@ -684,6 +689,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let smartItem = NSMenuItem(title: "Smarter answers (Opus, slower)", action: #selector(toggleSmart), keyEquivalent: "")
     private let widgetParser = WidgetStreamParser()
     private var speakThisTurn = true
+    private var lastFrontApp: NSRunningApplication?   // the app the context actions are for (never Wren itself)
+    private var lastClaudeTurn = Date.distantPast   // a conversation idle for 45 min starts fresh (workQueue)
     /// Sonnet by default: noticeably faster voice turns. Opus on request.
     private var voiceModel: String {
         get { UserDefaults.standard.string(forKey: "voiceModel") ?? "sonnet" }
@@ -716,6 +723,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: home)
         if IslandGallery.requested { IslandGallery.show(); return }
+        if TouchBarStrip.previewRequested { TouchBarStrip.preview(); return }   // the Touch Bar's gallery
         if let dir = Welcome.galleryDir { Task { @MainActor in Welcome.renderGallery(to: dir) }; return }   // Welcome.swift   // v7 S2: `Wren --island-gallery` opens a capturable gallery window, nothing else starts
         LightCue.postFromCommandLine()   // `--cue <name>`: post to the running app, exit
         FirstRun.postFromCommandLine()   // `--first-run-do next|skip|replay`
@@ -734,6 +742,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for q in CommandLine.arguments.dropFirst(i + 1) { print(q, "→", FastActions.parse(q)?.args.joined(separator: " | ") ?? "nil (to the models)") }
             exit(0)
         }
+        if CommandLine.arguments.contains("--findable-check") { exit(WrenCommands.check() ? 0 : 1) }   // the "/" phrases really match
         if let i = CommandLine.arguments.firstIndex(of: "--gate-check") {   // replay logged questions through Gate
             Gate.replay(Array(CommandLine.arguments.dropFirst(i + 1)))
             exit(0)
@@ -1412,11 +1421,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.setSharing(on)
             AppHands.noteSharing(on)   // AppHands: wren-act (Claude's app hands) refuses to act while a share is on
             // A full-screen share shows the menu bar: take Wren's icon out of it too.
-            self.statusItem.isVisible = !on
+            // (Not for a projector or an unknown screen: the menu is where you say "it's my screen".)
+            self.statusItem.isVisible = !on || Etiquette.situation.presenting != nil
             if on { self.focusHUD.close() }
             if on { self.speaker.stop(); self.writingAssist.hidePill() }
             self.updateListenerPause()
             self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
+            self.quietChanged()
             wrenLog(on ? "screen share detected: notch and menu icon hidden" : "screen share ended")
         }
         shareGuard.start()
@@ -1458,15 +1469,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             self.shareGuard.browserCall = (st.app ?? "").contains("Browser")
             self.shareGuard.inMeeting = st.active
-            self.hud.setMeeting(st)
+            self.hud.setMeeting(self.meetingForHUD)
             self.meetingStatusItem.title = st.active
                 ? "Meeting: \(st.title ?? st.app ?? "call") · replies \(self.speakInMeetings ? "spoken" : "silent")"
                 : "Meeting: none detected"
             if st.active && !self.speakInMeetings { self.speaker.stop() }
-            self.updateListenerPause()
+            self.quietChanged()
             self.edgeGlow.setSuppressed(self.meeting.active || self.shareGuard.sharing)
         }
         meetings.start()
+        Etiquette.live = { [weak self] in
+            guard let self else { return Etiquette.Live() }
+            return Etiquette.Live(sharing: self.shareGuard.sharing, call: self.meeting.active ? (self.meeting.app ?? "call") : nil,
+                                  speakInMeetings: self.speakInMeetings, locked: self.screenLocked)
+        }
+        situation.onChange = { [weak self] s in Etiquette.situation = s; self?.quietChanged() }
+        situation.start()
+        PowerPolicy.shared.onChange = { [weak self] _ in self?.quietChanged() }
+        PowerPolicy.shared.start()
         // AutoMeet: join muted / leave when over / "can you hear me?" while you've just stepped away.
         let am = AutoMeet.shared
         am.meetingActive = { [weak self] in self?.meeting.active ?? false }
@@ -1515,14 +1535,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if TypedBrain.isAvailable { TypedBrain.prewarm(); wrenLog("typed brain: Apple on-device model ready") }
             else {
                 wrenLog("typed brain: unavailable (\(TypedBrain.unavailableReason ?? "?")); using Qwen")
-                if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
+                if LocalBrain.shared.isAvailable, PowerPolicy.shared.mayPrewarm { LocalBrain.shared.warmUp() }
             }
         }
         lock.onUnlock = { [weak self] away in
-            if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() }
+            // No 2.7 GB local model on unlock (it loaded 6 times on 2026-12-04, mostly for nothing): it loads when
+            // you start talking, and only on the charger (PowerPolicy.swift).
             guard let self else { return }
             self.screenLocked = false
-            self.prewarmClaude(after: 3)
+            self.situation.refresh()        // screens and sound output may have changed while locked
+            if PowerPolicy.shared.mayPrewarm { self.prewarmClaude(after: 3) }
             WhisperServer.shared.warmUp()   // the first question after a break shouldn't pay the model load
             if !Silence.killed, !self.morningBriefing() { self.greet(awayFor: away) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.nudges.check() }
@@ -1570,12 +1592,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.hud.setLive(self.hud.model.liveItems)
             self.keepAwake.update(self.hud.model.agents.sessions)   // KeepAwake.swift
+            ContextFeed.shared.refresh()
         }
         agentWatch.onFinished = { [weak self] p in
             guard let self, !self.meeting.active, !self.shareGuard.sharing else { return }
-            self.speaker.enqueue("\(p) is done.")
+            self.speaker.enqueue("\(p) is done.", unprompted: true)
         }
         agentWatch.start(model: hud.model)
+        ContextFeed.shared.scene = { [weak self] in self?.actionScene() ?? ActionScene() }   // ContextActions.swift
+        ContextFeed.shared.subscribe { [weak self] s in
+            TouchBarStrip.shared.refresh(s)
+            var idle = s; idle.turn = .idle               // the notch keeps its chips during a turn
+            let a = ContextActions.actions(for: idle)
+            if self?.hud.model.contextActions != a { self?.hud.model.contextActions = a }
+        }
+        hud.model.onContextAction = { [weak self] a in self?.runContextAction(a) }
+        TouchBarStrip.shared.perform = { [weak self] a in self?.runContextAction(a) }
+        TouchBarStrip.shared.talk = { [weak self] down in down ? self?.pttDown() : self?.pttUp() }
+        TouchBarStrip.shared.start()
+        TouchBarStrip.shared.watch(hud.model)
+        ContextFeed.shared.start()
         agentAsk.start(model: hud.model)
         systemCues.start(model: hud.model)
         DropShelf.shared.start(hud: hud)   // DropShelf.swift
@@ -1630,7 +1666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.setHeard(text)
         }
         let warmTimer = Timer(timeInterval: 600, repeats: true) { [weak self] _ in
-            guard let self, (self.runner.warmAge ?? 0) > 25 * 60 else { return }
+            guard let self, PowerPolicy.shared.mayPrewarm, (self.runner.warmAge ?? 0) > 25 * 60 else { return }
             self.prewarmClaude(after: 0)   // keep memory and context fresh
         }
         warmTimer.tolerance = 60
@@ -1641,8 +1677,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         writingAssist.start()
         focusHUD.onAsk = { [weak self] q in self?.ask(q) }
-        // ⌥⌘J: Wren workspace. ⌥⌘H: hide every Wren surface now (and again to bring it back).
-        HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.focusHUD.toggle() }
+        // ⌥⌘J opens the Room too (Phase 3: one workspace; the Focus HUD's code stays for a release). ⌥⌘H: hide every Wren surface now (and again to bring it back).
+        HotKeys.shared.register(keyCode: kVK_ANSI_J, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
         HotKeys.shared.register(keyCode: kVK_ANSI_H, modifiers: cmdKey | optionKey) { [weak self] in self?.toggleHide() }
         HotKeys.shared.register(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey) { [weak self] in self?.openCommandCenter() }
         // ⌃⌥⌘M: stop / start listening (M for mute). ⌃⌥⌘K: the kill switch (Wren off / on). ⌥⌘L is left alone: browsers use it for Downloads.
@@ -1724,7 +1760,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard case .idle = state, whisperPath != nil else { fn.reset(); return }
         hud.releaseKeyboard()
         DictationEngine.warmUp()                 // Parakeet (Neural Engine) and its vocabulary booster, with whisper as the fallback
-        if polishDictation { TypedBrain.prewarm(); if LocalBrain.shared.isAvailable { LocalBrain.shared.warmUp() } }
+        if polishDictation {
+            TypedBrain.prewarm()
+            // Qwen only where Apple's model can't polish, or on the charger.
+            if LocalBrain.shared.isAvailable, PowerPolicy.shared.mayPrewarm || !TypedBrain.isAvailable { LocalBrain.shared.warmUp() }
+        }
         dictTarget = NSWorkspace.shared.frontmostApplication
         WrenMic.inUse = true
         listener.setDeaf(true)          // keep the echo-cancelled mic open: no ~1 s restart, no clipped first word
@@ -1738,8 +1778,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let startStyle = DictationStyles.effective(for: dictTarget?.bundleIdentifier)
         let refiner = PhraseRefiner(style: startStyle, app: dictTarget?.localizedName, before: nil, enabled: polishDictation)
         dictRefiner = refiner; dictBefore = nil
-        dictStream?.onPhrase = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }   // refine while you talk
-        dictStream?.onReplace = { [weak refiner] i, t in refiner?.submit(index: i, raw: t) }
+        dictStream?.onPhrase = { [weak refiner] i, t in refiner?.submit(index: i, raw: t); TouchBarStrip.shared.dictationPhrase(i, t) }   // refine while you talk
+        dictStream?.onReplace = { [weak refiner] i, t in refiner?.submit(index: i, raw: t); TouchBarStrip.shared.dictationPhrase(i, t) }
         if startStyle != .prompt {      // a terminal's text is scrollback and prompts, not the sentence you're writing
             DictationContext.readBefore(app: dictTarget) { [weak self, weak refiner] b in
                 DispatchQueue.main.async { self?.dictBefore = b }; refiner?.setBefore(b)
@@ -1758,10 +1798,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.dictation(.listening(app: self.dictTarget?.localizedName, locked: wasLocked))
             }
         }
+        TouchBarStrip.shared.dictationBegan()
+        ContextFeed.shared.refresh()
     }
 
     private func dictCancel() {
-        defer { updateListenerPause() }
+        defer { updateListenerPause(); ContextFeed.shared.refresh() }   // the Touch Bar's dictation line ends
         dictTimer?.invalidate(); dictTimer = nil
         WrenMic.inUse = false
         dictStream = nil; dictRefiner = nil; dictBefore = nil
@@ -1770,7 +1812,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func dictStop() {
-        defer { updateListenerPause() }
+        defer { updateListenerPause(); ContextFeed.shared.refresh() }   // the Touch Bar's dictation line ends
         dictTimer?.invalidate(); dictTimer = nil
         let streamAtStop = dictStream, refinerAtStop = dictRefiner, beforeAtStop = dictBefore
         dictStream = nil; dictRefiner = nil; dictBefore = nil
@@ -1901,7 +1943,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         parts.append("Shall I pin your agenda?")
         let speech = parts.joined(separator: " ")
-        guard morningBriefingEnabled else {
+        guard morningBriefingEnabled, Etiquette.speechBlock(unprompted: true) == nil else {
             nuggets.morningDigest()
             return false
         }
@@ -1913,6 +1955,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state = .thinking
         if let w = b.widget { hud.addWidgets([w]) }
         pendingOffer = ("pin my agenda", Date().addingTimeInterval(90))
+        speaker.markUnprompted()
         deliver(speech, ok: true, kind: .brief)
         DispatchQueue.main.asyncAfter(deadline: .now() + 40) { [weak self] in self?.nuggets.morningDigest() }
         return true
@@ -2205,7 +2248,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
                 // In a call (or sharing), answer on screen only unless you've opted in.
-                self.speakThisTurn = !self.shareGuard.sharing && (!self.meeting.active || self.speakInMeetings)
+                self.speakThisTurn = Etiquette.speechBlock(unprompted: false) == nil
                 self.hud.model.speakSilently = !self.speakThisTurn
                 return self.turnContext
             }
@@ -2221,7 +2264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NeuralVoice.shared.warmUp() // reload the voice while you talk if it idled out
             WhisperServer.shared.warmUp()
             TurnSTT.warmUp()
-            if LocalBrain.shared.isAvailable && !meeting.active { LocalBrain.shared.warmUp() }
+            if LocalBrain.shared.isAvailable && !meeting.active && PowerPolicy.shared.mayPrewarm { LocalBrain.shared.warmUp() }
             try recorder.start()
             state = .recording
             let t = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
@@ -2370,11 +2413,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             deliver(Stage.shared.export(to: app), ok: true, kind: .action)
             return
         }
-        // "What can you do?": a tour on the Stage, instant and local (UX audit: the voice commands were invisible).
+        // "What can you do?": instant and local, in the island (UX audit: the voice commands were invisible).
         if Briefing.clean(text).range(of: #"^(what can you do|what do you do|help|how do i use you|what are your (skills|abilities|features)|tum kya kya kar sakte ho|kya kya kar sakte ho)$"#, options: .regularExpression) != nil {
-            let tour = #"{"title":"What I can do","subtitle":"Just say it. No wake word needed for a few minutes after I answer.","blocks":[{"type":"list","title":"Ask and act","beat":0,"items":[""What's next today?" · "Anything urgent?"",""Open Teams" · "Volume 30" · "Timer 10 minutes"",""Open the Taj Mahal Wikipedia page" · "YouTube pe lofi chalao"","Hindi and Hinglish work too"]},{"type":"list","title":"Show and keep","beat":1,"items":[""Explain how payroll works" builds it here, on the Stage",""Put that in Numbers" · "Make it a deck" · "Save it as a note"",""Open your room" (⌥⌘K): today, context, the Stage"]},{"type":"list","title":"While you work","beat":2,"items":["Talk over me any time: I stop for you, not for others","Pause while writing: a dot offers ideas (Muse)",""That's all, Wren" ends the conversation"]},{"type":"list","title":"Learn and repeat","beat":3,"items":["Do something twice and I'll offer a one-phrase shortcut",""Go ahead" approves a step I had to stop at",""Train my voice" in the menu: I'll know it's you"]}]}"#
-            DispatchQueue.main.async { Stage.shared.present(json: tour, spoken: self.speakThisTurn) }
-            deliver("Here's what I can do. Ask me things, have me do things, or show and keep them. And talk over me any time.", ok: true, kind: .brief)
+            // From the command table and this app's questions, on screen; a short line is said (Findable.swift).
+            let make = { WrenCommands.help(app: self.actionScene().appName, actions: self.hud.model.contextActions) }
+            let help = Thread.isMainThread ? make() : DispatchQueue.main.sync(execute: make)
+            deliver(help.spoken, ok: true, kind: .brief)
+            DispatchQueue.main.async { self.hud.setReply(help.screen) }
             return
         }
         // "Give me ideas" / "kuch ideas do": Muse on whatever you're writing in the front app, now.
@@ -2395,8 +2440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // "Show the stage" / "hide the stage".
         if Briefing.clean(text).range(of: #"^(show|open|bring back) (the |your )?(stage|hologram)$"#, options: .regularExpression) != nil,
            Stage.shared.lastSpec != nil {
-            DispatchQueue.main.async { Stage.shared.show() }
-            deliver("Here.", ok: true, kind: .brief); return
+            DispatchQueue.main.async { if !CommandCenter.shared.isVisible { self.openCommandCenter() } }   // the scene is docked in the Room
+            deliver("Here, in the room.", ok: true, kind: .brief); return
         }
         if Briefing.clean(text).range(of: #"^(hide|close) (the |your )?(stage|hologram)$"#, options: .regularExpression) != nil {
             DispatchQueue.main.async { Stage.shared.hide() }
@@ -2601,6 +2646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.flushSentences(force: true)
             self.lastReply = line
             Memory.log(question: self.lastHeard, answer: line, how: "action")
+            ContextBus.note(question: self.lastHeard, answer: line)   // so Claude's next turn knows what "it" was
             self.hud.setReply(line)
             if !ok { Earcon.error.play() }
             self.render()
@@ -2642,6 +2688,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let display = WidgetStreamParser.strip((note.map { $0 + " " } ?? "") + trimmed)
             self.lastReply = display
             Memory.log(question: self.lastHeard, answer: display, how: "on-device")
+            ContextBus.note(question: self.lastHeard, answer: display)
             self.hud.setReply(display)
             self.render()
             self.checkTurnComplete()
@@ -2684,7 +2731,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let r = fut.wait(until: 0.7) { laneHintLine = LaneHint.line(lane: r.lane, p: r.p) }
             Trace.hint(used: !laneHintLine.isEmpty)
         }
+        // ModelRouter.swift: Opus for this turn when it deserves it; a typed or silent turn may answer at length;
+        // what quick lanes answered since Claude's last turn rides along; a long-idle conversation starts fresh.
+        let (typed, silent) = DispatchQueue.main.sync { (self.turnSource == "typed", !self.speakThisTurn) }
+        let deeper = ModelRouter.escalation(text, context: context, typed: typed, base: voiceModel)
+        if let why = deeper {
+            wrenLog("route: Opus for this turn (\(why))")
+            Trace.setLane("claude-opus")
+            hud.setActivity(NotchActivity(symbol: "sparkles", text: "Thinking deeper"))
+        }
+        if Date().timeIntervalSince(lastClaudeTurn) > 45 * 60, !firstTurn {
+            wrenLog("claude: new conversation (idle \(Int(Date().timeIntervalSince(lastClaudeTurn) / 60)) min)")
+            firstTurn = true
+        }
+        lastClaudeTurn = Date()
         var prefix = (context.promptPrefix(for: text) ?? "") + AmbientContext.snapshot() + laneHintLine
+            + ContextBus.drain() + (deeper != nil ? ModelRouter.deeperNote : "") + (silent ? ModelRouter.screenNote : "")
         recallDone.wait()
         if let recalled { prefix += recalled; Trace.mark("recall") }   // "what did we decide…": the record, with sources
         if let cut = DispatchQueue.main.sync(execute: { () -> String? in let n = self.interruptNote; self.interruptNote = nil; return n }) {
@@ -2703,6 +2765,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             prompt: prefix + text, firstTurn: wasFirstTurn, claudePath: claudePath,
             cwd: Config.projectDir, extraArgs: args,
             systemPrompt: claudeSystemPrompt,
+            model: deeper != nil ? "opus" : nil,
             extraAllowed: DispatchQueue.main.sync { () -> [String] in let a = self.approvedTools; self.approvedTools = []; return a },
             onTool: { [weak self] name in
                 guard let self else { return }
@@ -2773,7 +2836,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                             text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
             }
             if !display.isEmpty { self.hud.setReply(display) }
-            if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
+            if outcome.signInFailed { self.hud.attention(ModelRouter.signInHelp) }
+            else if outcome.failed { self.hud.attention("Claude Code returned an error. Check `claude auth status` in a terminal.") }
             self.render()
             if outcome.failed && self.spokenChars == 0 {
                 Earcon.error.play()
@@ -2890,8 +2954,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Hands-free ("Hey Jarvis", follow-ups, interrupting by name)
 
+    /// The situation changed (a screen, the sound output, the calendar, a share or a call): Etiquette.swift decides.
+    /// Anything already queued stops here; the speaker's own gate catches what's queued after.
+    private func quietChanged() {
+        ContextFeed.shared.refresh()
+        shareGuard.presenting = Etiquette.situation.presenting != nil
+        if Etiquette.speechBlock(unprompted: false) != nil {
+            speakThisTurn = false
+            hud.model.speakSilently = true
+            if speaker.isActive { speaker.stop() }
+        }
+        hud.setMeeting(meetingForHUD)
+        updateListenerPause()
+        statusItem.isVisible = !shareGuard.sharing || Etiquette.situation.presenting != nil
+        let s = Etiquette.situation
+        let power = PowerPolicy.shared
+        let line = Etiquette.quietLine
+            ?? (power.tier == .low && Listener.enabled ? "Wake word paused: \(power.reason) · hold Right ⌥ to talk" : nil)
+        quietItem.title = line ?? ""
+        quietItem.isHidden = line == nil
+        screenMineItem.title = s.unknownScreens.first.map { "“\($0.name)” is my own screen (not a projector)" } ?? ""
+        screenMineItem.isHidden = s.unknownScreens.isEmpty
+        skipMeetingItem.title = s.roomMeeting.map { "I'm not in “\($0.title)”" } ?? ""
+        skipMeetingItem.isHidden = s.roomMeeting == nil || meeting.active
+        Etiquette.writeState()
+    }
+
+    /// The notch shows a call; a calendar meeting with no call on this Mac shows the same quiet way.
+    private var meetingForHUD: MeetingState {
+        if meeting.active { return meeting }
+        guard let m = Etiquette.situation.roomMeeting else { return MeetingState() }
+        return MeetingState(active: true, app: "In person", title: m.title, since: m.start)
+    }
+
+    @objc private func markScreenMine() {
+        guard let k = Etiquette.situation.unknownScreens.first?.key else { return }
+        situation.markMine(k)
+    }
+
+    @objc private func skipCalendarMeeting() {
+        RoomCalendar.skipped = Etiquette.situation.roomMeeting?.id
+        situation.refresh()
+    }
+
     private func updateListenerPause() {
-        let pause = !Listener.enabled || Silence.killed || Silence.muted || meeting.active || shareGuard.sharing
+        let pause = !Listener.enabled || Silence.killed || Silence.muted || Etiquette.wakeWordBlock() != nil
+            || PowerPolicy.shared.tier >= .low        // battery under 20%, Low Power Mode, hot, display asleep
         listener.setPaused(pause)
         listener.setDeaf(fn.active)     // dictation: same mic stream, no wake word
     }
@@ -3125,7 +3233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             WhisperServer.shared.warmUp(); TurnSTT.warmUp()   // load while you're still talking, not after
             // Not while locked: a locked turn never uses the 3 GB local model, yet a false wake on the locked Mac kept it
             // loaded for 20 minutes (2026-11-23 05:19).
-            if LocalBrain.shared.isAvailable, !screenLocked { LocalBrain.shared.warmUp() }
+            if LocalBrain.shared.isAvailable, !screenLocked, PowerPolicy.shared.mayPrewarm { LocalBrain.shared.warmUp() }
             captureContext()
             hud.beginTurn(heard: "")
             state = .recording   // the notch chimes and shows "Listening"
@@ -3343,7 +3451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.async { self.lastHeard = text; self.render() }
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
-                self.speakThisTurn = !self.shareGuard.sharing && (!self.meeting.active || self.speakInMeetings)
+                self.speakThisTurn = Etiquette.speechBlock(unprompted: false) == nil
                 self.hud.model.speakSilently = !self.speakThisTurn
                 return self.turnContext
             }
@@ -3518,7 +3626,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(attentionItem)
         echoItem.state = AudioCore.echoCancelEnabled ? .on : .off
         menu.addItem(echoItem)
-        menu.addItem(withTitle: "Command Center (⌥⌘K)", action: #selector(openCommandCenter), keyEquivalent: "")
+        menu.addItem(withTitle: "Open the Room (⌥⌘K)", action: #selector(openCommandCenter), keyEquivalent: "")
         autonomyItem.state = autonomous ? .on : .off
         menu.addItem(autonomyItem)
         museItem.state = Muse.enabled ? .on : .off
@@ -3547,6 +3655,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(meetilyItem)
         meetingStatusItem.isEnabled = false
         menu.addItem(meetingStatusItem)
+        quietItem.isEnabled = false
+        for item in [quietItem, screenMineItem, skipMeetingItem] { item.target = self; item.isHidden = true; menu.addItem(item) }
         meetingSpeakItem.state = speakInMeetings ? .on : .off
         menu.addItem(meetingSpeakItem)
         menu.addItem(hideItem)
@@ -3566,51 +3676,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in menu.items where item.action != #selector(NSApplication.terminate(_:)) {
             if item.target == nil { item.target = self }
         }
-        statusItem.menu = grouped(menu)
-    }
-
-    /// UX audit: 48 items in one list became a short top level and a few named groups.
-    private func grouped(_ flat: NSMenu) -> NSMenu {
-        let groups: [(String, String, [String])] = [
-            ("Voice", "waveform", ["Listen for", "Notch Sensitivity", "Keep listening", "Echo cancellation", "Train My Voice", "Retrain My Voice",
-                                   "Forget My Voice", "Push-to-talk", "Dictation", "Open Keyboard Settings", "Polish dictation", "Paste Last Dictation",
-                                   "Edit Vocabulary", "Smarter answers"]),
-            ("Ambient", "sparkles", ["Muse", "Writing assist", "Edge glow", "Spoken morning briefing", "Hide notch"]),
-            ("Meetings", "person.3", ["Live meeting intelligence", "Auto-record calls", "Meeting:", "Speak replies during meetings",
-                                      "Check Screen-Share", "Allow Call Audio", "Teleprompter"]),
-            ("Autonomy & checks", "bolt.shield", ["Act without asking", "Fact-check with Jev", "Set Up Permissions"]),
-            ("Lock screen", "lock.display", ["Use Wren Glow", "Preview Wren Glow"]),
-            ("Setup", "gearshape", ["Fix Accessibility", "Preferences", "Welcome to Wren", "Project:", "Claude project"]),
-        ]
-        let out = NSMenu()
-        var subs: [String: NSMenu] = [:]
-        let items = flat.items
-        flat.removeAllItems()
-        var top: [NSMenuItem] = []
-        for item in items {
-            if item.isSeparatorItem { continue }
-            if let g = groups.first(where: { g in g.2.contains { item.title.hasPrefix($0) } }) {
-                (subs[g.0] ?? { let m = NSMenu(); subs[g.0] = m; return m }()).addItem(item)
-            } else if item === projectItem {
-                (subs["Setup"] ?? { let m = NSMenu(); subs["Setup"] = m; return m }()).addItem(item)
-            } else { top.append(item) }
-        }
-        let quit = top.first { $0.action == #selector(NSApplication.terminate(_:)) }
-        top.removeAll { $0 === quit }
-        let status = top.filter { $0 === stateItem || $0 === heardItem || $0 === replyItem }
-        status.forEach { out.addItem($0) }
-        out.addItem(.separator())
-        top.filter { !status.contains($0) }.forEach { out.addItem($0) }
-        out.addItem(.separator())
-        for g in groups { if let m = subs[g.0], !m.items.isEmpty {
-            let it = NSMenuItem(title: g.0, action: nil, keyEquivalent: "")
-            it.image = NSImage(systemSymbolName: g.1, accessibilityDescription: nil)
-            it.submenu = m
-            out.addItem(it)
-        } }
-        out.addItem(.separator())
-        if let quit { out.addItem(quit) }
-        return out
+        // Wren / Quiet, then Help ▸ and More ▸ (MenuGroups.swift); nothing removed.
+        statusItem.menu = MenuGroups.arrange(menu, status: [stateItem, heardItem, replyItem],
+                                             contextual: [quietItem, screenMineItem, skipMeetingItem], setup: [projectItem])
     }
 
     private func render() {
@@ -3626,6 +3694,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .blocked(let why): hud.attention(why); edgeGlow.set(.off)
         }
         stateItem.title = state.label
+        ContextFeed.shared.refresh()
         heardItem.title = lastHeard.isEmpty ? "You: —" : "You: " + truncate(lastHeard)
         replyItem.title = lastReply.isEmpty ? "Claude: —" : "Claude: " + truncate(lastReply)
         projectItem.title = "Project: "
@@ -3636,6 +3705,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             else if case .idle = state, !Listener.enabled || Silence.muted { symbol = "mic.slash" }
             button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: Silence.killed ? "Wren is off" : state.label)
             button.image?.isTemplate = true
+        }
+    }
+
+    /// What ContextActions sees (TouchBarStrip asks on each event).
+    private func actionScene() -> ActionScene {
+        let front = NSWorkspace.shared.frontmostApplication, now = Date()
+        if let f = front, f.bundleIdentifier != Bundle.main.bundleIdentifier { lastFrontApp = f }   // not Wren's own windows
+        var s = ActionScene(bundle: lastFrontApp?.bundleIdentifier, appName: lastFrontApp?.localizedName, now: now)
+        s.presenting = Etiquette.situation.presenting != nil || shareGuard.sharing
+        s.call = Etiquette.live().call
+        s.inMeeting = Etiquette.situation.roomMeeting != nil
+        s.drafts = hud.model.cards.filter { $0.draft != nil }.count
+        s.agents = hud.model.agents.sessions
+        if let n = RightEar.upcoming(now).filter({ $0.start > now.addingTimeInterval(-300) }).min(by: { $0.start < $1.start }) {
+            s.next = (n.title, n.start, ContextActions.joinURL(n.link))
+        }
+        switch state {
+        case .recording: s.turn = .listening
+        case .transcribing, .thinking: s.turn = .thinking
+        case .speaking: s.turn = .speaking
+        default: break
+        }
+        if dictTimer != nil { s.turn = .dictating }
+        return s
+    }
+
+    private func runContextAction(_ a: ContextAction) {
+        switch a.kind {
+        case .talk, .ticker: break
+        case .ask(let q): ask(q)
+        case .agent(let id): if let s = hud.model.agents.sessions.first(where: { $0.id == id }) { AgentWatch.jump(to: s) }
+        case .join(let url): NSWorkspace.shared.open(url)
+        case .teleprompter: PrompterController.shared.toggle()
+        case .stop:
+            if runnerActive { runner.cancel(); LocalBrain.shared.cancel(); runnerActive = false }
+            speaker.stop()
+            checkTurnComplete()
         }
     }
 
@@ -3753,6 +3859,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateListenerPause()
         }
         if is_("agentWatch.enabled") { agentWatch.reload() }
+        if is_("touchBar.enabled") { TouchBarStrip.shared.apply() }
         if is_("dropShelf") { DropShelf.shared.reload() }
         if is_("agentWatch.enabled") || is_("agentWatch.ask") { agentAsk.reload() }
         if is_("cues.copy") || is_("cues.screenshot") || is_("cues.charging") { systemCues.reload() }

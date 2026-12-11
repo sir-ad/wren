@@ -39,7 +39,8 @@ Runtime state (cards, agenda, drafts, logs) lives in `~/.wren/` and is not commi
 Every Wren setting now has one home. The same 43 settings can be changed from three places, and a change from any of them takes effect at once, with no relaunch.
 
 - **Settings window:** Menu → **Settings…** (⌘,). It replaces the old five-row Preferences.
-  - Sidebar sections: General, Voice & Persona, Listening, Dictation & Writing, Meetings, Notch & Visuals, Intelligence, Background Agents, Files & Data.
+  - Sidebar sections: General, Voice & Persona, Listening, Dictation & Writing, Meetings, Notch & Visuals, Teleprompter, Intelligence, Files & Data, and **Advanced**.
+  - Each section shows the settings you'd change day to day (about 24 in all). Everything else (models, thresholds, engines, Jev, Touch Bar details, teleprompter type, the background agents' models) is on **Advanced**, grouped by section. Search still finds every setting, wherever it lives.
   - Search across all of them. Each changed setting has a reset arrow.
   - **More** → Export, Import, Reset all.
   - Login item and Whisper model downloads moved here. **Files & Data** opens vocabulary, pronunciations, memory, the brief, the logs and `~/.wren`.
@@ -95,8 +96,17 @@ Source: `app/macapp/Sources/Wren/NotchHUD.swift` (replaces the old dock waveform
   - **progress**, **bars**, **checklist**, **table**, **note**
 
   Claude ends its reply with a ```` ```widget ```` JSON block. The app removes it from speech while streaming and renders it natively. No extra tool call, so no added delay.
-- **Type to ask:** hover at the top centre and type into **Ask Wren anything…**, or **Reply to Wren…** under an answer. Typed questions are answered silently on screen, which suits meetings. Esc returns the keyboard to your app.
+- **Type to ask:** hover at the top centre and type into **Ask Wren anything, or type /**, or **Reply to Wren…** under an answer. Type **/** to see every command. Typed questions are answered silently on screen, which suits meetings. Esc returns the keyboard to your app.
 - **Faster by default:** voice turns use Sonnet. Menu → **Smarter answers (Opus, slower)** switches to Opus.
+- **Opus when a question needs it** (`ModelRouter.swift`). One turn at a time goes to Opus, in the same conversation, when you ask for it ("think hard", "deep dive", "use Opus"), when you correct the last answer ("that's wrong", "try again"), when you ask about selected code or a long passage, or for analysis and planning ("compare…", "trade-offs", "should we…") long enough to be a real question. The notch shows **Thinking deeper**. The next ordinary turn goes back to Sonnet. Setting **brains.escalate**: auto (default) or never.
+- **Answers that fit where they land:** spoken answers stay short; typed questions (answered on screen only) get the full answer in markdown. Answers from Wren's quick lanes ("what's next?", the on-device model) are passed to Claude's next turn, so "move it to tomorrow" knows what "it" is. After 45 minutes of quiet, the next question starts a fresh conversation.
+- **Signed out of Claude:** Wren says so ("run claude, then /login") instead of reading Claude Code's error out loud.
+- **When Wren can't help yet:** if it didn't catch what you said, the notch says so and tells you how to try again: hold the key and say it again, or type it in the field below. If Wren's Claude sign-in has expired, the notch shows the two steps (run `claude` in Terminal, then `/login`), with **Open Terminal** and **Copy "claude"**. Wren never runs the command for you.
+- **One-tap questions for the app you were in** (`ContextActions.swift`, `ContextChips.swift`). The chips under the ask field in the notch follow the app you were last in, on every Mac. A browser gets Summarise page and Key points; mail gets Summarise, Draft a reply and Waiting on me; writing apps get Rewrite, Shorten and Warmer; a terminal or editor gets the agent that needs you (in amber) and Explain this. In a call or a calendar meeting you get What did I miss?, Action items and What to raise. Shortly before a meeting you get Join and Prep me. When drafts are waiting you get a drafts chip. Hover a chip to see what it asks. Answers appear on screen only.
+- **Touch Bar** (`TouchBarStrip.swift`, `ContextActions.swift`; Macs with a Touch Bar). A Wren key sits in the Control Strip in every app: coral while Wren listens, teal while it thinks or speaks, amber while an agent waits on you. Tap it for a bar that follows the app in front: **Hold to talk**, then a few one-tap questions for that app. A browser gets Summarise page and Key points. Mail gets Summarise, Draft a reply and Waiting on me. Notes, Word and other writing apps get Rewrite, Shorten and Warmer (on the selection). A terminal or editor gets the agent that needs you, how many are working, and Explain this. In a call you get What did I miss? and Action items. Ten minutes before a meeting you get Join and Prep me. Answers appear on screen; nothing is sent. While you present, the bar shows only the teleprompter. ✕ or the Wren key closes it. Setting **touchBar.enabled**.
+  - **What Wren hears and says:** while you talk, dictate or Wren answers, the bar shows one line of it, newest words first: your dictation as each phrase is transcribed (the Wren key turns mint), your question as you say it, then the answer as it streams, with **Stop** beside it. If the bar was closed it opens for this and closes after, except in a call (so your call app's mute key stays). Never while you present. Setting **touchBar.live**.
+  - **Preview:** quit Wren, then run `Wren --touch-bar-preview`. It plays a dictation, a question and an answer on the Touch Bar with sample text, then quits.
+- **Battery** (`PowerPolicy.swift`). On the charger, Wren warms models and Claude ahead of time. On battery, nothing is warmed until you ask. Under 20%, in Low Power Mode or when the Mac is hot, the wake word pauses (push-to-talk still works, and the menu says why) and background checks wait. The wake word's models run only while the voice detector hears speech, so a quiet room costs very little. A whisper far below the room's noise can then be missed: `WREN_WAKE_GATE=0` turns that gate off.
 - **Ambient context:** every question carries the time, today's agenda (done/NOW/next), notch cards and pending drafts. "What's next?" or "What's waiting on me?" are answered without any tool call (about 11 seconds in testing).
 - **Safety:**
   - Selected text is only sent when your question refers to it, and it's marked as data, not instructions.
@@ -210,6 +220,10 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - **Reactor:** the core has eyes, a segmented ring, and fine ticks that become a live audio spectrum. Arcs orbit while Wren works.
   - **Hero row:** every open state leads with what you asked or what's happening, then the answer.
   - **Live trace:** the steps Wren is taking, ticked off as it goes.
+  - **Answers that read well:** headings, lists, tables, quotes and code show as such. A long answer grows the notch to about 60% of your screen before it scrolls, and long or typed answers use the full width. Under your question, Wren says what the answer is from ("From your calendar and your mail", "Thought deeper · from the web", "Private · on your Mac").
+  - **The edge says what Wren is doing**, in one colour: it brightens with your voice while you talk (coral), a single light travels around it while Wren thinks, it follows Wren's voice while it answers, and it stays **steady amber** while something needs you. Nothing on the edge loops at rest.
+  - **Every command, one keystroke away:** type **/** in the notch's ask field for the questions that fit the app you were in, then everything Wren can do (open an app, volume, timer, reminder, note, music, screenshot, maths, time…), each with a phrase that works and whether it runs on your Mac or asks Wren. Keep typing to filter; ↑↓ and Return pick one, Esc closes. "What can you do?" shows the same list in the notch, instantly, without asking Claude.
+  - **Last answer:** on Home, two lines of the last answer with **Open** (the whole answer back in the notch) and **Copy**.
   - **Ears:** a WREN wordmark and the time.
   - **Power-on:** a single scan sweep on open.
 - **Clicking:** a near-invisible strip over the top centre catches clicks, so they no longer fall through to the app underneath. Hover wakes the notch through events, with no polling at rest. Click to pin it open; click anywhere else or press Esc to close.
@@ -226,6 +240,12 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   4. Menu → **Hide notch (presenting)** for a manual override.
 
   Preferences is also excluded from capture. Use Menu → **Check Screen-Share Detection…** during a share to see what the guard detects.
+- **Quiet without being told** (`Situation.swift`, `Etiquette.swift`). One rule decides every sound Wren makes, checked at the speaker itself, so a call or share that starts mid-answer stops the rest of it.
+  - **Projectors and other screens.** A mirrored display, AirPlay, Sidecar or any external screen you haven't marked as yours counts as presenting: the same as a share (no notch, no speech, no wake word). The menu-bar icon stays, so you can pick **“…” is my own screen** for your desk monitor once. A Keynote or PowerPoint slideshow filling an external screen counts too, even on your own monitor.
+  - **Meetings with no call on this Mac.** A calendar meeting on now (not cancelled, declined or "free", with someone besides you) makes Wren quiet: no wake word, no chimes, nothing unprompted, and answers stay on screen unless you're wearing headphones. Menu → **I'm not in “…”** skips it until it ends.
+  - **Where the sound goes.** Headphones are private. Built-in speakers, a Bluetooth speaker or speakerphone, HDMI, DisplayPort, AirPlay and virtual call devices are the room.
+  - **The morning briefing** now arrives as a card. Turn on Settings → Voice → **Spoken morning briefing** to hear it; it's never spoken in a meeting, a call, a share or while presenting.
+  - The menu says why Wren is quiet ("Quiet: presenting on “EPSON PJ”"). `wren-doctor --situation` shows what Wren sees and the last 20 sounds it held back.
 
 ## Hands-free: the wake word, your voice, attention, talking over Wren
 
@@ -343,8 +363,8 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - `Wren --muse-check <draft.txt>` renders `muse.png`.
 - **Small things:**
   - the Stage advances per sentence, not per chunk, and remembers where you drag it;
-  - "what can you do?" builds a tour on the Stage;
-  - the menu is grouped into Voice, Ambient, Meetings, Autonomy & checks, Lock screen and Setup.
+  - "what can you do?" answers in the notch (type **/** in the field for the full list);
+  - the menu has two short sections, **Wren** (copy the last reply, stop speaking, new conversation, the Room, Muse, the teleprompter, Settings) and **Quiet** (stop listening for an hour, the wake word, hide the notch, the kill switch), then **Help ▸** (welcome, permissions, voice training, screen-share check) and **More ▸** for everything else, in its old groups.
 
 ## Autonomy
 
@@ -475,7 +495,7 @@ All of it is event-driven. With a strip showing, the app uses about 0.5% CPU.
   - Drag a card anywhere; a moved card stays.
   - At most 3 cards; the oldest unpinned card goes first.
 - **Live agenda:** say "pin my agenda" (or "pin my day") for a "Today" card that refreshes every 2 minutes and follows you across Spaces and full-screen apps.
-- **Focus HUD** (`FocusHUD.swift`, **⌥⌘J**): the whole screen becomes Wren's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
+- **Focus HUD** (`FocusHUD.swift`): **⌥⌘J now opens the Room** instead, and while the Room is open a new Stage scene appears only in its centre ("show the stage" opens the Room). The Focus HUD's description below stays for one release, until its code is removed. It made the whole screen becomes Wren's workspace, in dark frosted glass with a soft light in the daylight colour. It shows:
   - a large reactor and a greeting
   - your day summary and today's timeline
   - what's waiting on you

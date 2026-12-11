@@ -139,11 +139,15 @@ private struct LightCueGlow<S: Shape>: ViewModifier {
     @State private var last: LightCue = .ack
     @State private var lastColor: Color = .clear   // frozen at fire time, so a hover preview can't flip it mid-flash
     @State private var lit = false
+    /// The breathe settles to a steady light after its first second (Phase 3 decision: steady amber when something
+    /// needs you). An agent can wait for hours; a loop for all that time was one of Wren's bigger idle costs.
+    @State private var settled = false
+    @State private var fireID = 0
 
     func body(content: Content) -> some View {
         content.overlay(
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: !(cue?.shape == .breathe && active && !Motion.reduce))) { tl in
-                let breathing = cue?.shape == .breathe && !Motion.reduce
+            TimelineView(.animation(minimumInterval: 1 / 30, paused: !(cue?.shape == .breathe && active && !Motion.reduce && !settled))) { tl in
+                let breathing = cue?.shape == .breathe && !Motion.reduce && !settled
                 let k = breathing ? 0.65 + 0.35 * sin(tl.date.timeIntervalSinceReferenceDate * .pi) : 1   // 2 s cycle
                 ZStack {
                     shape.stroke(lastColor, lineWidth: 6).blur(radius: 6).opacity(0.55)
@@ -153,8 +157,14 @@ private struct LightCueGlow<S: Shape>: ViewModifier {
             }
             .allowsHitTesting(false)
         )
-        .onChange(of: cue) { c in
+        .onChange(of: cue) { _, c in
             if let c { last = c; lastColor = c.color }
+            settled = false
+            fireID += 1
+            if c?.shape == .breathe {
+                let id = fireID
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if id == fireID { withAnimation(Motion.content) { settled = true } } }
+            }
             withAnimation(Motion.reduce ? .easeInOut(duration: 0.15) : (c == nil ? .easeIn(duration: 0.25) : .easeOut(duration: 0.1))) { lit = c != nil }
         }
     }

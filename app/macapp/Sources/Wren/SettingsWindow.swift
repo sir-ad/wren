@@ -13,7 +13,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func show(section: SettingSection? = nil) {
         if window == nil { build() }
-        if let section { model.selection = section; model.query = "" }
+        if let section { model.page = WrenSettings.page(for: section); model.query = "" }
         model.refresh()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
@@ -35,11 +35,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         w.setFrameAutosaveName("WrenSettings")
         w.center()
         window = w
+        SettingsSnapshot.after(window: w, model: model)   // --settings-only --png: read back and quit (SettingsPages.swift)
     }
 }
 
 final class SettingsModel: ObservableObject {
-    @Published var selection: SettingSection = .general
+    /// A section's everyday settings, or the Advanced page (SettingsPages.swift).
+    @Published var page: SettingsPage = .section(.general)
     @Published var query = ""
     @Published var tick = 0
     @Published var status = ""
@@ -56,7 +58,16 @@ final class SettingsModel: ObservableObject {
 
     var visible: [(SettingSection, [WrenSetting])] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        if q.isEmpty { return [(selection, WrenSettings.all.filter { $0.section == selection })] }
+        if q.isEmpty {
+            switch page {
+            case .section(let sec): return [(sec, WrenSettings.all.filter { $0.section == sec && !$0.advanced })]
+            case .advanced:
+                return SettingSection.allCases.compactMap { sec in
+                    let rows = WrenSettings.all.filter { $0.section == sec && $0.advanced }
+                    return rows.isEmpty ? nil : (sec, rows)
+                }
+            }
+        }
         let words = q.split(separator: " ").map(String.init)
         let hits = WrenSettings.all.filter { s in
             let hay = "\(s.title) \(s.help) \(s.key) \(s.keywords) \(s.section.rawValue)".lowercased()
@@ -81,8 +92,8 @@ struct SettingsRoot: View {
 
     var body: some View {
         NavigationSplitView {
-            List(SettingSection.allCases, selection: Binding(get: { model.selection }, set: { if let s = $0 { model.selection = s; model.query = "" } })) { sec in
-                Label(sec.rawValue, systemImage: sec.symbol).tag(sec)
+            List(WrenSettings.pages, id: \.self, selection: Binding(get: { model.page }, set: { if let p = $0 { model.page = p; model.query = "" } })) { p in
+                Label(p.title, systemImage: p.symbol).tag(p)
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
             .safeAreaInset(edge: .bottom) { SettingsFooter(model: model) }
@@ -103,18 +114,23 @@ struct SettingsDetail: View {
             if groups.isEmpty {
                 Text("No setting matches \u{201C}\(model.query)\u{201D}.").foregroundStyle(.secondary)
             }
+            let advanced = model.query.isEmpty && model.page == .advanced
+            if advanced {
+                Text("Everything else, by section. Search finds these too, and wren-config lists and sets them.")
+                    .foregroundStyle(.secondary)
+            }
             ForEach(groups.filter { !$0.1.isEmpty }, id: \.0) { sec, rows in
                 Section {
                     ForEach(rows) { s in SettingRow(setting: s, model: model) }
-                    if model.query.isEmpty { SectionExtras(section: sec, model: model) }
+                    if model.query.isEmpty && !advanced { SectionExtras(section: sec, model: model) }
                 } header: {
-                    if !model.query.isEmpty { Text(sec.rawValue) }
+                    if !model.query.isEmpty || advanced { Text(sec.rawValue) }
                 }
             }
-            if model.query.isEmpty && groups.first?.0 == .files { FilesSection() }
+            if model.query.isEmpty && model.page == .section(.files) { FilesSection() }
         }
         .formStyle(.grouped)
-        .navigationTitle(model.query.isEmpty ? model.selection.rawValue : "Search")
+        .navigationTitle(model.query.isEmpty ? model.page.title : "Search")
     }
 }
 

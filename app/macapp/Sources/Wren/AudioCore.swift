@@ -264,22 +264,11 @@ final class AudioCore {
         return st == noErr && dev != 0 ? dev : nil
     }
 
-    /// Headphones of any kind: what Wren says can't reach the mic.
+    /// Headphones of any kind: what Wren says can't reach the mic. A speakerphone, a Bluetooth speaker, HDMI or
+    /// AirPlay is the room (AudioRoute in Situation.swift; every Bluetooth device used to count as headphones).
     static func outputIsPrivate() -> Bool {
         guard let dev = defaultOutput() else { return false }
-        var transport: UInt32 = 0
-        var size = UInt32(MemoryLayout<UInt32>.size)
-        var addr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyTransportType,
-                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
-        guard AudioObjectGetPropertyData(dev, &addr, 0, nil, &size, &transport) == noErr else { return false }
-        if transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE { return true }
-        if transport == kAudioDeviceTransportTypeBuiltIn {
-            var src: UInt32 = 0
-            var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDataSource,
-                                               mScope: kAudioDevicePropertyScopeOutput, mElement: kAudioObjectPropertyElementMain)
-            if AudioObjectGetPropertyData(dev, &a, 0, nil, &size, &src) == noErr { return src == 0x6864_706E } // 'hdpn'
-        }
-        return false
+        return AudioRoute.isPrivate(dev, name: AudioRoute.deviceName(dev))
     }
 }
 

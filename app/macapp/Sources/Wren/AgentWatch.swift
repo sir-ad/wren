@@ -436,13 +436,7 @@ struct AgentCardView: View {
             .padding(.leading, CardMetrics.chipInset)
             .padding(.trailing, CardMetrics.trailInset)
             .frame(height: IslandMetrics.rowHeight)
-            .background(rowShape.fill(hover ? IslandMetrics.fill2 : IslandMetrics.fill1))
-            .overlay {
-                rowShape.inset(by: IslandMetrics.keylineWidth / 2)
-                    .stroke(session.needsYou ? (IslandMetrics.keyline(IslandColor.asking) ?? IslandMetrics.hairline)
-                                             : IslandMetrics.hairline,
-                            lineWidth: IslandMetrics.keylineWidth)
-            }
+            .islandRowLine(hover: hover, bleed: CardMetrics.chipInset)   // a line, not a card; needs-you is carried by its mark and Review
             .contentShape(rowShape)
         }
         .buttonStyle(CardPress(shape: rowShape))
@@ -532,7 +526,7 @@ struct AgentCardList: View {
         let all = AgentRows.ordered(sessions)
         let shown = Array(all.prefix(limit))
         VStack(alignment: .leading, spacing: IslandMetrics.gap) {
-            if all.isEmpty { Text("No agents running").typoMeta().padding(.leading, CardMetrics.chipInset) }
+            if all.isEmpty { Text("No agents running").typoMeta() }
             ForEach(Group.allCases, id: \.self) { g in
                 let rows = shown.filter { g.has($0) }
                 if !rows.isEmpty {
@@ -541,7 +535,6 @@ struct AgentCardList: View {
                             Text(g.title).typoMicro()
                             Text("\(all.filter { g.has($0) }.count)").typoMicro().islandNumber()
                         }
-                        .padding(.leading, CardMetrics.chipInset)
                         ForEach(rows) { s in
                             AgentCardView(session: s, now: now, sharing: sharing,
                                           index: (all.firstIndex(where: { $0.id == s.id }) ?? 0) + 1, visible: visible,
@@ -554,7 +547,7 @@ struct AgentCardList: View {
                 }
             }
             if all.count > shown.count {
-                Text("+\(all.count - shown.count) more").typoMeta().padding(.leading, CardMetrics.chipInset)
+                Text("+\(all.count - shown.count) more").typoMeta()
             }
         }
         .animation(Motion.state, value: shown.map { "\($0.id)\($0.state.rawValue)" })

@@ -271,8 +271,9 @@ Every pixel Wren draws belongs to one of these. A new surface needs a row here f
 | **Teleprompter** | Read a script on camera | You open it | You close it; always hidden from shares | 4 |
 | **Ambient** (edge glow, lock screen) | Presence without words | Edge glow during listening; Wren Glow as the screen saver | With the state that caused it | 5 |
 | **Settings** | Configure | You open it | You close it | — |
+| **Touch Bar** (`TouchBarStrip.swift`; Touch Bar Macs only, off-screen) | Wren's state at a glance; one tap for the app in front (`ContextActions.swift`) | The Wren key is always in the Control Strip (coral listening, ion thinking or speaking, amber when an agent waits); the bar when you tap it | ✕ or the Wren key | — |
 
-**Transition (today → target).** The Focus HUD (⌥⌘J) folds into the Room (⌥⌘J becomes an alias). The standalone Stage window becomes the Room's centre, or a card when the Room is closed. Permissions is a sheet of Settings. Captions belong to the notch. Until each move lands, the old surface follows this file's rules.
+**Transition (today → target).** Done in v8.8: ⌥⌘J opens the Room (the Focus HUD's code stays one release, with no way in), and while the Room is open a new scene shows only in its centre; "show the stage" opens the Room. With the Room closed, a scene still unfolds from the notch on its own: opening a 1240 pt window mid-answer would take focus from your work. Permissions is a sheet of Settings. Captions belong to the notch. Until each move lands, the old surface follows this file's rules.
 
 ### Lock screen (Ambient)
 - macOS doesn't let apps draw on the lock screen. **Wren Glow** is a screen saver that becomes the lock screen when "Require password after screen saver" is set to Immediately.
@@ -381,12 +382,14 @@ Depth is light over dark, not shadow.
 - **Responsive family** (springs, interruptible). The token is `enum Motion` in `NotchHUD.swift`; don't redefine it:
   - `Motion.open` `spring(0.42, 0.80)` (the shape grows); `Motion.close` `spring(0.45, 1.0)` (shrinks, no overshoot); `Motion.state` `spring(0.3, 0.9)`; `Motion.interactive` `spring(0.38, 0.80)` (drag, swipe, hover nudge); `Motion.content` `.smooth(0.35)` (ease-in-out on macOS 13).
   - `AnyTransition.islandIn`: scale 0.92 from the top, blur 6 → 0, with opacity. Every block entering the island uses it with `Motion.contentIn` (an animation, 0.06 s after the shape) or `Motion.rowIn(i)` for list rows.
-  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`). The marquee rests 0.6 s at each end and moves 28 pt/s, only while hovered (`Motion.marqueePause`, `marqueeSpeed`).
-  - Nothing lasts longer than 2 s, except the ambient glow loop. Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
+  - Lists stagger 0.04 s per row, at most four rows (`Motion.stagger`, `Motion.rowIn`). Hover exit waits 0.10 s (`Motion.hoverExit`); the drop shelf closes 0.50 s after a drag leaves (`Motion.dropClose`).
+  - Nothing lasts longer than 2 s, except the thinking sweep on the island's edge (it stops after 60 s; `IslandLight`). Elements move to their new place (`matchedGeometryEffect`); they fade only when two would collide.
+  - **One island through a turn** (`IslandMorph.swift`): the listening pill's 24 pt eyes grow into the hero row's mark (`MorphID.mark`) and your captions become its title (`MorphID.title`, moved at its own width with `.morphMoving` so it never reflows mid-flight) as the sheet opens; after the answer the mark flies back to the ear at rest (`MorphID.ear`). Use `.morph(id, in: ns, on)`; it keeps the view's identity when off and is off under Reduce Motion. When one block gives way to another in the same place (the trace to the answer, "Listening" to your words, the hero's second line) it uses `AnyTransition.swap`: out in 0.08 s (`Motion.swapOut`), in after it (`Motion.swapIn`), never two texts on top of each other.
+  - Other tokens: `Motion.hover` (ease-out 0.12 s), `Motion.ambient` (the light of the moment changing, 1.2 s), `Motion.sweep` / `sweepFade` (the power-on scan). No view writes its own curve.
   - Sizes, radii, fills and type live in `IslandMetrics.swift`; no view carries a literal number. `Typo` is SF Pro: `title` 15 semibold, `body` 13 medium, `meta` 11 medium at 55 % (`IslandInk.meta`), `micro` 11 medium, sentence case, at the tertiary level. Chip and card fills are warm ink at 6 / 10 / 16 % (`fill1/2/3`), inside a `Line.subtle` hairline (`.islandSurface()`). Rows are 44 pt (`rowHeight`), content padding 14 (`pad`), inner radius = outer − padding (`radius(outer:pad:)`). State hue is named: `IslandColor.asking` amber, `.done` mint, `.listening` coral, `.thinking` ion, `.memory` violet; tool marks Claude coral, Codex white, Cursor ion, OpenCode mint.
   - **v7r refinements:** a wing never shows an ellipsis (the right wing takes the project's first word or the title's first word when ≤ 7 characters, else the count, else only the icon: `Moment.wingLabel`). The greeting is Home's; Agents and Shelf get a one-line `Typo.title` header ("Agents · 4") with the eyes mark, matched to the Home hero (`PageHeader`, `matchedGeometryEffect`). The rule under the header is a full-width hairline at `fill1` (no accent tick). The closed notch stays bare; eyes **peek** in the left wing only for a mood moment (agent done ^ ^ 1.2 s, needs you amber with a double blink, a click that closed the sheet), then go; Reduce Motion fades. `NowPlaying` carries `artwork` and `dominant`; the album mark shows the 20 pt cover (radius 4) with a blur-10, 35 % glow in the cover's colour. Quote, answer and chip text use `Typo.quote/answer/meta`.
   - **One island state:** `NotchModel.island` (`IslandState`: ranked slots, tint, bubbles, wing widths) is recomputed when an input changes (and once a minute), never from a view body or the pointer poll. Slot #1 is the wings (left 28–40, right 28–56, each snug to its content; unequal wings shift the island so the gap stays on the hardware notch), slots #2 and #3 are bubbles that emerge from behind the island's right edge. The key-line is a 1 pt inner border at 35 % that crossfades between colours and draws nothing when there is no tint.
-  - **See it before you ship it:** `Wren --island-gallery` opens a normal window with every component in every state; `--island-gallery --png <file>` renders it to a PNG without a window.
+  - **See it before you ship it:** `Wren --island-gallery` opens a normal window with every component in every state; `--island-gallery --png <file>` renders it to a PNG without a window; `--island-gallery --play` plays a turn's transitions (rest → listening → thinking → speaking → done → rest, 1.5 s apart) in a window at the top left of the screen, to watch or record (`screencapture -v -R40,80,680,260`).
   - Hover feedback: ease-out 0.12 s (`motion.hover`). Acknowledge "stop" and "not now" in under 150 ms.
 - **Ambient family** (authored, once per occasion): rings draw in over 0.7 s, the scan sweep takes 0.75 s, moments hold for 7 s.
 - **Reduce Motion:** `Motion.reduce` swaps every spring for a fade of 0.12–0.15 s. The eyes stop following the pointer and stop blinking. The scan sweep doesn't run.
@@ -450,6 +453,51 @@ Anatomy: per step a marker (tick when done, ring + dot when current), an SF Symb
 
 A11y: each step reads "Done: …" or "Now: …". Do use specific progress text ("Reading 3 Jira tickets"). Don't show more than this turn's steps.
 
+### Every command (`WrenCommands`, `SlashList`, `FindKey`, `Findable.swift`)
+
+What Wren can do, in one table (`WrenCommands.all`): a title, a phrase to say, a symbol and where it runs (on your Mac: FastActions or QuickAnswer; Wren's own; or a question). Every on-the-Mac phrase must match its pattern as written: `Wren --findable-check` fails otherwise.
+
+- **"/" in any ask field** opens the list under it: the questions for the app you were in (`ContextActions`, the chips' source) first, then every command, filtered by what follows the slash. Five rows show (`IslandMetrics.slashRows`, 26 pt each), a window that follows ↑↓, with "3 of 29 · ↑↓ to see more" below. Return picks the highlighted row; Esc clears the slash. A command fills the field with its phrase (edit it, Return runs it); a question for the app runs at once, like its chip. No match: "No command matches. Return asks Wren." Rows end with where they run ("On your Mac", "Asks Wren", "Wren").
+- **"What can you do?"** is answered on the Mac from the same table and the app's questions (markdown in the answer view, a short line spoken). It used to open a tour on the Stage.
+- **The keycap row** gains "/ Every command" beside "Ask Wren" and "Dictate anywhere". By day the quote line under it is gone; the quote keeps the evening (dusk and night, `FindHint`).
+
+### Settings pages and the menu (`SettingsPages.swift`, `MenuGroups.swift`)
+
+- **Settings shows 24 everyday settings** in their sections (`WrenSettings.everyday`, the one list); the other 56 are on one **Advanced** page, grouped under their sections' names. Nothing is removed: search finds every setting, and `wren-config` lists and sets all of them. A section with no everyday setting (Background Agents) is reached through Advanced; `wren-config open agents` lands there. `Wren --settings-only --png <file> [--page <slug|advanced>] [--query <words>]` captures the window alone.
+- **The menu-bar menu** has the status lines, then **Wren** (Copy Last Reply, Stop Speaking, New Conversation, Open the Room, Show Muse, Teleprompter, Settings…) and **Quiet** (Stop listening for 1 hour, the wake word, Hide notch, the kill switch, and the meeting or screen lines when they apply) as headed sections, then **Help ▸** and **More ▸** (Voice, Dictation, Ambient, Meetings, Autonomy & checks, Lock screen, Setup), then Quit. Items are placed by the start of their title; one no rule names lands at the top of More.
+
+### Island light (`IslandLight`, `IslandLight.swift`)
+
+The island's edge says what Wren is doing, in **one colour at a time** (it replaced the four-hue thinking Aura in v8.6).
+
+| State | Edge | Colour (Aurora) |
+|---|---|---|
+| Listening, dictating | brightens with your voice (opacity follows the mic level; the stroke is drawn once) | coral; mint for dictation |
+| Transcribing, thinking | one highlight sweeps around the edge every 2.4 s over a faint line; stops after 60 s | the light of the moment (`DayPhase.accent`) |
+| Speaking | follows Wren's voice (the speaker level) | the light of the moment |
+| Needs you (attention) | **steady amber**: one frame, no loop | amber |
+| Rest, done, everything else | none (cues still flash, `LightCue`) | |
+
+- A 1.5 pt line (`IslandMetrics.lightLine`) and a 6 pt glow (`lightGlow`). Ember and Mono map through `GlowStyle`.
+- Nothing runs while the island is hidden; Reduce Motion gives a still edge. The `needsYou` cue on the edge breathes for its first second, then holds steady.
+- Measured with `--island-gallery --play --hold <state>` (10 s, CPU of the playback process): thinking 52 → 37 %, speaking 57 → 26 %, listening 17 → 19 % (it had no edge before), rest and needs-you unchanged (≈ 0–1 %).
+
+### Answer (`AnswerView`, `AnswerBlockView`, `AnswerView.swift`)
+An answer on screen, by block. Paragraphs in `Typo.answer` (15 regular, line spacing `Typo.answerLineSpacing`), `IslandInk.body`. Headings: levels 1–2 `Typo.title`, 3–6 `Typo.body` semibold. List items: a marker column (`•`, `1.`, `○`/`✓` for tasks) of `IslandMetrics.answerMarker` in `IslandInk.meta`, nested items step in `answerIndent`. Quotes: `Typo.quote`, `HUDInk.secondary`, stepped in, no bar. Code blocks: `.hud(.body)` monospaced on `islandSurface()`; inline `code` in `.hud(.callout)` monospaced. Tables: a `Grid`, header row semibold. Space above a block: 16 before a heading, 6 after one, 4 between list items, 12 between paragraphs (`answerParagraphGap`). Links open only if https.
+
+| State | Look |
+|---|---|
+| short | the island fits the answer; a spoken short answer keeps the narrow sheet |
+| long / structured / typed | the sheet is the full expanded width (`answerWide`: typed, over 280 characters, or anything but paragraphs) |
+| past the budget | the island grows to `answerBudget` (60% of the screen's visible height, 320–680 pt), then the answer scrolls; its lower edge fades over 28 pt and the last line can scroll clear of the fade |
+| with widgets | the answer keeps 168 pt and the widgets get the rest |
+| streaming | each new paragraph or item fades in (`Motion.content`); the one being written shows plain and stays in view |
+| Reduce Motion | no fade, no animated growth |
+
+Hero line under the question (`AnswerSource`): what the answer is from, not how it was made: "From your calendar", "From your calendar and your mail", "From …, … and 2 more", "Thought deeper · from the web", "Private · on your Mac". With no source in the trace: "Speaking", "Answered", "Answered on screen".
+
+A11y: the answer reads as one text, without the marks. Do let a long answer grow before it scrolls. Don't put a box with its own cap inside the island. Gallery: "Voice: a turn, end to end".
+
 ### Card (`GlassCard`, `Cards.swift`; notch cards in `NotchHUD.swift`)
 Anatomy: header (22 pt reactor without eyes · title `body` semibold · pin and close `IconButton`s) · body (`callout`, `HUDInk.primary`, selectable) · widgets. 380 pt wide, `HUDRadius.lg`, `HUDSpace.lg` padding, glass + card scrim + hairline edge.
 
@@ -494,6 +542,8 @@ Anatomy: capsule, `caption`, `HUDInk.secondary` text on white 0.08 fill, padding
 | loading / error / empty | not applicable; an empty chip isn't drawn |
 
 A11y: suggestion chips are buttons labelled with their text. Don't use chips for actions that send anything.
+
+**Context chip** (`ContextChip`, `ContextChipRow`, `ContextChips.swift`): the row under "Ask Wren anything…" for the app you were in, from `ContextActions` (the Touch Bar's list without hold to talk and Stop). SF Symbol + title in `Typo.meta`, `IslandInk.meta` (hover `IslandInk.body`), fill `fill1` (hover `fill2`), at least 24 pt tall (`IslandMetrics.bubbleSize`), gap `IslandMetrics.gap`. Tone: accent symbol in `HUDColor.primary` (join); attention in `HUDColor.State.attention` on its own 16% fill (an agent waiting). The row shows four, three or two chips, whichever fits (`ViewThatFits`); a title is never cut. Hover uses `Motion.state`. The tooltip is what a tap asks. Gallery: "Context chips".
 
 ### IconButton (`CardIcon`, `PillButton` icon, Muse header icons)
 Anatomy: SF Symbol at `caption` size in a circle; hit area ≥ `HUDSpace.hitMin` (24 pt).
@@ -671,7 +721,16 @@ A contract, not a goal. A component that breaks it isn't done.
 - A mouth, limbs or speech bubbles on the reactor.
 
 ## Change log
+- **2026-12-09 · v8.10.** From the Phase 3 critique (32/40). Failures with a next step (`Recovery.swift`): "Didn't catch that" gets its own hero (neutral eyes, full-strength title, "Hold Right ⌥ and say it again, or type it below") and only the field ("Type it instead…"); the Claude sign-in failure is "Sign in to Claude" with two numbered steps and **Open Terminal** / **Copy "claude"**. The "/" hint lives in the field's placeholder ("Ask Wren anything, or type /"; in a call "Ask quietly, or type /") so it survives the height ladder. The send button is 24 pt, labelled "Send", in the moment's accent; a card's close button is 24 pt and labelled. The hero's second line is gone where it only named the mechanism ("Speaking", "Answered") or repeated the current trace step while thinking.
+- **2026-12-09 · v8.9.** Token hygiene (Phase 3, step 7): `NotchHUD.swift` has no literal font sizes left. Sizes on the HUDType scale use `.hud(.step, weight)`; the rest snap to `Typo` (12 → 12.5 in the pill, 15.5 → 15 for a moment's title, 9–9.5 pt glyphs → 10). New `Typo.quoteSize` (14) and `IslandMetrics.pillMark` (24). The design-lint baseline drops 29 font-size entries (287 → 259 violations).
+- **2026-12-09 · v8.8.** Fewer surfaces and settings (Phase 3, step 6; hide, don't delete): Settings shows 24 everyday settings, the rest on an Advanced page (`SettingsPages.swift`); the menu is Wren / Quiet / Help ▸ / More ▸ (`MenuGroups.swift`); ⌥⌘J opens the Room, and a scene isn't floated beside an open Room.
+- **2026-12-09 · v8.7.** Findable (Phase 3, step 5): "/" in the ask field lists the app's questions and every command (`Findable.swift`, `WrenCommands`, `SlashList`); "What can you do?" answers in the island from that table instead of a Stage tour; the keycap row adds "/ Every command" and the quote is for evenings only. `--findable-check` proves the phrases match.
+- **2026-12-09 · v8.6.** The light carries the state (Phase 3, step 4): the island's edge is one colour at a time (`IslandLight.swift`): your voice while listening, one sweep while thinking, Wren's voice while speaking, steady amber when something needs you. The multi-hue thinking Aura (`Aura.swift`) is gone; the `needsYou` cue settles to steady after 1 s instead of 30 s. `--play --hold <state>` holds one state for measuring.
+- **2026-12-09 · v8.5.** One island through a turn (Phase 3, step 3): the pill's eyes and words carry into the sheet's hero row and the mark returns to the ear after an answer (`IslandMorph.swift`, `MorphID`, `.morph`); the trace and the answer, and "Listening" and your words, swap without overlapping (`AnyTransition.swap`). The island's off-token curves (11 in `NotchHUD.swift`, 2 in `HUD.swift`) are `Motion` tokens, with `Motion.hover`, `ambient`, `sweep`, `sweepFade`, `swapOut`, `swapIn` added. `--island-gallery --play` plays a turn for review.
+- **2026-12-09 · v8.4.** Answers read well (Phase 3, step 2): `AnswerView` replaces `ReplyText`. Markdown by block (headings, lists, quotes, code, tables, rules); the island grows with an answer up to `IslandMetrics.answerBudget` and then scrolls with a fade, instead of a 168 pt box; long, structured and typed answers use the full 600 pt width; new paragraphs fade in while an answer streams. The hero line says what an answer is from (`AnswerSource`). Home's "Last" is two lines with Open (the answer back in the island) and Copy; the hover marquee and its tokens are gone. Labels: the closed thinking label is the current step, not "Working"; the ask field's hint is "Answers on screen". Gallery: "Voice: a turn, end to end".
 
+- **2026-12-08 · v8.3.** Touch Bar line: one label (system font, truncating at the head so the newest words show, 160–460 pt, low visibility priority) with what Wren hears, writes down or answers; Stop has high priority so the line gives way first. The Control Strip key is mint (`HUDColor.State.dictation`) while you dictate. The bar opens for a turn or a dictation and closes after (`touchBar.live`), not in a call (the call app's mute key) and never while presenting. Markdown marks are dropped. Updates are capped at about 8 a second. `Wren --touch-bar-preview` is the Touch Bar's gallery.
+- **2026-12-07 · v8.2.** Touch Bar surface: a Control Strip key tinted by state (`HUDColor.State.listening`, `HUDColor.primary`, `HUDColor.State.attention`; still, no animation) and a context bar of SF Symbol + title keys from `ContextActions` (at most six; "Hold to talk" first in `HUDColor.primary`; a waiting agent in amber). During a turn the bar shows only Stop. While presenting it offers nothing private. Keys only open, ask or draft. The notch's chips under "Ask Wren anything…" come from the same list (`ContextChip`).
 - **2026-12-03 · v8.1.** The reactor's light becomes one shader (`ReactorLight`, Metal, the twin of `shaders/reactor.wgsl`): core, glow and halo ring, with ignite, breath, voice swell and night dimming. The welcome orb uses it. It runs only while visible; galleries get stills.
 - **2026-12-03 · v8.** Brand refresh. Ion is the brand teal (#59DCDD). Ink is one warm off-white (`HUDInk.base`), and fills derive from it. New `colors.line` hairlines and `.islandSurface()` on rows and agent cards. New York becomes the brand voice: the lowercase "wren" wordmark (one `Wordmark` view everywhere), `hero`, `display`, `displayLarge`. `HUDType.defaultDesign` and `Font.hud(design:)` follow the token. `Typo` moves from SF Pro Rounded to SF Pro, and `Typo.micro` is sentence case (no more caps zone labels).
 - **2026-11-25 · v7r.** Wing labels never truncate; one-line page headers; hairline rule; eyes peek at rest; album art in the wing; `Typo.answer/quote` and size constants (`titleSize`…); HeroRow/QuoteView/Chip/ReplyText off literal sizes. Lint baseline refreshed.
