@@ -347,16 +347,25 @@ final class MeetingIntel: NSObject, SCStreamOutput, SCStreamDelegate {
     static let kbCosFloor = 0.62
 
     /// Parses `wren-kb search … --json` (`{"results":[{file,title,heading,snippet,cos,jev}],"answerable",…}`).
-    /// Pure. Keeps hits whose cosine is a number >= `floor`; the plain-text and BM25 shapes (no cosine) give [].
+    /// Pure. For dense results keeps hits whose cosine is a number >= `floor`; for BM25 fallback accepts positive `score`.
     static func parseKBJSON(_ out: String, floor: Double = kbCosFloor) -> [KBHit] {
         guard let a = out.firstIndex(of: "{"), let b = out.lastIndex(of: "}"), a < b,
               let obj = try? JSONSerialization.jsonObject(with: Data(out[a...b].utf8)) as? [String: Any],
               let rows = obj["results"] as? [[String: Any]] else { return [] }
+        let isBM25 = (obj["source"] as? String) == "bm25"
         return rows.compactMap { r in
-            guard let file = r["file"] as? String, !file.isEmpty, let cos = (r["cos"] as? NSNumber)?.doubleValue,
-                  cos.isFinite, cos >= floor else { return nil }
+            guard let file = r["file"] as? String, !file.isEmpty else { return nil }
+            let cosVal: Double
+            if let cos = (r["cos"] as? NSNumber)?.doubleValue, cos.isFinite {
+                guard cos >= floor else { return nil }
+                cosVal = cos
+            } else if isBM25, let score = (r["score"] as? NSNumber)?.doubleValue, score.isFinite, score > 0 {
+                cosVal = 0.0
+            } else {
+                return nil
+            }
             return KBHit(file: file, title: r["title"] as? String ?? "", heading: r["heading"] as? String ?? "",
-                         snippet: r["snippet"] as? String ?? "", cos: cos)
+                         snippet: r["snippet"] as? String ?? "", cos: cosVal)
         }
     }
 

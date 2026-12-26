@@ -86,6 +86,16 @@ func guarded() {
     }
 }
 
+func guardTarget(_ app: NSRunningApplication) {
+    let bid = app.bundleIdentifier ?? ""
+    if AppHands.sensitiveBundles.contains(where: { bid.hasPrefix($0) }) {
+        finish(AppHands.Outcome(ok: false, line: "That's a password manager. I won't touch it.", route: "refused"))
+    }
+    if bid == "io.github.sir-ad.wren" {
+        finish(AppHands.Outcome(ok: false, line: "I won't operate my own window.", route: "refused"))
+    }
+}
+
 func timed(_ f: () -> AppHands.Outcome) -> AppHands.Outcome {
     let t0 = Date()
     var o = f()
@@ -113,33 +123,37 @@ case "match":   // which menu command a request would press, without pressing it
     for (it, sc) in AppHands.rankMenu(rest, items).prefix(4) { print(String(format: "  %.2f  %@", sc, AppHands.pretty(it))) }
 case "menu":
     guarded()
-    let app = target()
+    let app = target(); guardTarget(app)
     finish(timed { AppHands.runMenu(rest, app: app, voice: false) })
 case "click", "press":
     guarded()
-    let app = target()
+    let app = target(); guardTarget(app)
     finish(timed { AppHands.pressControl(rest, app: app, role: role) })
 case "type":
     guarded()
-    let app = target()
+    let app = target(); guardTarget(app)
     finish(timed { AppHands.typeText(rest, into: into, app: app, submit: submit) })
 case "keys", "key":
     guarded()
-    let app = target()
+    let app = target(); guardTarget(app)
     finish(timed { AppHands.pressKeys(rest, app: app) })
 case "window":
     guarded()
     let app: NSRunningApplication? = appName == nil ? nil : target()
+    if let app { guardTarget(app) }
     finish(timed { AppHands.switchWindow(rest, app: app) })
 case "settings":
+    guarded()
     let pane = AppHands.settingsPane(in: AppHands.full(rest) + " settings") ?? AppHands.full(rest)
     finish(timed { AppHands.openSettings(pane) })
 case "open":
+    guarded()
     guard let url = AppHands.resolveFile(rest) else {
         finish(timed { AppHands.perform("open " + rest, AppHands.Options(app: appName, allowShare: allowShare)) })
     }
     finish(timed { AppHands.openFile(url, app: appName, reveal: false) })
 case "draft-mail":
+    guarded()
     guard let to else { print("draft-mail needs --to ADDRESS"); exit(2) }
     finish(timed { AppHands.mailDraft(to: to, subject: subject ?? "", body: body ?? "") })
 case "do":

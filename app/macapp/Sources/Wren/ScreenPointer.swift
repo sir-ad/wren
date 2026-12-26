@@ -49,22 +49,20 @@ enum ScreenPointer {
 
     private static func clean(_ s: String) -> String { s.trimmingCharacters(in: .whitespaces) }
 
-    /// Never clicked by Wren: only pointed at.
+    /// Never clicked by Wren: only pointed at (delegates to the single list in AppHands).
     static func isRisky(_ target: String) -> Bool {
-        target.lowercased().range(of: #"\b(send|delete|remove|submit|post|pay|buy|purchase|order|checkout|leave|end|hang ?up|accept|decline|share|publish|merge|approve|reject|sign ?out|log ?out|discard|archive|unsubscribe|transfer|confirm|ok|yes|allow|install|update|restart|shut ?down|erase|empty|reply all|forward|invite|deploy|release|reset|revoke|cancel subscription)\b"#,
-                                  options: .regularExpression) != nil
+        AppHands.isRisky(target)
     }
-
-    private static let sensitiveApps: Set<String> = ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password",
-                                                     "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.LastPass"]
 
     // MARK: Run (blocking, off the main thread)
 
     static func run(_ cmd: Command) -> (ok: Bool, line: String) {
+        if AppHands.screenLocked() { return (false, "Your Mac is locked.") }
+        if AppHands.sharingActive() { return (false, "You're sharing your screen, so I'm not capturing or clicking anything.") }
         guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier else {
             return (false, "I can't see a front window.")
         }
-        if sensitiveApps.contains(bundle) || IsSecureEventInputEnabled() {
+        if AppHands.sensitiveBundles.contains(where: { bundle.hasPrefix($0) }) || IsSecureEventInputEnabled() {
             return (false, "That's a password window. I won't touch it.")
         }
         if bundle == Bundle.main.bundleIdentifier { return (false, "Switch to the app first, then ask me.") }

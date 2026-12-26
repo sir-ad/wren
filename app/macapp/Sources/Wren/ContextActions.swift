@@ -48,10 +48,17 @@ struct ActionScene: Equatable {
     var now = Date()
 
     static func == (a: ActionScene, b: ActionScene) -> Bool {
-        a.bundle == b.bundle && a.presenting == b.presenting && a.call == b.call && a.inMeeting == b.inMeeting
-            && a.drafts == b.drafts && a.agents == b.agents
+        func meetingWindow(_ s: ActionScene) -> Int {
+            guard let n = s.next else { return 0 }
+            let dt = n.start.timeIntervalSince(s.now)
+            if dt > 10 * 60 { return 1 }   // more than 10 min away
+            if dt > -5 * 60 { return 2 }   // join/prep window
+            return 3                       // past start + 5 min
+        }
+        return a.bundle == b.bundle && a.appName == b.appName && a.presenting == b.presenting && a.call == b.call
+            && a.inMeeting == b.inMeeting && a.drafts == b.drafts && a.agents == b.agents
             && a.next?.title == b.next?.title && a.next?.start == b.next?.start && a.next?.link == b.next?.link
-            && a.turn == b.turn
+            && a.turn == b.turn && meetingWindow(a) == meetingWindow(b)
     }
 }
 
@@ -207,6 +214,7 @@ final class ContextFeed {
     private(set) var current = ActionScene()
     private var subscribers: [(ActionScene) -> Void] = []
     private var observer: NSObjectProtocol?
+    private var boundaryTimer: Timer?
     private var started = false
 
     func subscribe(_ f: @escaping (ActionScene) -> Void) { subscribers.append(f) }
@@ -223,9 +231,24 @@ final class ContextFeed {
     func refresh() {
         if !Thread.isMainThread { DispatchQueue.main.async { self.refresh() }; return }
         let s = scene()
+        scheduleBoundary(for: s)
         guard !started || s != current else { return }
         started = true
         current = s
         for f in subscribers { f(s) }
+    }
+
+    /// Fires once at start-10 min (Join/Prep appear) or start+5 min (they expire), with zero polling.
+    private func scheduleBoundary(for s: ActionScene) {
+        boundaryTimer?.invalidate()
+        boundaryTimer = nil
+        guard let start = s.next?.start else { return }
+        let targets = [start.addingTimeInterval(-10 * 60), start.addingTimeInterval(5 * 60)]
+        guard let fireAt = targets.filter({ $0 > s.now }).min() else { return }
+        let delay = max(1, fireAt.timeIntervalSince(s.now) + 1)
+        let t = Timer(timeInterval: delay, repeats: false) { [weak self] _ in self?.refresh() }
+        t.tolerance = 2
+        RunLoop.main.add(t, forMode: .common)
+        boundaryTimer = t
     }
 }

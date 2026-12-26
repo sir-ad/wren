@@ -24,7 +24,7 @@ MAX_FACT_CHARS = 160
 
 # Passwords, codes, card and ID numbers. Memory.swift keeps the same shape.
 SECRET = re.compile(
-    r"(?i)\b(password|passcode|passphrase|pin|otp|cvv|api[ -]?key|secret|token)\b\s*(is|was|:|=)|"
+    r"(?i)\b(password|passcode|passphrase|pin|otp|cvv|api[ _-]?key|secret|token)\b\s*(is|was|:|=)|"
     r"\b\d{4}[ -]?\d{4}[ -]?\d{4}\b|\b(?:\d[ -]?){13,16}\b")
 
 _FALLBACK_SENSITIVE = ["password", "salary", "salaries", "ctc", "payslip", "aadhaar", "ssn", "bank", "medical",

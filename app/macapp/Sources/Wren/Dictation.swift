@@ -55,7 +55,7 @@ enum ContextReader {
         if let win: AXUIElement = copy(axApp, kAXFocusedWindowAttribute), let doc: String = copy(win, kAXDocumentAttribute) {
             ctx.url = pageAddress(doc)
         }
-        if let el: AXUIElement = copy(axApp, kAXFocusedUIElementAttribute) {
+        if !IsSecureEventInputEnabled(), let el: AXUIElement = copy(axApp, kAXFocusedUIElementAttribute) {
             let subrole: String? = copy(el, kAXSubroleAttribute)
             if subrole != (kAXSecureTextFieldSubrole as String),   // never read password fields
                let sel: String = copy(el, kAXSelectedTextAttribute) {
@@ -534,6 +534,8 @@ final class FnMonitor {
 final class ScreenShareGuard {
     var onChange: (Bool) -> Void = { _ in }
     private(set) var sharing = false
+    /// True only when an actual screen share / capture window is detected (excludes `presenting` and `manualHide`).
+    private(set) var realSharing = false
     var manualHide = false { didSet { evaluate() } }
     /// A projector, a TV, a mirrored or unknown external screen, or a slideshow on one (Situation.swift).
     /// Folded into `sharing`, so everything that steps back for a share steps back for it too.
@@ -575,9 +577,11 @@ final class ScreenShareGuard {
         checking = true
         let manual = manualHide || presenting
         queue.async {
-            let now = manual || self.detect()
+            let detected = self.detect()
+            let now = manual || detected
             DispatchQueue.main.async {
                 self.checking = false
+                self.realSharing = detected
                 if now != self.sharing {
                     self.sharing = now
                     self.onChange(now)

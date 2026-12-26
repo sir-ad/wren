@@ -94,8 +94,9 @@ def sections(path):
 
 
 def build():
+    file_list = files()
     secs = []
-    for f in files():
+    for f in file_list:
         secs += sections(f)
     df = {}
     for s in secs:
@@ -106,19 +107,26 @@ def build():
         s["len"] = len(weighted)
         for t in s["tf"]:
             df[t] = df.get(t, 0) + 1
-    idx = {"built": time.time(), "n": len(secs), "df": df, "avg": sum(s["len"] for s in secs) / max(1, len(secs)),
-           "sections": secs}
+    rels = [os.path.relpath(f, ROOT) for f in file_list]
+    idx = {"built": time.time(), "n": len(secs), "files": rels, "df": df,
+           "avg": sum(s["len"] for s in secs) / max(1, len(secs)), "sections": secs}
     tmp = INDEX + ".tmp"
-    json.dump(idx, open(tmp, "w"))
+    with open(tmp, "w") as out_f:
+        json.dump(idx, out_f)
     os.replace(tmp, INDEX)
     os.chmod(INDEX, 0o600)
     return idx
 
 
 def load():
-    newest = max((os.path.getmtime(f) for f in files()), default=0)
+    cur_files = files()
+    cur_rels = [os.path.relpath(f, ROOT) for f in cur_files]
+    newest = max((os.path.getmtime(f) for f in cur_files), default=0)
     if os.path.exists(INDEX) and os.path.getmtime(INDEX) > newest:
-        return json.load(open(INDEX))
+        with open(INDEX) as f:
+            idx = json.load(f)
+        if idx.get("files") == cur_rels:
+            return idx
     return build()
 
 
@@ -374,8 +382,9 @@ def main():
             print(f"embeddings skipped: {e}")
     elif a[0] == "show":
         path, _, head = a[1].partition("#")
+        root_real = os.path.realpath(ROOT)
         full = os.path.realpath(os.path.join(ROOT, path))
-        if not full.startswith(os.path.realpath(ROOT)) or ".env" in os.path.basename(full):
+        if (full != root_real and not full.startswith(root_real + os.sep)) or ".env" in os.path.basename(full):
             print("not in the knowledge base"); sys.exit(1)
         if head:
             for s in sections(full):

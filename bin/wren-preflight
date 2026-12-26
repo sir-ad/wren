@@ -27,8 +27,10 @@ LEAD_MIN = 10          # prepare this many minutes before start
 COUNTDOWN_MIN = 15     # show the countdown card from this many minutes before
 AGENDA_MAX_AGE = 120   # minutes before the agenda is refreshed
 WORK_HOURS = (8, 20)   # local hours; outside these, tick does nothing
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.expanduser("~/.local/share/wren"))
 from wren_common import CLAUDE_HEALTH, ago, claude_blocked, file_lock, run_claude, setting  # noqa: E402
+import privacy  # noqa: E402
 AGENDA_MODEL = setting("agents.agendaModel", "haiku", env="WREN_AGENDA_MODEL")
 PREP_MODEL = setting("agents.prepModel", "sonnet", env="WREN_PREP_MODEL")
 
@@ -52,7 +54,7 @@ READ_ONLY_TOOLS = [
 def meetily_context(title, limit=3):
     """Recent Meetily notes whose title shares words with this meeting (read-only)."""
     import sqlite3
-    if not os.path.exists(MEETILY_DB):
+    if not os.path.exists(MEETILY_DB) or privacy.is_private(HOME):
         return []
     words = {w for w in re.findall(r"[a-z0-9]+", title.lower()) if len(w) > 3}
     try:
@@ -60,21 +62,24 @@ def meetily_context(title, limit=3):
         uri = f"file:{MEETILY_DB}?mode=ro" if os.path.exists(MEETILY_DB + "-wal") else f"file:{MEETILY_DB}?immutable=1"
         con = sqlite3.connect(uri, uri=True)
         rows = con.execute(
-            "select m.title, m.created_at, t.summary, t.action_items, t.key_points "
-            "from meetings m left join transcripts t on t.meeting_id = m.id "
+            "select m.title, m.created_at, sp.result, t.summary, t.action_items, t.key_points "
+            "from meetings m "
+            "left join summary_processes sp on sp.meeting_id = m.id "
+            "left join transcripts t on t.meeting_id = m.id "
             "order by m.created_at desc limit 60").fetchall()
         con.close()
     except sqlite3.Error as ex:
         log(f"meetily read failed: {ex}")
         return []
     seen, out = set(), []
-    for t, created, summary, actions, points in rows:
+    for t, created, proc_summary, tr_summary, actions, points in rows:
+        summary = proc_summary or tr_summary or ""
         if t in seen or not (summary or actions or points):
             continue
         overlap = len(words & set(re.findall(r"[a-z0-9]+", (t or "").lower())))
         if overlap:
             seen.add(t)
-            out.append({"title": t, "date": created, "summary": (summary or "")[:600],
+            out.append({"title": t, "date": created, "summary": summary[:600],
                         "action_items": (actions or "")[:400], "key_points": (points or "")[:400]})
         if len(out) >= limit:
             break
