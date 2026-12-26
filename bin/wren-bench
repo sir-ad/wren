@@ -1,0 +1,237 @@
+#!/usr/bin/python3 -I
+"""wren-bench: 6-clock computer-control telemetry logger, summary & comparison tool (Python 3.9+, stdlib only).
+
+Logs ONLY redacted timing & outcome metadata (never typed text, screen contents, or query strings):
+  {ts, tier, app, state_sig, obs_ms, net_ms, infer_ms, gate_ms, dispatch_ms, settle_ms, total_ms, verified, fallback, ok}
+
+Usage:
+  wren-bench summary [--file PATH] [--last N] [--json]
+  wren-bench compare BASELINE.jsonl CANDIDATE.jsonl [--json]
+  wren-bench log --tier T0a_rule --app Safari --obs-ms 1.2 --dispatch-ms 0.8 --ok
+"""
+import argparse
+import json
+import math
+import os
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+DEFAULT_LOG = os.path.join(HOME, ".wren", "state", "control-clocks.jsonl")
+CLOCK_KEYS = ("obs_ms", "net_ms", "infer_ms", "gate_ms", "dispatch_ms", "settle_ms", "total_ms")
+VALID_TIERS = ("T0a_rule", "T0b_replay", "T1_ax_rank", "T2_ocr", "T3_vision", "T4_plan", "mcp")
+
+
+def percentile(values, p):
+    if not values:
+        return 0.0
+    s = sorted(values)
+    if len(s) == 1:
+        return round(float(s[0]), 2)
+    idx = (p / 100.0) * (len(s) - 1)
+    lo = int(math.floor(idx))
+    hi = int(math.ceil(idx))
+    if lo == hi:
+        return round(float(s[lo]), 2)
+    frac = idx - lo
+    return round(float(s[lo] + (s[hi] - s[lo]) * frac), 2)
+
+
+def record_clock(tier, app="", state_sig="", obs_ms=0.0, net_ms=0.0, infer_ms=0.0,
+                 gate_ms=0.0, dispatch_ms=0.0, settle_ms=0.0, verified=False,
+                 fallback=False, ok=True, path=DEFAULT_LOG):
+    """Append one redacted 6-clock telemetry row atomically."""
+    if tier not in VALID_TIERS:
+        tier = "mcp"
+    vals = {
+        "obs_ms": round(max(0.0, float(obs_ms)), 2),
+        "net_ms": round(max(0.0, float(net_ms)), 2),
+        "infer_ms": round(max(0.0, float(infer_ms)), 2),
+        "gate_ms": round(max(0.0, float(gate_ms)), 2),
+        "dispatch_ms": round(max(0.0, float(dispatch_ms)), 2),
+        "settle_ms": round(max(0.0, float(settle_ms)), 2),
+    }
+    total = round(sum(vals.values()), 2)
+    row = {
+        "ts": round(time.time(), 3),
+        "tier": tier,
+        "app": str(app or "")[:64],
+        "state_sig": str(state_sig or "")[:32],
+        **vals,
+        "total_ms": total,
+        "verified": bool(verified),
+        "fallback": bool(fallback),
+        "ok": bool(ok),
+    }
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, separators=(",", ":")) + "\n")
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return row
+
+
+def load_rows(path, last=None):
+    rows = []
+    if not os.path.exists(path):
+        return rows
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+                if isinstance(rec, dict):
+                    rows.append(rec)
+            except ValueError:
+                continue
+    if last is not None and last > 0:
+        rows = rows[-last:]
+    return rows
+
+
+def summarize(rows):
+    by_tier = {}
+    for r in rows:
+        t = str(r.get("tier") or "unknown")
+        by_tier.setdefault(t, []).append(r)
+
+    def stats(items):
+        n = len(items)
+        if n == 0:
+            return {"n": 0}
+        totals = [float(x.get("total_ms") or 0.0) for x in items]
+        clocks = {}
+        for k in CLOCK_KEYS:
+            vs = [float(x.get(k) or 0.0) for x in items]
+            clocks[k] = {
+                "p50": percentile(vs, 50),
+                "p95": percentile(vs, 95),
+                "mean": round(sum(vs) / n, 2),
+            }
+        return {
+            "n": n,
+            "ok_rate": round(sum(1 for x in items if x.get("ok")) / n, 4),
+            "verified_rate": round(sum(1 for x in items if x.get("verified")) / n, 4),
+            "fallback_rate": round(sum(1 for x in items if x.get("fallback")) / n, 4),
+            "total_p50": percentile(totals, 50),
+            "total_p95": percentile(totals, 95),
+            "clocks": clocks,
+        }
+
+    return {
+        "overall": stats(rows),
+        "tiers": {t: stats(items) for t, items in sorted(by_tier.items())},
+    }
+
+
+def compare_summaries(base_sum, cand_sum):
+    b = base_sum["overall"]
+    c = cand_sum["overall"]
+    delta = {}
+    if b.get("n") and c.get("n"):
+        bp50 = b["total_p50"]
+        cp50 = c["total_p50"]
+        speedup = round(bp50 / cp50, 2) if cp50 > 0 else None
+        delta = {
+            "base_p50_ms": bp50,
+            "cand_p50_ms": cp50,
+            "delta_p50_ms": round(cp50 - bp50, 2),
+            "speedup_p50": speedup,
+            "base_p95_ms": b["total_p95"],
+            "cand_p95_ms": c["total_p95"],
+            "ok_rate_delta": round(c["ok_rate"] - b["ok_rate"], 4),
+            "verified_rate_delta": round(c["verified_rate"] - b["verified_rate"], 4),
+        }
+    return {"overall": delta, "baseline": base_sum, "candidate": cand_sum}
+
+
+def format_summary(s):
+    ov = s["overall"]
+    if not ov.get("n"):
+        return "No 6-clock telemetry rows yet."
+    lines = [
+        f"Overall: n={ov['n']}  p50={ov['total_p50']:.1f}ms  p95={ov['total_p95']:.1f}ms  "
+        f"ok={ov['ok_rate']*100:.1f}%  verified={ov['verified_rate']*100:.1f}%  fallback={ov['fallback_rate']*100:.1f}%",
+        "",
+        f"{'Tier':<14} {'n':>5} {'p50':>8} {'p95':>8} {'obs':>7} {'infer':>7} {'disp':>7} {'settle':>7} {'ok%':>6}",
+    ]
+    for tier, st in s["tiers"].items():
+        cl = st["clocks"]
+        lines.append(
+            f"{tier:<14} {st['n']:>5} {st['total_p50']:>7.1f}  {st['total_p95']:>7.1f}  "
+            f"{cl['obs_ms']['p50']:>6.1f}  {cl['infer_ms']['p50']:>6.1f}  "
+            f"{cl['dispatch_ms']['p50']:>6.1f}  {cl['settle_ms']['p50']:>6.1f}  "
+            f"{st['ok_rate']*100:>5.1f}"
+        )
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description="Wren 6-clock telemetry & benchmark tool")
+    sub = p.add_subparsers(dest="cmd")
+
+    ps = sub.add_parser("summary")
+    ps.add_argument("--file", default=DEFAULT_LOG)
+    ps.add_argument("--last", type=int, default=None)
+    ps.add_argument("--json", action="store_true")
+
+    pc = sub.add_parser("compare")
+    pc.add_argument("baseline")
+    pc.add_argument("candidate")
+    pc.add_argument("--json", action="store_true")
+
+    pl = sub.add_parser("log")
+    pl.add_argument("--file", default=DEFAULT_LOG)
+    pl.add_argument("--tier", required=True)
+    pl.add_argument("--app", default="")
+    pl.add_argument("--state-sig", default="")
+    pl.add_argument("--obs-ms", type=float, default=0.0)
+    pl.add_argument("--net-ms", type=float, default=0.0)
+    pl.add_argument("--infer-ms", type=float, default=0.0)
+    pl.add_argument("--gate-ms", type=float, default=0.0)
+    pl.add_argument("--dispatch-ms", type=float, default=0.0)
+    pl.add_argument("--settle-ms", type=float, default=0.0)
+    pl.add_argument("--verified", action="store_true")
+    pl.add_argument("--fallback", action="store_true")
+    pl.add_argument("--ok", action="store_true")
+
+    args = p.parse_args(argv)
+    if args.cmd == "summary":
+        s = summarize(load_rows(args.file, args.last))
+        print(json.dumps(s, indent=2) if args.json else format_summary(s))
+        return 0
+    if args.cmd == "compare":
+        c = compare_summaries(summarize(load_rows(args.baseline)), summarize(load_rows(args.candidate)))
+        if args.json:
+            print(json.dumps(c, indent=2))
+        else:
+            ov = c["overall"]
+            if not ov:
+                print("Insufficient data to compare.")
+                return 1
+            print(
+                f"p50: {ov['base_p50_ms']:.1f}ms -> {ov['cand_p50_ms']:.1f}ms "
+                f"({ov['delta_p50_ms']:+.1f}ms, speedup={ov['speedup_p50']}x)  "
+                f"p95: {ov['base_p95_ms']:.1f}ms -> {ov['cand_p95_ms']:.1f}ms  "
+                f"ok_delta={ov['ok_rate_delta']:+.1%}"
+            )
+        return 0
+    if args.cmd == "log":
+        row = record_clock(
+            tier=args.tier, app=args.app, state_sig=args.state_sig,
+            obs_ms=args.obs_ms, net_ms=args.net_ms, infer_ms=args.infer_ms,
+            gate_ms=args.gate_ms, dispatch_ms=args.dispatch_ms, settle_ms=args.settle_ms,
+            verified=args.verified, fallback=args.fallback, ok=args.ok, path=args.file,
+        )
+        print(json.dumps(row))
+        return 0
+    p.print_help()
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
