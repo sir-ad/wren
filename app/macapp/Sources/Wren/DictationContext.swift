@@ -6,13 +6,14 @@
 
 import AppKit
 import ApplicationServices
+import Carbon
 
 enum DictationContext {
     static var enabled: Bool { UserDefaults.standard.object(forKey: "dictation.readField") as? Bool ?? true }
 
     /// Off the main thread: AX calls to a slow app can take their full timeout.
     static func readBefore(app: NSRunningApplication?, completion: @escaping (String?) -> Void) {
-        guard enabled, let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { completion(nil); return }
+        guard enabled, !IsSecureEventInputEnabled(), let app, app.bundleIdentifier != Bundle.main.bundleIdentifier else { completion(nil); return }
         if let b = app.bundleIdentifier, ContextReader.sensitive.contains(where: { b.hasPrefix($0) }) { completion(nil); return }
         DispatchQueue.global(qos: .userInitiated).async { completion(read(pid: app.processIdentifier)) }
     }

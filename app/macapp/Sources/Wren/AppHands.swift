@@ -989,7 +989,7 @@ enum AppHands {
 
     /// Never pressed by Wren: only pointed at (shared with ScreenPointer).
     static func isRisky(_ s: String) -> Bool {
-        s.lowercased().range(of: #"\b(send|delete|remove|trash|submit|post|pay|buy|purchase|order|checkout|leave|end call|end meeting|hang ?up|accept|decline|share|publish|merge|approve|reject|sign ?out|log ?out|discard|don'?t save|revert|archive|unsubscribe|transfer|confirm|ok|yes|allow|install|restart|shut ?down|erase|empty|bin|clear history|reply all|forward|invite|deploy|release|reset|revoke|cancel subscription|quit|force quit|uninstall|format|wipe|block|report|lock screen)\b"#,
+        s.lowercased().range(of: #"\b(send|delete|remove|trash|submit|post|pay|buy|purchase|order|checkout|leave|end|end call|end meeting|hang ?up|accept|decline|share|publish|merge|approve|reject|sign ?out|log ?out|discard|don'?t save|revert|archive|unsubscribe|transfer|confirm|ok|yes|allow|install|update|restart|shut ?down|erase|empty|bin|clear history|reply all|forward|invite|deploy|release|reset|revoke|cancel subscription|quit|force quit|uninstall|format|wipe|block|report|lock screen)\b"#,
                                   options: .regularExpression) != nil
     }
 

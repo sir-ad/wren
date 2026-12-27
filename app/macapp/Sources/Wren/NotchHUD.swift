@@ -312,6 +312,8 @@ final class WrenHUD {
     var onDismissCard: ((String) -> Void)?
     /// Typed question from the notch's ask field.
     var onAsk: ((String) -> Void)?
+    /// Escape pressed while Wren is listening, transcribing, thinking, or speaking.
+    var onStop: (() -> Void)?
 
     private var panel: NSPanel?
     private var islandRect: CGRect = .zero // window coords, top-left origin
@@ -844,7 +846,8 @@ final class WrenHUD {
             guard let self else { return }
             switch self.model.phase {
             case .rest, .done, .attention: self.dismissNow()
-            default: break
+            case .listening, .transcribing, .thinking, .speaking: self.onStop?()
+            case .dictating, .dictProcessing, .dictDone, .dictFailed: break
             }
         }
         let host = FirstClickHostingView(rootView: root)
@@ -1102,12 +1105,17 @@ final class WrenHUD {
     private func refreshMeetingSpan() {
         guard model.meeting.active else { model.meetingSpan = nil; return }
         let sticky = model.meeting.title
-        let found = DispatchQueue.global().sync { AgendaNow.resolve(sticky: sticky) }   // AX read off the main thread
-        guard let m = found else { model.meetingSpan = nil; return }
-        if model.meetingSpan?.start != m.start || model.meeting.title != m.title {
-            withAnimation(Motion.state) {
-                model.meetingSpan = (m.start, m.end)
-                model.meeting.title = m.title
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = AgendaNow.resolve(sticky: sticky)
+            DispatchQueue.main.async {
+                guard let self, self.model.meeting.active else { return }
+                guard let m = found else { self.model.meetingSpan = nil; return }
+                if self.model.meetingSpan?.start != m.start || self.model.meeting.title != m.title {
+                    withAnimation(Motion.state) {
+                        self.model.meetingSpan = (m.start, m.end)
+                        self.model.meeting.title = m.title
+                    }
+                }
             }
         }
     }

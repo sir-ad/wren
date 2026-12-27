@@ -111,7 +111,7 @@ struct Filament: View {
                 layers(look(time: nil)).id(mode).transition(.opacity)
             } else {
                 let paused = !mode.isLive || settled || clock != nil
-                TimelineView(.animation(minimumInterval: nil, paused: paused)) { ctx in
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: paused)) { ctx in
                     layers(look(time: paused && clock == nil ? nil : (clock ?? ctx.date.timeIntervalSince(modeSince)),
                                 absolute: clock ?? ctx.date.timeIntervalSinceReferenceDate))
                 }

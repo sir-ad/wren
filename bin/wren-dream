@@ -102,8 +102,22 @@ def read_lines(path):
 # MARK: inputs
 
 def day_entries(date):
-    """Bullet lines of the day's log as (L<line number>, text, question), so the model can cite them."""
+    """Exchanges for `date`: full JSONL records (J<n>) when present, else legacy Markdown bullets (L<n>)."""
     out = []
+    jpath = os.path.join(MEM_DIR, date + ".jsonl")
+    if os.path.exists(jpath):
+        for n, line in enumerate(read_lines(jpath), start=1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            q = str(rec.get("q") or "").strip()
+            a = str(rec.get("a") or "").strip()
+            if q and a and usable(q, a):
+                out.append(("J%d" % n, "Q: %s → A: %s" % (q[:350], a[:400]), q))
+        return out
     for n, line in enumerate(read_lines(os.path.join(MEM_DIR, date + ".md")), start=1):
         if line.startswith("- ") and "Q:" in line and "→ A:" in line:
             q = line.split("Q:", 1)[1].split("→ A:", 1)[0].strip()

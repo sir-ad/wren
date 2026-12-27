@@ -703,6 +703,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var firstTurn = true
     private var laneFuture: LaneFuture?   // Jev's lane guess for the turn in flight (workQueue only)
     private var runnerActive = false
+    private var turnGeneration = 0
+    private let turnGenLock = NSLock()
+    private func bumpTurnGen() -> Int {
+        turnGenLock.lock(); defer { turnGenLock.unlock() }
+        turnGeneration += 1; return turnGeneration
+    }
+    private func currentTurnGen() -> Int {
+        turnGenLock.lock(); defer { turnGenLock.unlock() }
+        return turnGeneration
+    }
     private var sentenceBuffer = ""
     private var spokenChars = 0
     private var lastHeard = ""
@@ -1409,6 +1419,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Stage.shared.accent = { [weak self] in self?.hud.model.dayPhase.accent ?? Color(red: 0.42, green: 0.84, blue: 1.0) }
         speaker.onSentence = { i in Stage.shared.spoke(sentence: i) }
         hud.onAsk = { [weak self] q in self?.ask(q) }
+        hud.onStop = { [weak self] in
+            guard let self else { return }
+            _ = self.bumpTurnGen()
+            if self.runnerActive { self.runner.cancel(); LocalBrain.shared.cancel(); self.runnerActive = false }
+            if self.speaker.isActive { self.speaker.stop() }
+            if case .recording = self.state {
+                self.meterTimer?.invalidate(); self.meterTimer = nil
+                WrenMic.inUse = false
+                if let wav = self.recorder.stop() { try? FileManager.default.removeItem(at: wav) }
+                self.state = .idle
+            } else if case .transcribing = self.state {
+                self.state = .idle
+            }
+            self.checkTurnComplete()
+        }
 
         fn.onStart = { [weak self] in self?.dictStart() }
         fn.onStop = { [weak self] in self?.dictStop() }
@@ -1420,9 +1445,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self else { return }
             self.hud.setSharing(on)
             AppHands.noteSharing(on)   // AppHands: wren-act (Claude's app hands) refuses to act while a share is on
-            // A full-screen share shows the menu bar: take Wren's icon out of it too.
-            // (Not for a projector or an unknown screen: the menu is where you say "it's my screen".)
-            self.statusItem.isVisible = !on || Etiquette.situation.presenting != nil
+            // A full-screen share or manual hide removes Wren's icon from the menu bar, even with an unmarked external screen.
+            self.statusItem.isVisible = !self.shareGuard.realSharing && !self.shareGuard.manualHide
             if on { self.focusHUD.close() }
             if on { self.speaker.stop(); self.writingAssist.hidePill() }
             self.updateListenerPause()
@@ -2232,19 +2256,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         state = .transcribing
+        let gen = bumpTurnGen()
         runner.prepare()
         Trace.begin("ptt")
         turnSource = "key"
         workQueue.async { [self] in
             guard let text = transcribe(wav), !text.isEmpty else {
-                if case .transcribing = state { state = .idle }
+                if self.currentTurnGen() == gen, case .transcribing = state { state = .idle }
+                return
+            }
+            guard self.currentTurnGen() == gen else {
+                wrenLog("ptt: cancelled while transcribing")
                 return
             }
             Trace.mark("stt")
             DispatchQueue.main.async {
+                guard self.currentTurnGen() == gen else { return }
                 self.lastHeard = text
                 self.render()
             }
+            guard self.currentTurnGen() == gen else { return }
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
                 // In a call (or sharing), answer on screen only unless you've opted in.
@@ -2252,6 +2283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.model.speakSilently = !self.speakThisTurn
                 return self.turnContext
             }
+            guard self.currentTurnGen() == gen else { return }
             state = .thinking
             runTurn(text, context: ctx)
         }
@@ -2669,7 +2701,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.hud.model.actionDone = nil
         }
         let prefix = (context.promptPrefix(for: text) ?? "")
-        let system = Router.systemPrompt(ambient: AmbientContext.snapshot(), brief: Persona.promptLine + Memory.context(maxExchanges: 6) + knowledgeBrief())   // memory first: the local brief is cut at 2,500 chars
+        let memPart = String(Memory.context(maxExchanges: 4).prefix(1300))
+        let kbPart = String(knowledgeBrief().prefix(1100))
+        let system = Router.systemPrompt(ambient: AmbientContext.snapshot(), brief: Persona.promptLine + memPart + kbPart)
         // Local answers are short: hold the whole reply, so an escalation is never half-spoken.
         let reply = LocalBrain.shared.chat(system: system, user: prefix + text, maxTokens: 500) { _ in }
         let trimmed = (reply ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2818,22 +2852,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.lastReply = display.isEmpty && outcome.failed ? "(error)" : display
             if !outcome.failed { Memory.log(question: self.lastHeard, answer: display, how: "claude") }
             if !outcome.denials.isEmpty {
-                let tools = Array(Set(outcome.denials.map { d -> String in
-                    // Bash: allow exactly the refused command when it's simple, else the tool for this one turn.
-                    if d.tool == "Bash", !d.detail.isEmpty, !d.detail.contains("("), !d.detail.contains(")") { return "Bash(\(d.detail))" }
+                let tools = Array(Set(outcome.denials.compactMap { d -> String? in
+                    // Bash: allow only the exact refused command when it's simple; never broaden to all of Bash.
+                    if d.tool == "Bash" {
+                        guard !d.detail.isEmpty, !d.detail.contains("("), !d.detail.contains(")") else { return nil }
+                        return "Bash(\(d.detail))"
+                    }
                     return d.tool
                 }))
-                wrenLog("permissions: refused \(outcome.denials.map { $0.tool + ($0.detail.isEmpty ? "" : " " + String($0.detail.prefix(60))) }.joined(separator: "; "))")
-                self.pendingApproval = (text, tools, Date().addingTimeInterval(120))
-                if self.speakThisTurn, !display.trimmingCharacters(in: .whitespaces).hasSuffix("?") {
-                    self.speaker.enqueue("That step needs your OK. Say go ahead and I'll do it.")
+                if tools.isEmpty {
+                    wrenLog("permissions: refused unsafe/complex Bash denial(s); not broadening to all of Bash")
+                } else {
+                    wrenLog("permissions: refused \(outcome.denials.map { $0.tool + ($0.detail.isEmpty ? "" : " " + String($0.detail.prefix(60))) }.joined(separator: "; "))")
+                    self.pendingApproval = (text, tools, Date().addingTimeInterval(120))
+                    if self.speakThisTurn, !display.trimmingCharacters(in: .whitespaces).hasSuffix("?") {
+                        self.speaker.enqueue("That step needs your OK. Say go ahead and I'll do it.")
+                    }
+                    self.hud.model.fire(.needsYou)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 121) { [weak self] in   // approval expired: release the glow
+                        if let self, self.pendingApproval.map({ Date() >= $0.until }) ?? true { self.hud.model.clearHold() }
+                    }
+                    self.hud.showHint(NotchHint(key: "approval-\(Int(Date().timeIntervalSince1970))", symbol: "hand.raised",
+                                                text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
                 }
-                self.hud.model.fire(.needsYou)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 121) { [weak self] in   // approval expired: release the glow
-                    if let self, self.pendingApproval.map({ Date() >= $0.until }) ?? true { self.hud.model.clearHold() }
-                }
-                self.hud.showHint(NotchHint(key: "approval-\(Int(Date().timeIntervalSince1970))", symbol: "hand.raised",
-                                            text: "Needs your OK: \(outcome.denials.first.map { $0.detail.isEmpty ? $0.tool : $0.detail } ?? "") · say \"go ahead\"", ask: "go ahead"))
             }
             if !display.isEmpty { self.hud.setReply(display) }
             if outcome.signInFailed { self.hud.attention(ModelRouter.signInHelp) }
@@ -2966,7 +3007,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         hud.setMeeting(meetingForHUD)
         updateListenerPause()
-        statusItem.isVisible = !shareGuard.sharing || Etiquette.situation.presenting != nil
+        statusItem.isVisible = !shareGuard.realSharing && !shareGuard.manualHide
         let s = Etiquette.situation
         let power = PowerPolicy.shared
         let line = Etiquette.quietLine
@@ -3695,8 +3736,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         stateItem.title = state.label
         ContextFeed.shared.refresh()
-        heardItem.title = lastHeard.isEmpty ? "You: —" : "You: " + truncate(lastHeard)
-        replyItem.title = lastReply.isEmpty ? "Claude: —" : "Claude: " + truncate(lastReply)
+        let redact = Etiquette.situation.presenting != nil || shareGuard.sharing
+        heardItem.title = redact ? "You: (hidden while presenting)" : (lastHeard.isEmpty ? "You: —" : "You: " + truncate(lastHeard))
+        replyItem.title = redact ? "Claude: (hidden while presenting)" : (lastReply.isEmpty ? "Claude: —" : "Claude: " + truncate(lastReply))
         projectItem.title = "Project: "
             + (NSString(string: Config.projectDir).abbreviatingWithTildeInPath) + "…"
         if let button = statusItem.button {

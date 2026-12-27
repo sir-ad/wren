@@ -112,7 +112,8 @@ final class DictationBoost: @unchecked Sendable {
             for r in ok {
                 guard let to = r.replacementWord else { continue }
                 let ns = final as NSString
-                let rng = ns.range(of: r.originalWord, options: [], range: NSRange(location: from, length: ns.length - from))
+                let pattern = "\\b" + NSRegularExpression.escapedPattern(for: r.originalWord) + "\\b"
+                let rng = ns.range(of: pattern, options: .regularExpression, range: NSRange(location: from, length: ns.length - from))
                 guard rng.location != NSNotFound else { continue }
                 final = ns.replacingCharacters(in: rng, with: to)
                 from = rng.location + (to as NSString).length

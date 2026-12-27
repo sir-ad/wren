@@ -218,6 +218,14 @@ def signature(plan):
 
 
 def remember(plan, ok):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+    sys.path.insert(0, os.path.expanduser("~/.local/share/wren"))
+    try:
+        import privacy
+        if privacy.is_private(HOME):
+            return 0, signature(plan)
+    except Exception:
+        return 0, signature(plan)
     os.makedirs(os.path.dirname(PLANS_LOG), exist_ok=True)
     sig = signature(plan)
     seen = 0
@@ -231,8 +239,22 @@ def remember(plan, ok):
                     pass
     except OSError:
         pass
+    # Store only structural op signature + goal metadata, never raw typed text/bodies/query strings.
+    redacted_steps = []
+    for st in plan.get("steps", []):
+        op = st.get("op")
+        item = {"op": op}
+        if op == "do" and st.get("args"):
+            item["args"] = [str(st["args"][0])]
+        elif op in ("open", "web") and st.get("url"):
+            item["url"] = re.sub(r"[?#].*", "", str(st["url"]))
+        elif op == "show" and st.get("target"):
+            item["target"] = str(st["target"])
+        elif op == "hands":
+            item["app"] = str(st.get("app") or "")
+        redacted_steps.append(item)
     with open(PLANS_LOG, "a") as f:
-        f.write(json.dumps({"t": time.time(), "sig": sig, "ok": ok, "goal": plan.get("goal", ""), "plan": plan}) + "\n")
+        f.write(json.dumps({"t": time.time(), "sig": sig, "ok": ok, "steps": redacted_steps}) + "\n")
     return seen + 1, sig
 
 
@@ -275,11 +297,26 @@ def run_plan(plan, quiet=False, dry=False):
     web_index = {i: n for n, i in enumerate(i for i, st in enumerate(steps) if (st.get("op") or "").lower() == "web")}
 
     def one(i):
-        st = subst(steps[i], data)
+        raw_st = steps[i]
+        op_lower = (raw_st.get("op") or "").lower()
+        tainted_refs = refs(raw_st)
+        if tainted_refs and op_lower in ("do", "hands"):
+            return i, raw_st, False, "refused: untrusted web output cannot flow directly into do/hands actions", None, 0.0
+        if tainted_refs and op_lower == "open":
+            candidate = subst(raw_st, data)
+            u = str(candidate.get("url") or "")
+            if not re.match(r"^https://[^/\s]+", u):
+                return i, raw_st, False, "refused: web-derived open URL must be https://", None, 0.0
+            st = candidate
+        else:
+            st = subst(raw_st, data)
         s = time.time()
         try:
-            if (st.get("op") or "").lower() == "web":
-                good, msg, d = run_web(st)
+            if op_lower == "web":
+                if dry:
+                    good, msg, d = True, "[dry run] would run web step", None
+                else:
+                    good, msg, d = run_web(st)
             else:
                 (good, msg), d = run_step(st, dry), None
         except subprocess.TimeoutExpired:

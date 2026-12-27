@@ -108,7 +108,19 @@ def do_open(arg):
     return f"Opening {app}."
 
 
+def _guard_destructive(verb):
+    state = os.path.join(HOME, ".wren", "state", "sharing")
+    try:
+        parts = open(state, encoding="utf-8").read().split()
+        if len(parts) > 1 and parts[0] == "1":
+            os.kill(int(parts[1]), 0)
+            raise RuntimeError(f"You're sharing your screen, so I won't {verb}.")
+    except (OSError, ValueError):
+        pass
+
+
 def do_quit(arg):
+    _guard_destructive(f"quit {arg}")
     app = find_app(arg)
     if not app:
         raise RuntimeError(f"I couldn't find an app called {arg}.")
@@ -146,7 +158,8 @@ def do_media(arg):
             "next": "next track", "skip": "next track", "previous": "previous track", "back": "previous track"}.get(arg.lower())
     if not verb:
         raise RuntimeError("Say play, pause, next or previous.")
-    running = osa('tell application "System Events" to get name of every process whose background only is false')
+    raw = osa('tell application "System Events" to get name of every process whose background only is false')
+    running = {p.strip() for p in (raw or "").split(",") if p.strip()}
     for app in ("Spotify", "Music"):
         if app in running:
             osa(f"tell application {q(app)} to {verb}")
@@ -351,6 +364,8 @@ def do_window(arg):
             "close": 'keystroke "w" using {command down}'}
     if arg not in keys:
         raise RuntimeError("fullscreen, minimize or close")
+    if arg == "close":
+        _guard_destructive("close the window")
     osa(f'tell application "System Events" to {keys[arg]}')
     return {"fullscreen": "Full screen.", "minimize": "Minimised.", "close": "Closed the window."}[arg]
 

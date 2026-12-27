@@ -28,8 +28,10 @@ COMPETITORS = os.path.join(HOME, ".wren", "competitors.txt")
 BATTLE = os.path.join(HOME, ".wren", "knowledge", "competitors.md")
 BRIEF = os.path.join(HOME, ".wren", "knowledge", "brief.md")
 MEETING_STATE = os.path.join(STATE, "meeting.json")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.expanduser("~/.local/share/wren"))
 from wren_common import ago, claude_blocked, run_claude, setting  # noqa: E402
+import privacy  # noqa: E402
 MODEL = setting("agents.radarModel", "sonnet", env="WREN_RADAR_MODEL")
 COMPANY = setting("work.company", "") or "our company"
 ABOUT = setting("work.about", "")
@@ -443,11 +445,15 @@ def update_battlecards(facts):
             body = body[:start] + "\n".join(merged[:15]) + "\n" + (body[nxt:] if nxt >= 0 else "")
         else:
             body = body.rstrip() + "\n" + head + "\n".join(lines[:15]) + "\n"
-    body = re.sub(r"_Updated [^_]*_\n", "", body)
-    body = body.replace("# Competitors\n", f"# Competitors\n\n_Updated {now().strftime('%Y-%m-%d')} by wren-radar._\n", 1)
+    body = re.sub(r"\A(# Competitors\s*\n+)(?:_Updated [^_\n]*_\n+)?",
+                  rf"\1_Updated {now().strftime('%Y-%m-%d')} by wren-radar._\n\n", body, count=1)
     os.makedirs(os.path.dirname(BATTLE), exist_ok=True)
-    with open(BATTLE, "w", encoding="utf-8") as f:
+    tmp = BATTLE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         f.write(body)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, BATTLE)
 
 
 # ---------------------------------------------------------------- commands
@@ -460,7 +466,7 @@ def blocked(r, job):
 
 def due():
     n = now()
-    if n.weekday() >= 5 or not (WORK_HOURS[0] <= n.hour < WORK_HOURS[1]) or in_meeting() or not user_active():
+    if privacy.is_private(HOME) or n.weekday() >= 5 or not (WORK_HOURS[0] <= n.hour < WORK_HOURS[1]) or in_meeting() or not user_active():
         return ""
     r = load()
     last_pulse = parse_dt(r.get("last_pulse"))
@@ -496,7 +502,10 @@ def note_failure(job, err):
     jobs = ("scan", "pulse") if cls in ("auth", "limit") else (job,)
     bo = r.setdefault("backoff", {})
     for j in jobs:
-        fails = int((bo.get(j) or {}).get("fails", 0)) + (1 if j == job else 0)
+        prev = bo.get(j) or {}
+        last_try = parse_dt(prev.get("last_try"))
+        prev_fails = int(prev.get("fails", 0)) if last_try and last_try.date() == n.date() else 0
+        fails = prev_fails + (1 if j == job else 0)
         until = n + timedelta(hours=hours)
         if fails >= MAX_FAILS_PER_DAY:
             until = (n + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)

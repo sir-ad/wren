@@ -20,9 +20,12 @@ import subprocess
 import sys
 import time
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
 sys.path.insert(0, os.path.expanduser("~/.local/share/wren"))
 from wren_common import (ATL, HOME, WREN, M365, READ_TOOLS, audit, claude_blocked, extract_json,  # noqa: E402
                            log, meetily_rows, run_claude)
+import memory_gate  # noqa: E402
+import privacy  # noqa: E402
 
 KDIR = os.path.join(WREN, "knowledge")
 FILES = ["brief.md", "team.md", "product.md", "projects.md", "glossary.md"]
@@ -33,7 +36,8 @@ LEARN_TOOLS = READ_TOOLS + [
     M365 + "teams_list_chats", M365 + "teams_list_teams", M365 + "teams_list_channels",
     ATL + "getWorkActivity", ATL + "getCollaborators", ATL + "getPeopleInfo",
 ]
-PHONE = re.compile(r"(?<!\w)(\+?\d[\d\s-]{8,}\d)(?!\w)")
+# Skip ISO dates (YYYY-MM-DD) while still scrubbing phone numbers with 9+ digits.
+PHONE = re.compile(r"(?<!\w)(?!\d{4}-\d{2}-\d{2}(?!\w))(\+?\d[\d\s-]{8,}\d)(?!\w)")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 
 
@@ -111,11 +115,26 @@ performance-review or HR-case details, or end-user/customer personal data, even 
 
 def scrub(text):
     text = PHONE.sub("‹number›", text)
-    return EMAIL.sub("‹email›", text)
+    text = EMAIL.sub("‹email›", text)
+    # Drop any line matching secret patterns, sensitive terms, or prompt-injection imperatives.
+    safe_lines = []
+    for line in text.splitlines():
+        if line.startswith("_Updated ") and "by wren-learn._" in line:
+            safe_lines.append(line)
+            continue
+        if memory_gate.SECRET.search(line) or memory_gate.SENSITIVE.search(line):
+            continue
+        if memory_gate.IMPERATIVE_ANYWHERE.search(line) or memory_gate.OPENER.search(line.lstrip("-*•# ")):
+            continue
+        safe_lines.append(line)
+    return "\n".join(safe_lines)
 
 
 def run(force=False):
     import fcntl
+    if privacy.is_private(HOME):
+        print("Off the record: not refreshing knowledge now.")
+        return
     os.makedirs(KDIR, mode=0o700, exist_ok=True)
     with open(os.path.join(WREN, ".learn.lock"), "w") as lf:
         try:

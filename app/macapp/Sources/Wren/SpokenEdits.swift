@@ -501,19 +501,30 @@ enum DictationFixes {
         return m
     }
 
+    private static let writeLock = NSLock()
+
     static func learn(_ pairs: [(wrong: String, right: String)]) {
-        guard !pairs.isEmpty else { return }
+        guard !pairs.isEmpty, !Privacy.isOff else { return }
+        writeLock.lock()
+        defer { writeLock.unlock() }
         var m = load()
         for p in pairs where m.count < 200 { m[p.wrong.lowercased()] = p.right }
         try? FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-        if let d = try? JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted, .sortedKeys]) { try? d.write(to: URL(fileURLWithPath: file)) }
+        if let d = try? JSONSerialization.data(withJSONObject: m, options: [.prettyPrinted, .sortedKeys]) {
+            try? d.write(to: URL(fileURLWithPath: file), options: .atomic)
+        }
         // Whisper hears the right spelling next time, so the fix is rarely needed.
         Vocabulary.ensureFile()
-        let have = ((try? String(contentsOfFile: Vocabulary.file, encoding: .utf8)) ?? "").lowercased().split(separator: "\n").map(String.init)
-        var add = ""
-        for p in pairs where p.right.contains(where: \.isUppercase) && !have.contains(p.right.lowercased()) { add += p.right + "\n" }
-        if !add.isEmpty, let h = FileHandle(forWritingAtPath: Vocabulary.file) {
-            h.seekToEndOfFile(); h.write(Data(("\n" + add).utf8)); try? h.close()
+        let current = (try? String(contentsOfFile: Vocabulary.file, encoding: .utf8)) ?? ""
+        let have = Set(current.lowercased().split(separator: "\n").map(String.init))
+        var additions: [String] = []
+        for p in pairs where p.right.contains(where: \.isUppercase) && !have.contains(p.right.lowercased()) {
+            additions.append(p.right)
+        }
+        if !additions.isEmpty {
+            let sep = current.isEmpty || current.hasSuffix("\n") ? "" : "\n"
+            let updated = current + sep + additions.joined(separator: "\n") + "\n"
+            try? updated.write(toFile: Vocabulary.file, atomically: true, encoding: .utf8)
         }
     }
 }

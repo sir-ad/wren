@@ -16,7 +16,7 @@ enum DictationHybrid {
 
     /// Worth a Whisper pass? Parakeet only, with shaky words, and the booster didn't already put a term in.
     static func wantsSecondOpinion(_ h: DictationEngine.Heard) -> Bool {
-        enabled && h.engine == .parakeet && !h.shaky.isEmpty
+        enabled && h.engine == .parakeet && !h.shaky.isEmpty && h.applied.isEmpty
     }
 
     /// Whisper's text if it is clearly the better one for this phrase, else nil (keep Parakeet's).
