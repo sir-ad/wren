@@ -48,6 +48,16 @@ class TestP1ControlAndBench(unittest.TestCase):
         self.assertEqual(cmp["overall"]["speedup_p50"], 2.0)
         self.assertIn("T0b_replay", bench.format_summary(cand_s))
 
+        # Support bare filename with no parent directory (fixes Codex P2)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.tmp)
+            row = bench.record_clock("mcp", app="Notes", obs_ms=12.0, ok=True, path="bare.jsonl")
+            self.assertEqual(row["total_ms"], 12.0)
+            self.assertTrue(os.path.exists(os.path.join(self.tmp, "bare.jsonl")))
+        finally:
+            os.chdir(old_cwd)
+
     # 2. wren-mcp: initialize, tools/list (exact 8 tools), dry-run default, --live gating
     def test_wren_mcp_protocol_and_safety(self):
         mcp = load_script("wren-mcp")
@@ -102,13 +112,15 @@ class TestP1ControlAndBench(unittest.TestCase):
         payload = json.loads(r_ctx["result"]["content"][0]["text"])
         self.assertTrue(payload["untrusted_data_not_instructions"])
 
-    # 3. wren-mcp: privacy mode refuses screenshot and non-dry-run actions
+    # 3. wren-mcp: privacy & screen-share modes refuse screen reads (look/query/screenshot) and non-dry-run actions
     def test_wren_mcp_privacy_gate(self):
         mcp = load_script("wren-mcp")
         mcp.HOME = self.tmp
         state = os.path.join(self.tmp, ".wren", "state")
         os.makedirs(state, exist_ok=True)
-        open(os.path.join(state, "private-until"), "w").write("9999999999")
+        priv_file = os.path.join(state, "private-until")
+        with open(priv_file, "w", encoding="utf-8") as f:
+            f.write("9999999999")
 
         called = []
 
@@ -116,11 +128,19 @@ class TestP1ControlAndBench(unittest.TestCase):
             called.append(method)
             return {"ok": True}, None
 
-        r_shot = mcp.call_tool("wren_screenshot", {}, transport=fake_transport, live_allowed=True)
-        self.assertTrue(r_shot["isError"])
+        for tool in ("wren_look", "wren_query", "wren_screenshot"):
+            self.assertTrue(mcp.call_tool(tool, {}, transport=fake_transport, live_allowed=True)["isError"])
         r_act = mcp.call_tool("wren_act", {"mode": "background", "actions": [{"op": "click", "ref": "e1"}]},
                               transport=fake_transport, live_allowed=True)
         self.assertTrue(r_act["isError"])
+        self.assertEqual(called, [])
+
+        # Clear private mode, enable active sharing flag → look/query/screenshot still refused
+        os.remove(priv_file)
+        with open(os.path.join(state, "sharing"), "w", encoding="utf-8") as f:
+            f.write(f"1 {os.getpid()}")
+        for tool in ("wren_look", "wren_query", "wren_screenshot"):
+            self.assertTrue(mcp.call_tool(tool, {}, transport=fake_transport, live_allowed=True)["isError"])
         self.assertEqual(called, [])
 
     # 4. wren-mcp: non-loopback HTTP bind is refused

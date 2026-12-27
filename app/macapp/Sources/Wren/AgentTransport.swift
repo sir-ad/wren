@@ -25,6 +25,74 @@ protocol AgentTransport: AnyObject {
     func cancel()
 }
 
+/// Incremental SSE delegate that delivers OpenAI-compatible `textDelta` chunks as bytes arrive.
+private final class StreamingSSEDelegate: NSObject, URLSessionDataDelegate {
+    private let displayName: String
+    private let onEvent: (TransportEvent) -> Void
+    private let onFinish: () -> Void
+    private var lineBuffer = ""
+    private var fullText = ""
+    private var statusCode = 200
+    private var finished = false
+
+    init(displayName: String, onEvent: @escaping (TransportEvent) -> Void, onFinish: @escaping () -> Void) {
+        self.displayName = displayName
+        self.onEvent = onEvent
+        self.onFinish = onFinish
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        if let http = response as? HTTPURLResponse { statusCode = http.statusCode }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard statusCode < 400, let chunk = String(data: data, encoding: .utf8) else { return }
+        lineBuffer += chunk
+        while let nl = lineBuffer.firstIndex(of: "\n") {
+            let line = String(lineBuffer[..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
+            lineBuffer.removeSubrange(...nl)
+            processLine(line)
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer {
+            session.finishTasksAndInvalidate()
+            onFinish()
+        }
+        guard !finished else { return }
+        finished = true
+        if let error {
+            onEvent(.failed(error.localizedDescription))
+            return
+        }
+        if statusCode >= 400 {
+            onEvent(.failed("\(displayName) returned HTTP \(statusCode)."))
+            return
+        }
+        if !lineBuffer.isEmpty {
+            processLine(lineBuffer.trimmingCharacters(in: .whitespacesAndNewlines))
+            lineBuffer = ""
+        }
+        onEvent(.done(fullText: fullText, inputTokens: 0, outputTokens: 0))
+    }
+
+    private func processLine(_ s: String) {
+        guard s.hasPrefix("data:") else { return }
+        let payload = s.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" { return }
+        guard let d = payload.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let choices = obj["choices"] as? [[String: Any]],
+              let delta = choices.first?["delta"] as? [String: Any],
+              let piece = delta["content"] as? String, !piece.isEmpty else { return }
+        fullText += piece
+        onEvent(.textDelta(piece))
+    }
+}
+
 /// Thin HTTP streaming client for any OpenAI-compatible Chat Completions endpoint
 /// (OpenAI, OpenRouter, Ollama, LM Studio, vLLM, Groq, DeepSeek). Zero vendor SDKs.
 final class OpenAICompatibleTransport: AgentTransport {
@@ -33,6 +101,7 @@ final class OpenAICompatibleTransport: AgentTransport {
     let endpoint: URL
     private let apiKey: () -> String?
     private var task: URLSessionDataTask?
+    private var session: URLSession?
     private let lock = NSLock()
 
     init(id: String, displayName: String, endpoint: URL, apiKey: @escaping () -> String? = { nil }) {
@@ -43,6 +112,7 @@ final class OpenAICompatibleTransport: AgentTransport {
     }
 
     func send(messages: [TransportMessage], model: String?, maxTokens: Int, onEvent: @escaping (TransportEvent) -> Void) {
+        cancel()
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -57,37 +127,16 @@ final class OpenAICompatibleTransport: AgentTransport {
         ]
         req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
-        let t = URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
-            self?.lock.lock(); self?.task = nil; self?.lock.unlock()
-            if let error {
-                onEvent(.failed(error.localizedDescription))
-                return
-            }
-            if let http = response as? HTTPURLResponse, http.statusCode >= 400 {
-                onEvent(.failed("\(self?.displayName ?? "Provider") returned HTTP \(http.statusCode)."))
-                return
-            }
-            guard let data, let text = String(data: data, encoding: .utf8) else {
-                onEvent(.failed("Empty response from \(self?.displayName ?? "provider")."))
-                return
-            }
-            var full = ""
-            for line in text.split(separator: "\n") {
-                let s = line.trimmingCharacters(in: .whitespaces)
-                guard s.hasPrefix("data:") else { continue }
-                let payload = s.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                if payload == "[DONE]" { break }
-                guard let d = payload.data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-                      let choices = obj["choices"] as? [[String: Any]],
-                      let delta = choices.first?["delta"] as? [String: Any],
-                      let chunk = delta["content"] as? String, !chunk.isEmpty else { continue }
-                full += chunk
-                onEvent(.textDelta(chunk))
-            }
-            onEvent(.done(fullText: full, inputTokens: 0, outputTokens: 0))
+        let delegate = StreamingSSEDelegate(displayName: displayName, onEvent: onEvent) { [weak self] in
+            self?.lock.lock()
+            self?.task = nil
+            self?.session = nil
+            self?.lock.unlock()
         }
+        let s = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        let t = s.dataTask(with: req)
         lock.lock()
+        session = s
         task = t
         lock.unlock()
         t.resume()
@@ -95,9 +144,13 @@ final class OpenAICompatibleTransport: AgentTransport {
 
     func cancel() {
         lock.lock()
-        task?.cancel()
+        let t = task
+        let s = session
         task = nil
+        session = nil
         lock.unlock()
+        t?.cancel()
+        s?.invalidateAndCancel()
     }
 }
 

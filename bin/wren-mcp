@@ -243,6 +243,22 @@ def send_socket(method, params, sock_path=CONTROL_SOCK, timeout=15.0):
             pass
 
 
+SCREEN_READ_TOOLS = {"wren_look", "wren_query", "wren_screenshot"}
+
+
+def is_sharing():
+    flag = os.path.join(HOME, ".wren", "state", "sharing")
+    try:
+        with open(flag, encoding="utf-8") as f:
+            parts = f.read().split()
+        if len(parts) > 1 and parts[0] == "1":
+            os.kill(int(parts[1]), 0)
+            return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
 def call_tool(name, arguments, transport=send_socket, live_allowed=False):
     """Validate and dispatch one MCP tool call, returning an MCP tools/call result dict."""
     t0 = time.time()
@@ -250,12 +266,14 @@ def call_tool(name, arguments, transport=send_socket, live_allowed=False):
         return {"isError": True, "content": [{"type": "text", "text": f"Unknown tool: {name}"}]}
     args = arguments if isinstance(arguments, dict) else {}
 
-    # Privacy mode refuses screen capture and live mutations from external MCP clients.
+    # Privacy and screen-share modes refuse screen reads and live mutations from external MCP clients.
     if is_private():
-        if name == "wren_screenshot":
+        if name in SCREEN_READ_TOOLS:
             return {"isError": True, "content": [{"type": "text", "text": "Refused: Wren is in private (off-the-record) mode."}]}
         if name in ("wren_act", "wren_skill") and args.get("mode", "dry_run") != "dry_run":
             return {"isError": True, "content": [{"type": "text", "text": "Refused: private mode allows dry_run only."}]}
+    if is_sharing() and name in SCREEN_READ_TOOLS:
+        return {"isError": True, "content": [{"type": "text", "text": "Refused: screen sharing is active."}]}
 
     # Enforce explicit mode guard for external MCP clients (default dry_run).
     if name == "wren_act":

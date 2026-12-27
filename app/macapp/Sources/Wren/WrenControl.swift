@@ -66,6 +66,8 @@ final class WrenControl {
 
     func look(appName: String? = nil, maxLandmarks: Int = 16) -> [String: Any] {
         let t0 = Date()
+        if Privacy.isOff { return ["ok": false, "error": "Wren is in private (off-the-record) mode."] }
+        if AppHands.sharingActive() { return ["ok": false, "error": "Screen sharing is active."] }
         guard let app = resolveApp(appName) else {
             return ["ok": false, "error": "No matching running app found."]
         }
@@ -111,6 +113,8 @@ final class WrenControl {
 
     func query(scope: String = "controls", appName: String? = nil, role: String? = nil, text: String? = nil, limit: Int = 20) -> [String: Any] {
         let t0 = Date()
+        if Privacy.isOff { return ["ok": false, "error": "Wren is in private (off-the-record) mode."] }
+        if AppHands.sharingActive() { return ["ok": false, "error": "Screen sharing is active."] }
         guard let app = resolveApp(appName) else {
             return ["ok": false, "error": "No matching running app found."]
         }
@@ -429,6 +433,12 @@ final class WrenControl {
     private func verifyUnchanged(_ e: RefEntry, element: AXUIElement) -> Bool {
         let curRole = copyString(element, kAXRoleAttribute) ?? ""
         if !curRole.isEmpty && curRole != e.role { return false }
+        let curSubrole = copyString(element, kAXSubroleAttribute) ?? ""
+        if curSubrole == (kAXSecureTextFieldSubrole as String) || curRole == "AXSecureTextField" { return false }
+        let rawTitle = copyString(element, kAXTitleAttribute)
+        let curTitle = String(((rawTitle.flatMap { $0.isEmpty ? nil : $0 }) ?? copyString(element, kAXDescriptionAttribute) ?? "").prefix(80))
+        if curTitle != e.title { return false }
+        if !curTitle.isEmpty && SafetyGate.isRisky(curTitle) { return false }
         let curFrame = copyFrame(element)
         if e.frame.width > 0 && curFrame.width > 0 {
             if abs(curFrame.midX - e.frame.midX) > 36 || abs(curFrame.midY - e.frame.midY) > 36 {

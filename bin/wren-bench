@@ -63,7 +63,9 @@ def record_clock(tier, app="", state_sig="", obs_ms=0.0, net_ms=0.0, infer_ms=0.
         "fallback": bool(fallback),
         "ok": bool(ok),
     }
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(row, separators=(",", ":")) + "\n")
     try:
