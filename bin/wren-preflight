@@ -51,6 +51,16 @@ READ_ONLY_TOOLS = [
 ]
 
 
+def _summary_markdown(result):
+    try:
+        j = json.loads(result)
+    except (TypeError, ValueError):
+        return str(result or "")
+    if isinstance(j, dict):
+        return str((j.get("english_cache") or {}).get("markdown") or j.get("markdown") or j.get("summary") or "")
+    return str(j)
+
+
 def meetily_context(title, limit=3):
     """Recent Meetily notes whose title shares words with this meeting (read-only)."""
     import sqlite3
@@ -73,7 +83,7 @@ def meetily_context(title, limit=3):
         return []
     seen, out = set(), []
     for t, created, proc_summary, tr_summary, actions, points in rows:
-        summary = proc_summary or tr_summary or ""
+        summary = (_summary_markdown(proc_summary) if proc_summary else "") or (tr_summary or "")
         if t in seen or not (summary or actions or points):
             continue
         overlap = len(words & set(re.findall(r"[a-z0-9]+", (t or "").lower())))
@@ -256,6 +266,8 @@ def refresh_note(a):
 
 def agenda(force=False):
     a = read_json(AGENDA, {})
+    if privacy.is_private(HOME):
+        return a.get("meetings") or []
     n = now_local()
     stale = (
         force or a.get("date") != n.date().isoformat()
@@ -375,6 +387,9 @@ def usable_card(c):
 
 
 def prep(m):
+    if privacy.is_private(HOME):
+        log("off the record: skipping meeting prep")
+        return
     n = now_local()
     past = meetily_context(m["title"])
     meetily = ""
@@ -560,6 +575,8 @@ def note_prep_try(mid, n):
 
 
 def tick():
+    if privacy.is_private(HOME):
+        return
     n = now_local()
     if n.weekday() >= 5 or not (WORK_HOURS[0] <= n.hour < WORK_HOURS[1]):
         return

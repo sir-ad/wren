@@ -117,21 +117,27 @@ class TestP0Fixes(unittest.TestCase):
         con.execute("CREATE TABLE summary_processes (meeting_id TEXT, result TEXT)")
         con.execute("INSERT INTO meetings VALUES ('m1', 'Payroll Architecture Review', '2026-12-20')")
         con.execute("INSERT INTO transcripts VALUES ('m1', '', '', '')")
-        con.execute("INSERT INTO summary_processes VALUES ('m1', 'Agreed to ship v2 API first.')")
+        con.execute("INSERT INTO summary_processes VALUES ('m1', ?)", (json.dumps({"markdown": "Agreed to ship v2 API first."}),))
         con.commit()
         con.close()
 
         pf.HOME = self.tmp
         pf.MEETILY_DB = db
+        pf.AGENDA = os.path.join(self.tmp, "agenda.json")
         rows = pf.meetily_context("Payroll review")
         self.assertEqual(len(rows), 1)
-        self.assertIn("Agreed to ship v2 API first.", rows[0]["summary"])
+        self.assertEqual(rows[0]["summary"], "Agreed to ship v2 API first.")
+        self.assertNotIn("{", rows[0]["summary"])
 
-        # Honors privacy mode
+        # Honors privacy mode across meetily_context, agenda, prep, and tick
         state = os.path.join(self.tmp, ".wren", "state")
         os.makedirs(state, exist_ok=True)
-        open(os.path.join(state, "private-until"), "w").write("9999999999")
+        with open(os.path.join(state, "private-until"), "w", encoding="utf-8") as f:
+            f.write("9999999999")
         self.assertEqual(pf.meetily_context("Payroll review"), [])
+        self.assertEqual(pf.agenda(force=True), [])
+        self.assertIsNone(pf.prep({"title": "Secret", "start": "2026-12-26T10:00:00+00:00"}))
+        self.assertIsNone(pf.tick())
 
     # 5. wren-radar — daily fail counter resets on a new day; update_battlecards keeps body intact
     def test_wren_radar_backoff_reset_and_battlecards(self):

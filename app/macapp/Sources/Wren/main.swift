@@ -703,6 +703,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var firstTurn = true
     private var laneFuture: LaneFuture?   // Jev's lane guess for the turn in flight (workQueue only)
     private var runnerActive = false
+    private var turnGeneration = 0
+    private let turnGenLock = NSLock()
+    private func bumpTurnGen() -> Int {
+        turnGenLock.lock(); defer { turnGenLock.unlock() }
+        turnGeneration += 1; return turnGeneration
+    }
+    private func currentTurnGen() -> Int {
+        turnGenLock.lock(); defer { turnGenLock.unlock() }
+        return turnGeneration
+    }
     private var sentenceBuffer = ""
     private var spokenChars = 0
     private var lastHeard = ""
@@ -1411,12 +1421,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hud.onAsk = { [weak self] q in self?.ask(q) }
         hud.onStop = { [weak self] in
             guard let self else { return }
+            _ = self.bumpTurnGen()
             if self.runnerActive { self.runner.cancel(); LocalBrain.shared.cancel(); self.runnerActive = false }
             if self.speaker.isActive { self.speaker.stop() }
             if case .recording = self.state {
                 self.meterTimer?.invalidate(); self.meterTimer = nil
                 WrenMic.inUse = false
                 if let wav = self.recorder.stop() { try? FileManager.default.removeItem(at: wav) }
+                self.state = .idle
+            } else if case .transcribing = self.state {
                 self.state = .idle
             }
             self.checkTurnComplete()
@@ -2243,19 +2256,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         state = .transcribing
+        let gen = bumpTurnGen()
         runner.prepare()
         Trace.begin("ptt")
         turnSource = "key"
         workQueue.async { [self] in
             guard let text = transcribe(wav), !text.isEmpty else {
-                if case .transcribing = state { state = .idle }
+                if self.currentTurnGen() == gen, case .transcribing = state { state = .idle }
+                return
+            }
+            guard self.currentTurnGen() == gen else {
+                wrenLog("ptt: cancelled while transcribing")
                 return
             }
             Trace.mark("stt")
             DispatchQueue.main.async {
+                guard self.currentTurnGen() == gen else { return }
                 self.lastHeard = text
                 self.render()
             }
+            guard self.currentTurnGen() == gen else { return }
             hud.beginTurn(heard: text)
             let ctx = DispatchQueue.main.sync { () -> WorkContext in
                 // In a call (or sharing), answer on screen only unless you've opted in.
@@ -2263,6 +2283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.hud.model.speakSilently = !self.speakThisTurn
                 return self.turnContext
             }
+            guard self.currentTurnGen() == gen else { return }
             state = .thinking
             runTurn(text, context: ctx)
         }

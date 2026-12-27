@@ -581,9 +581,10 @@ final class ScreenShareGuard {
             let now = manual || detected
             DispatchQueue.main.async {
                 self.checking = false
+                let changed = (now != self.sharing) || (detected != self.realSharing)
                 self.realSharing = detected
-                if now != self.sharing {
-                    self.sharing = now
+                self.sharing = now
+                if changed {
                     self.onChange(now)
                 }
             }
