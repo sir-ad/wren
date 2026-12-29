@@ -100,6 +100,7 @@ if (( BUILD )); then
     fi
     if [[ -n "$warn" ]]; then fail "No warnings in changed Swift files"; printf '%s\n' "$warn" | sed 's/^/      /'
     else pass "No warnings in changed Swift files"; fi
+    run "Control gate self-test" app/macapp/Wren.app/Contents/MacOS/Wren --control-selftest
   else
     fail "Swift build"; grep -E 'error:' "$log" | head -30 | sed 's/^/      /'
   fi

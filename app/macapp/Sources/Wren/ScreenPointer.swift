@@ -251,7 +251,7 @@ enum ScreenPointer {
 
     // MARK: 3. Act
 
-    private static func click(at p: CGPoint) {
+    static func click(at p: CGPoint) {
         let src = CGEventSource(stateID: .hidSystemState)
         CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
         usleep(40_000)
