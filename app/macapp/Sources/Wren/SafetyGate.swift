@@ -63,6 +63,8 @@ enum SafetyGate {
         "com.apple.systempreferences",
     ]
 
+    static let killedReason = "Wren is off (kill switch)."
+    private static let clickOps: Set<String> = ["click", "double_click", "right_click"]
     private static let selfBundle = "io.github.sir-ad.wren"
 
     static func isSensitiveBundle(_ bundleID: String) -> Bool {
@@ -79,8 +81,30 @@ enum SafetyGate {
         return text.range(of: pattern, options: .regularExpression) != nil
     }
 
-    static func evaluate(_ req: SafetyRequest) -> SafetyVerdict {
-        if AppHands.screenLocked() {
+    /// Settings → "Let other apps control this Mac". Read here, in the app: a client's own flags don't count.
+    static let externalLiveKey = "control.externalLive"
+
+    /// What the Mac is doing right now, passed in so `--control-selftest` can check every rule.
+    struct Conditions {
+        var killed = false
+        var locked = false
+        var sharing = false
+        var offRecord = false
+        var secureInput = false
+        var externalLive = false
+
+        static var current: Conditions {
+            Conditions(killed: Silence.killed, locked: AppHands.screenLocked(), sharing: AppHands.sharingActive(),
+                       offRecord: Privacy.isOff, secureInput: IsSecureEventInputEnabled(),
+                       externalLive: UserDefaults.standard.bool(forKey: externalLiveKey))
+        }
+    }
+
+    static func evaluate(_ req: SafetyRequest, _ now: Conditions = .current) -> SafetyVerdict {
+        if now.killed {
+            return .deny(reason: killedReason)
+        }
+        if now.locked {
             return .deny(reason: "Your Mac is locked.")
         }
         if req.mode == .dryRun || req.mode == .guide {
@@ -88,10 +112,13 @@ enum SafetyGate {
                 return .allow   // executor simulates / points only in dry_run and guide
             }
         }
-        if !req.allowShare && AppHands.sharingActive() && req.mode.canMutate {
+        if req.isExternalMCP && req.mode.canMutate && req.op != "screenshot" && !now.externalLive {
+            return .deny(reason: "Other apps can't act on this Mac. You can allow it in Wren's Settings: Let other apps control this Mac.")
+        }
+        if !req.allowShare && now.sharing && req.mode.canMutate {
             return .deny(reason: "You're sharing your screen, so Wren won't act on screen.")
         }
-        if Privacy.isOff && req.op == "screenshot" {
+        if now.offRecord && req.op == "screenshot" {
             return .deny(reason: "Wren is in private (off-the-record) mode.")
         }
         if req.bundleID == selfBundle && req.mode.canMutate {
@@ -100,7 +127,7 @@ enum SafetyGate {
         if isSensitiveBundle(req.bundleID) {
             return .deny(reason: "That's a password manager. Wren won't read or touch it.")
         }
-        if req.isPasswordField || (req.op == "type" && IsSecureEventInputEnabled()) {
+        if req.isPasswordField || (req.op == "type" && now.secureInput) {
             return .deny(reason: "A password field has focus. Wren won't read or type there.")
         }
         if req.op == "screenshot" && isSensitiveBundle(req.bundleID) {
@@ -121,6 +148,9 @@ enum SafetyGate {
             }
             if req.op == "draft_mail" {
                 return .review(reason: "Confirm creating a Mail draft (Wren never sends mail).")
+            }
+            if clickOps.contains(req.op) && req.targetLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return .review(reason: "That control has no name, so Wren can't tell what it does.")
             }
             if !req.targetLabel.isEmpty && isRisky(req.targetLabel) {
                 return .review(reason: "'\(req.targetLabel)' looks destructive or outward-facing.")

@@ -446,7 +446,7 @@ def main(argv=None):
     os.umask(0o077)
     p = argparse.ArgumentParser(description="Wren universal MCP server")
     p.add_argument("--http", metavar="HOST:PORT", help="Loopback HTTP mode (e.g. 127.0.0.1:8794)")
-    p.add_argument("--live", action="store_true", help="Allow background/drive modes in wren_act (still gated by SafetyGate)")
+    p.add_argument("--live", action="store_true", help="Allow background/drive modes in wren_act. Also needs Wren's setting \"Let other apps control this Mac\"")
     p.add_argument("--print-config", choices=["claude", "codex", "cursor", "opencode", "generic"])
     args = p.parse_args(argv)
     if args.print_config:

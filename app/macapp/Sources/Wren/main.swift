@@ -839,6 +839,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         if CommandLine.arguments.contains("--dictation-selftest") { DictationSelfTest.run() }
+        if CommandLine.arguments.contains("--control-selftest") { exit(ControlSelfTest.run()) }   // the control gate's rules
         if let i = CommandLine.arguments.firstIndex(of: "--turn-stt-check") { TurnSTT.check(Array(CommandLine.arguments[(i + 1)...])) }
         if let i = CommandLine.arguments.firstIndex(of: "--dictation-eval"), i + 1 < CommandLine.arguments.count { DictationEval.run(manifest: CommandLine.arguments[i + 1]) }
         if let i = CommandLine.arguments.firstIndex(of: "--dictation-check"), i + 1 < CommandLine.arguments.count,

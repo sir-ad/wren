@@ -96,7 +96,9 @@ final class ControlServer {
         writeJSON(fd, dispatch(method: method, params: params))
     }
 
-    private func dispatch(method: String, params: [String: Any]) -> [String: Any] {
+    func dispatch(method: String, params: [String: Any], killed: Bool = Silence.killed) -> [String: Any] {
+        // Off means off for every client: only "are you there?" and "stop" still answer.
+        if killed, method != "wren_status", method != "wren_stop" { return ["error": SafetyGate.killedReason] }
         switch method {
         case "wren_status":
             return ["result": ["ok": true, "version": "2.0.0", "private": Privacy.isOff, "sharing": AppHands.sharingActive()]]

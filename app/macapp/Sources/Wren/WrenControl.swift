@@ -228,6 +228,8 @@ final class WrenControl {
         let url = spec["url"] as? String ?? ""
         let appName = spec["app"] as? String
         let entry = ref.flatMap { lookupRef($0) }
+        // An expired ref must not fall back to whatever has focus.
+        if let ref, entry == nil { return ["ok": false, "op": op, "error": "\(ref) has expired; call wren_look/wren_query again."] }
         let app = entry.flatMap { NSRunningApplication(processIdentifier: $0.pid) } ?? resolveApp(appName)
         let bundleID = entry?.bundleID ?? app?.bundleIdentifier ?? ""
         let label = entry?.title ?? text
@@ -334,6 +336,14 @@ final class WrenControl {
 
     // MARK: - Helpers
 
+    /// What a control is called: its title, else its description, else its tooltip (icon buttons often have only that).
+    static func label(title: String?, description: String?, help: String?) -> String {
+        for s in [title, description, help] {
+            if let t = s?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        }
+        return ""
+    }
+
     private func resolveApp(_ name: String?) -> NSRunningApplication? {
         guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
             return NSWorkspace.shared.frontmostApplication
@@ -364,7 +374,7 @@ final class WrenControl {
         let rf = roleFilter?.lowercased()
         let tf = textFilter?.lowercased()
         let attrs = [kAXRoleAttribute, kAXSubroleAttribute, kAXTitleAttribute, kAXDescriptionAttribute,
-                     kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute] as CFArray
+                     kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXHelpAttribute] as CFArray
         let deadline = Date().addingTimeInterval(0.6)
 
         while head < queue.count && head < 2500 && out.count < limit && Date() < deadline {
@@ -372,10 +382,10 @@ final class WrenControl {
             head += 1
             var values: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(el, attrs, AXCopyMultipleAttributeOptions(rawValue: 0), &values) == .success,
-                  let arr = values as? [AnyObject], arr.count == 7 else { continue }
+                  let arr = values as? [AnyObject], arr.count == 8 else { continue }
             let role = arr[0] as? String ?? ""
             let subrole = arr[1] as? String ?? ""
-            let title = (arr[2] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (arr[3] as? String ?? "")
+            let title = Self.label(title: arr[2] as? String, description: arr[3] as? String, help: arr[7] as? String)
             let isPw = (subrole == (kAXSecureTextFieldSubrole as String) || role == "AXSecureTextField")
 
             if Self.interactiveRoles.contains(role) && !isPw {
@@ -406,7 +416,7 @@ final class WrenControl {
     private func makeEntry(_ el: AXUIElement, app: NSRunningApplication) -> RefEntry {
         let role = copyString(el, kAXRoleAttribute) ?? ""
         let subrole = copyString(el, kAXSubroleAttribute) ?? ""
-        let title = copyString(el, kAXTitleAttribute) ?? copyString(el, kAXDescriptionAttribute) ?? ""
+        let title = currentLabel(el)
         let isPw = (subrole == (kAXSecureTextFieldSubrole as String) || role == "AXSecureTextField")
         return RefEntry(ref: "", pid: app.processIdentifier, bundleID: app.bundleIdentifier ?? "",
                         element: el, role: role, title: isPw ? "" : String(title.prefix(80)),
@@ -435,8 +445,7 @@ final class WrenControl {
         if !curRole.isEmpty && curRole != e.role { return false }
         let curSubrole = copyString(element, kAXSubroleAttribute) ?? ""
         if curSubrole == (kAXSecureTextFieldSubrole as String) || curRole == "AXSecureTextField" { return false }
-        let rawTitle = copyString(element, kAXTitleAttribute)
-        let curTitle = String(((rawTitle.flatMap { $0.isEmpty ? nil : $0 }) ?? copyString(element, kAXDescriptionAttribute) ?? "").prefix(80))
+        let curTitle = String(currentLabel(element).prefix(80))
         if curTitle != e.title { return false }
         if !curTitle.isEmpty && SafetyGate.isRisky(curTitle) { return false }
         let curFrame = copyFrame(element)
@@ -549,6 +558,11 @@ final class WrenControl {
         var v: CFTypeRef?
         guard AXUIElementCopyAttributeValue(el, attr as CFString, &v) == .success, let v else { return nil }
         return (v as! AXUIElement)
+    }
+
+    private func currentLabel(_ el: AXUIElement) -> String {
+        Self.label(title: copyString(el, kAXTitleAttribute), description: copyString(el, kAXDescriptionAttribute),
+                   help: copyString(el, kAXHelpAttribute))
     }
 
     private func copyString(_ el: AXUIElement, _ attr: String) -> String? {

@@ -52,7 +52,7 @@ Every Wren setting now has one home. The same 43 settings can be changed from th
 
 | Guard | Settings | Who can change them |
 |---|---|---|
-| **Locked** | auto mode, Claude project folder, extra Claude flags | Only you, in the window or your own terminal |
+| **Locked** | auto mode, letting other apps control this Mac, Claude project folder, extra Claude flags | Only you, in the window or your own terminal |
 | **Off-only** | wake word, name spotter, follow-up listening, writing assist, Muse, meeting intelligence, auto-join, Meetily auto-record, live captions | Anyone can turn them off; only you can turn them on |
 
 - When a guarded setting changes from outside the window, the notch says so.
@@ -391,6 +391,14 @@ Wren keeps a picture of your world in `~/.wren/knowledge/` (mode 700, not commit
   - the first time each day Wren recognises your voice, a quiet "It's you, Alex. Voice matched (0.78)." hint and an edge-glow pulse;
   - acknowledgements fit the request ("Checking your calendar.", "Pulling up Jira.", "Looking it up.", "Let me lay that out.", "Crunching that.", "Setting that up."), pre-rendered in Wren's voice.
 - **Tested and left alone:** switching off Claude Code's tool search (`ENABLE_TOOL_SEARCH=false`) made a calendar turn slower (13.2 s vs 12.5 s), because all 101 tool schemas then ride along every time. The persistent session already loads a tool only once per conversation.
+
+## Coding tools that use Wren's hands (`wren-mcp`)
+
+`wren-mcp` lets Claude Code, Codex, Cursor and other MCP clients see and operate Mac apps through the running Wren app. `wren-mcp --print-config claude` (or `codex`, `cursor`, `opencode`) prints the snippet to paste into that tool.
+
+- **By default they can only look and do dry runs.** To let them click and type, do both: turn on Settings → Advanced → **Let other apps control this Mac**, and start the server with `wren-mcp --live`. The app checks the setting itself, so a program that skips `wren-mcp` is refused too.
+- **Never pressed for them:** anything risky (send, delete, pay…) and any button with no name, because Wren can't tell what it does.
+- **The kill switch (⌃⌥⌘K) refuses everything**, looking included, until Wren is back on. Off the record and screen sharing refuse looking and acting.
 
 ## Your knowledge base and live meeting intelligence
 
