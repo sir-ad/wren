@@ -7,7 +7,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     dependencies: [
         // Apache-2.0. Models (downloaded on first use from huggingface.co/FluidInference): Parakeet TDT v3, CC-BY-4.0.
-        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.4"),
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.8"),
     ],
     targets: [
         .executableTarget(name: "Wren",
